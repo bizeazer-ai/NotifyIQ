@@ -1,16 +1,18 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, UnauthorizedException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import { ApiKey, ApiKeyDocument } from '../database/schemas/api-key.schema.js';
 import { CreateApiKeyDto } from './dto/create-api-key.dto.js';
+import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 
 @Injectable()
 export class ApiKeysService {
   constructor(
     @InjectModel(ApiKey.name)
     private readonly apiKeyModel: Model<ApiKeyDocument>,
+    @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
   ) {}
 
   /**
@@ -18,6 +20,10 @@ export class ApiKeysService {
    * Format: nq_live_<random_hex_48>
    */
   async createApiKey(workspaceId: string, dto: CreateApiKeyDto) {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.API_KEYS);
+    }
+
     if (!dto.name || !dto.name.trim()) {
       throw new BadRequestException('A descriptive name for the API key is required');
     }
@@ -107,6 +113,10 @@ export class ApiKeysService {
    * Rotates an existing API Key: regenerates secret token while keeping the same ID and name.
    */
   async rotateApiKey(workspaceId: string, keyId: string) {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.API_KEYS);
+    }
+
     const key = await this.apiKeyModel.findOne({ _id: keyId, workspaceId });
     if (!key) {
       throw new NotFoundException('API Key not found or does not belong to this workspace');
@@ -132,5 +142,50 @@ export class ApiKeysService {
       scopes: key.scopes,
       expiresAt: key.expiresAt,
     };
+  }
+
+  /**
+   * Validates an API Key string, verifies hash, expiration, and checks subscription plan gating.
+   */
+  async validateApiKey(apiKey: string): Promise<ApiKeyDocument> {
+    if (!apiKey) {
+      throw new UnauthorizedException('API Key is missing');
+    }
+
+    let prefix = '';
+    if (apiKey.includes('_')) {
+      const parts = apiKey.split('_');
+      prefix = parts.slice(0, 3).join('_');
+    } else {
+      prefix = apiKey.slice(0, 16);
+    }
+
+    const keyRecord = await this.apiKeyModel.findOne({ keyPrefix: prefix });
+    if (!keyRecord) {
+      throw new UnauthorizedException('Invalid API Key prefix');
+    }
+
+    if (keyRecord.expiresAt && new Date() > keyRecord.expiresAt) {
+      throw new UnauthorizedException('API Key has expired');
+    }
+
+    const isMatch = await bcrypt.compare(apiKey, keyRecord.keyHash);
+    if (!isMatch) {
+      throw new UnauthorizedException('Invalid API Key credentials');
+    }
+
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(
+        keyRecord.workspaceId.toString(),
+        PlatformFeature.API_KEYS,
+      );
+    }
+
+    this.apiKeyModel.updateOne(
+      { _id: keyRecord._id },
+      { $set: { lastUsedAt: new Date() } }
+    ).catch(err => console.error('Failed to update API Key lastUsedAt:', err));
+
+    return keyRecord;
   }
 }

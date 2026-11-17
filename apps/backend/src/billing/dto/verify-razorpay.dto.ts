@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional } from 'class-validator';
+import { IsBoolean, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 
 export class VerifyRazorpayDto {
   @IsString()
@@ -16,5 +16,13 @@ export class VerifyRazorpayDto {
   @IsString()
   @IsOptional()
   plan?: string = 'growth';
+
+  @IsBoolean()
+  @IsOptional()
+  savePaymentMethod?: boolean;
+
+  @IsString()
+  @IsOptional()
+  paymentMethodId?: string;
 }
 

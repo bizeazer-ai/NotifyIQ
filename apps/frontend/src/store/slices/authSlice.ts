@@ -63,6 +63,18 @@ const getInitialState = (): AuthState => {
     };
   }
 
+  // Ensure notifyiq_workspace is set if missing but present in decoded JWT
+  if (!localStorage.getItem('notifyiq_workspace') && decoded?.workspaceId) {
+    localStorage.setItem(
+      'notifyiq_workspace',
+      JSON.stringify({
+        id: decoded.workspaceId,
+        _id: decoded.workspaceId,
+        name: decoded.workspaceName || 'Active Workspace',
+      })
+    );
+  }
+
   return {
     token,
     user: {
@@ -92,6 +104,17 @@ const authSlice = createSlice({
       state.user = action.payload.user;
       state.isAuthenticated = true;
       localStorage.setItem('notifyiq_token', action.payload.token);
+      const decoded = decodeJwt(action.payload.token);
+      if (decoded?.workspaceId && !localStorage.getItem('notifyiq_workspace')) {
+        localStorage.setItem(
+          'notifyiq_workspace',
+          JSON.stringify({
+            id: decoded.workspaceId,
+            _id: decoded.workspaceId,
+            name: decoded.workspaceName || 'Active Workspace',
+          })
+        );
+      }
     },
     loginFailure(state, action: PayloadAction<string>) {
       state.isLoading = false;

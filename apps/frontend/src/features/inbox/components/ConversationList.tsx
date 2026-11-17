@@ -75,7 +75,7 @@ export default function ConversationList({ onSelectConversation }: ConversationL
 
         {/* Filter Chips */}
         <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '4px' }}>
-          {['ALL', 'URGENT', 'POSITIVE', 'NEUTRAL'].map((sentimentKey) => (
+          {['ALL', 'URGENT', 'POSITIVE', 'NEUTRAL', 'NEGATIVE'].map((sentimentKey) => (
             <button
               key={sentimentKey}
               className={`filter-pill ${filterSentiment === sentimentKey ? 'active' : ''}`}

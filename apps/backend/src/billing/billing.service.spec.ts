@@ -4,18 +4,22 @@ import { getModelToken } from '@nestjs/mongoose';
 jest.mock('@notifyiq/config', () => ({
   env: {
     STRIPE_API_KEY: 'sk_test_mock',
+    STRIPE_PUBLISHABLE_KEY: 'pk_test_mock',
     STRIPE_WEBHOOK_SECRET: 'whsec_mock',
     RAZORPAY_KEY_ID: 'rzp_test_mock',
     RAZORPAY_KEY_SECRET: 'rzp_secret_mock',
+    RAZORPAY_WEBHOOK_SECRET: 'rzp_webhook_mock',
+    ENCRYPTION_KEY: '12345678901234567890123456789012',
   },
 }));
 
+import { env } from '@notifyiq/config';
 import { BillingService } from './billing.service.js';
 import { Workspace } from '../database/schemas/workspace.schema.js';
 import { AuditLog } from '../database/schemas/audit-log.schema.js';
 import { Conversation } from '../database/schemas/conversation.schema.js';
 import { Message } from '../database/schemas/message.schema.js';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 
 describe('BillingService', () => {
   let service: BillingService;
@@ -32,6 +36,7 @@ describe('BillingService', () => {
 
   const mockWorkspaceModel = {
     findById: jest.fn(),
+    findOne: jest.fn(),
     find: jest.fn(),
   };
 
@@ -54,6 +59,7 @@ describe('BillingService', () => {
 
   const mockConversationModel = {
     find: jest.fn().mockResolvedValue([{ _id: 'conv_1' }]),
+    countDocuments: jest.fn().mockResolvedValue(150),
   };
 
   const mockMessageModel = {
@@ -90,6 +96,263 @@ describe('BillingService', () => {
       expect(result).toHaveProperty('checkoutUrl');
       expect(result).toHaveProperty('sessionId');
       expect(result.checkoutUrl).toContain('checkout.stripe.com');
+    });
+  });
+
+  describe('createStripePaymentIntent', () => {
+    it('should throw NotFoundException if workspace does not exist', async () => {
+      mockWorkspaceModel.findById.mockResolvedValue(null);
+      await expect(service.createStripePaymentIntent('nonexistent')).rejects.toThrow(NotFoundException);
+    });
+
+    it('should return clientSecret and publishableKey in mock mode', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      mockWorkspaceModel.findById.mockResolvedValue(mockWorkspace);
+
+      const result = await service.createStripePaymentIntent('ws_123456789', 'growth');
+      expect(result).toHaveProperty('clientSecret');
+      expect(result).toHaveProperty('paymentIntentId');
+      expect(result.amount).toBe(49);
+      expect(result.currency).toBe('USD');
+    });
+
+    it('should set confirm: true and off_session: true when paymentMethodId is provided for saved card', async () => {
+      delete process.env.MOCK_SERVICES;
+      const originalKey = (env as any).STRIPE_API_KEY;
+      (env as any).STRIPE_API_KEY = 'sk_test_fake_mock_key';
+
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        plan: 'free',
+        paymentMethods: [
+          { id: 'pm_1', stripePaymentMethodId: 'pm_card_saved_xyz' },
+        ],
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockWorkspaceModel.findById.mockResolvedValue(wsDoc);
+
+      const createMock = jest.fn().mockResolvedValue({
+        id: 'pi_saved_offsession_1',
+        client_secret: 'pi_saved_secret',
+        status: 'succeeded',
+      });
+
+      jest.spyOn(service, 'createStripeClient').mockReturnValue({
+        customers: {
+          create: jest.fn().mockResolvedValue({ id: 'cus_new_123' }),
+        },
+        paymentIntents: {
+          create: createMock,
+        },
+      } as any);
+
+      const result = await service.createStripePaymentIntent('ws_123456789', 'growth', 'pm_card_saved_xyz');
+
+      expect(createMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payment_method: 'pm_card_saved_xyz',
+          confirm: true,
+          off_session: true,
+        }),
+      );
+      expect(result.status).toBe('succeeded');
+      expect(result.paymentIntentId).toBe('pi_saved_offsession_1');
+
+      (env as any).STRIPE_API_KEY = originalKey;
+    });
+  });
+
+  describe('confirmStripePaymentIntent', () => {
+    it('should throw NotFoundException if workspace does not exist', async () => {
+      mockWorkspaceModel.findById.mockResolvedValue(null);
+      await expect(service.confirmStripePaymentIntent('nonexistent', { paymentIntentId: 'pi_mock_123' })).rejects.toThrow(NotFoundException);
+    });
+
+    it('should activate subscription and create audit log for valid paymentIntent', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        plan: 'free',
+        active: false,
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockWorkspaceModel.findById.mockResolvedValue(wsDoc);
+
+      const result = await service.confirmStripePaymentIntent('ws_123456789', {
+        paymentIntentId: 'pi_mock_123',
+        plan: 'enterprise',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.plan).toBe('enterprise');
+      expect(wsDoc.plan).toBe('enterprise');
+      expect(wsDoc.subscriptionStatus).toBe('active');
+      expect(mockAuditLogModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'billing.payment_succeeded',
+        }),
+      );
+    });
+
+    it('should confirm PaymentIntent in requires_confirmation status and activate subscription', async () => {
+      delete process.env.MOCK_SERVICES;
+      const originalKey = (env as any).STRIPE_API_KEY;
+      (env as any).STRIPE_API_KEY = 'sk_test_fake_mock_key';
+
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        plan: 'free',
+        active: false,
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockWorkspaceModel.findById.mockResolvedValue(wsDoc);
+
+      const retrieveMock = jest.fn().mockResolvedValue({
+        id: 'pi_live_123',
+        status: 'requires_confirmation',
+        amount: 4900,
+        currency: 'usd',
+        metadata: { workspaceId: 'ws_123456789', plan: 'growth' },
+        payment_method: null,
+      });
+
+      const confirmMock = jest.fn().mockResolvedValue({
+        id: 'pi_live_123',
+        status: 'succeeded',
+        amount: 4900,
+        currency: 'usd',
+        metadata: { workspaceId: 'ws_123456789', plan: 'growth' },
+        payment_method: null,
+      });
+
+      jest.spyOn(service, 'createStripeClient').mockReturnValue({
+        paymentIntents: {
+          retrieve: retrieveMock,
+          confirm: confirmMock,
+        },
+      } as any);
+
+      const result = await service.confirmStripePaymentIntent('ws_123456789', {
+        paymentIntentId: 'pi_live_123',
+        plan: 'growth',
+      });
+
+      expect(retrieveMock).toHaveBeenCalledWith('pi_live_123', expect.any(Object));
+      expect(confirmMock).toHaveBeenCalledWith('pi_live_123', expect.any(Object));
+      expect(result.success).toBe(true);
+      expect(wsDoc.plan).toBe('growth');
+      expect(wsDoc.subscriptionStatus).toBe('active');
+
+      (env as any).STRIPE_API_KEY = originalKey;
+    });
+
+    it('should return requiresAction when PaymentIntent status is requires_action (3DS)', async () => {
+      delete process.env.MOCK_SERVICES;
+      const originalKey = (env as any).STRIPE_API_KEY;
+      (env as any).STRIPE_API_KEY = 'sk_test_fake_mock_key';
+
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        plan: 'free',
+        active: false,
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockWorkspaceModel.findById.mockResolvedValue(wsDoc);
+
+      const retrieveMock = jest.fn().mockResolvedValue({
+        id: 'pi_live_3ds',
+        status: 'requires_action',
+        client_secret: 'pi_live_3ds_secret',
+        amount: 4900,
+        currency: 'usd',
+        metadata: { workspaceId: 'ws_123456789', plan: 'growth' },
+      });
+
+      jest.spyOn(service, 'createStripeClient').mockReturnValue({
+        paymentIntents: {
+          retrieve: retrieveMock,
+        },
+      } as any);
+
+      const result = await service.confirmStripePaymentIntent('ws_123456789', {
+        paymentIntentId: 'pi_live_3ds',
+        plan: 'growth',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.requiresAction).toBe(true);
+      expect(result.clientSecret).toBe('pi_live_3ds_secret');
+      expect(result.message).toContain('3D Secure');
+
+      (env as any).STRIPE_API_KEY = originalKey;
+    });
+
+    it('should throw BadRequestException when PaymentIntent status is requires_payment_method', async () => {
+      delete process.env.MOCK_SERVICES;
+      const originalKey = (env as any).STRIPE_API_KEY;
+      (env as any).STRIPE_API_KEY = 'sk_test_fake_mock_key';
+
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        plan: 'free',
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockWorkspaceModel.findById.mockResolvedValue(wsDoc);
+
+      const retrieveMock = jest.fn().mockResolvedValue({
+        id: 'pi_live_declined',
+        status: 'requires_payment_method',
+        last_payment_error: { message: 'Your card has insufficient funds.' },
+        metadata: { workspaceId: 'ws_123456789' },
+      });
+
+      jest.spyOn(service, 'createStripeClient').mockReturnValue({
+        paymentIntents: {
+          retrieve: retrieveMock,
+        },
+      } as any);
+
+      await expect(
+        service.confirmStripePaymentIntent('ws_123456789', {
+          paymentIntentId: 'pi_live_declined',
+        }),
+      ).rejects.toThrow('Your card has insufficient funds.');
+
+      (env as any).STRIPE_API_KEY = originalKey;
+    });
+
+    it('should throw BadRequestException when metadata workspaceId does not match requesting workspace', async () => {
+      delete process.env.MOCK_SERVICES;
+      const originalKey = (env as any).STRIPE_API_KEY;
+      (env as any).STRIPE_API_KEY = 'sk_test_fake_mock_key';
+
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        plan: 'free',
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockWorkspaceModel.findById.mockResolvedValue(wsDoc);
+
+      const retrieveMock = jest.fn().mockResolvedValue({
+        id: 'pi_other_tenant',
+        status: 'succeeded',
+        metadata: { workspaceId: 'ws_attacker_workspace' },
+      });
+
+      jest.spyOn(service, 'createStripeClient').mockReturnValue({
+        paymentIntents: {
+          retrieve: retrieveMock,
+        },
+      } as any);
+
+      await expect(
+        service.confirmStripePaymentIntent('ws_123456789', {
+          paymentIntentId: 'pi_other_tenant',
+        }),
+      ).rejects.toThrow('Payment does not belong to this workspace');
+
+      (env as any).STRIPE_API_KEY = originalKey;
     });
   });
 
@@ -187,7 +450,7 @@ describe('BillingService', () => {
       const invoices = await service.getInvoices('ws_123456789');
       expect(mockAuditLogModel.find).toHaveBeenCalledWith({
         workspaceId: 'ws_123456789',
-        action: { $regex: /^billing\./ },
+        action: { $in: ['billing.payment_succeeded', 'billing.payment_refunded'] },
       });
       expect(invoices).toHaveLength(1);
     });
@@ -336,6 +599,62 @@ describe('BillingService', () => {
     });
   });
 
+  describe('getWorkspaceUsageMetrics', () => {
+    it('should calculate Meta free tier conversations, message dispatches, and return metrics', async () => {
+      mockWorkspaceModel.findById.mockResolvedValue({
+        _id: 'ws_123456789',
+        plan: 'growth',
+        subscriptionStatus: 'active',
+        currentPeriodStart: new Date(),
+        currentPeriodEnd: new Date(Date.now() + 20 * 24 * 60 * 60 * 1000),
+        cancelAtPeriodEnd: false,
+        currency: 'USD',
+      });
+
+      mockConversationModel.countDocuments = jest.fn().mockResolvedValue(350);
+      mockMessageModel.countDocuments = jest.fn()
+        .mockResolvedValueOnce(5000)
+        .mockResolvedValueOnce(3200)
+        .mockResolvedValueOnce(450);
+
+      const metrics = await service.getWorkspaceUsageMetrics('ws_123456789');
+
+      expect(metrics.metaFreeTier.freeTierLimit).toBe(1000);
+      expect(metrics.metaFreeTier.usedConversations).toBe(350);
+      expect(metrics.metaFreeTier.usedFreeConversations).toBe(350);
+      expect(metrics.metaFreeTier.remainingFreeConversations).toBe(650);
+      expect(metrics.metaFreeTier.paidConversations).toBe(0);
+      expect(metrics.metaFreeTier.percentUsed).toBe(35);
+
+      expect(metrics.messaging.totalOutbound).toBe(5000);
+      expect(metrics.messaging.totalInbound).toBe(3200);
+      expect(metrics.messaging.templateMessages).toBe(450);
+      expect(metrics.messaging.totalMessages).toBe(8200);
+      expect(metrics.messaging.accruedWholesaleCost).toBe(10);
+      expect(metrics.subscription.plan).toBe('growth');
+    });
+
+    it('should correctly calculate paid conversations when service conversations exceed 1,000', async () => {
+      mockWorkspaceModel.findById.mockResolvedValue({
+        _id: 'ws_123456789',
+        plan: 'enterprise',
+        subscriptionStatus: 'active',
+        currency: 'USD',
+      });
+
+      mockConversationModel.countDocuments = jest.fn().mockResolvedValue(1450);
+      mockMessageModel.countDocuments = jest.fn().mockResolvedValue(1000);
+
+      const metrics = await service.getWorkspaceUsageMetrics('ws_123456789');
+
+      expect(metrics.metaFreeTier.usedConversations).toBe(1450);
+      expect(metrics.metaFreeTier.usedFreeConversations).toBe(1000);
+      expect(metrics.metaFreeTier.remainingFreeConversations).toBe(0);
+      expect(metrics.metaFreeTier.paidConversations).toBe(450);
+      expect(metrics.metaFreeTier.percentUsed).toBe(100);
+    });
+  });
+
   describe('verifyRazorpayPayment', () => {
     it('should verify payment and activate workspace subscription', async () => {
       process.env.MOCK_SERVICES = 'true';
@@ -415,6 +734,7 @@ describe('BillingService', () => {
       mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
       mockAuditLogModel.findOne = jest.fn().mockResolvedValue({
         _id: '60c72b2f9b1d8b2bad000001',
+        action: 'billing.payment_succeeded',
         createdAt: new Date(),
         details: {
           invoiceNumber: 'INV-2026-123456',
@@ -433,6 +753,427 @@ describe('BillingService', () => {
       expect(invoice.seller.hsnCode).toBe('998314');
       expect(invoice.buyer.companyName).toBe('Acme Technologies');
       expect(invoice.totalAmount).toBe(4719);
+    });
+  });
+
+  describe('Stripe SetupIntent & Tokenization Lifecycle', () => {
+    it('should initialize a Stripe SetupIntent in mock mode', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(mockWorkspace);
+
+      const res = await service.createStripeSetupIntent('ws_123456789', true);
+
+      expect(res.setupIntentId).toMatch(/^seti_mock_/);
+      expect(res.clientSecret).toMatch(/^seti_mock_secret_/);
+      expect(res.publishableKey).toBe('pk_test_mock');
+      expect(res.isDefault).toBe(true);
+    });
+
+    it('should confirm Stripe SetupIntent, save tokenized card, and audit log without duplicates', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      mockAuditLogModel.findOne = jest.fn().mockResolvedValue(null);
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        name: 'Test Workspace',
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+        markModified: jest.fn(),
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      const res = await service.confirmStripeSetupIntent('ws_123456789', {
+        setupIntentId: 'seti_mock_999',
+        isDefault: true,
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.paymentMethod.gateway).toBe('stripe');
+      expect(res.paymentMethod.tokenStatus).toBe('active');
+      expect(res.paymentMethods).toHaveLength(1);
+      expect(wsDoc.paymentMethods[0].stripeSetupIntentId).toBe('seti_mock_999');
+      expect(mockAuditLogModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'billing.payment_method_added',
+          details: expect.objectContaining({ paymentGateway: 'Stripe', setupIntentId: 'seti_mock_999' }),
+        }),
+      );
+    });
+  });
+
+  describe('Razorpay Tokenization, Prefill Fallback & Prepare Checkout', () => {
+    const originalFetch = global.fetch;
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+    });
+
+    it('should validate UPI VPA format and reject malformed VPAs', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue({
+        _id: 'ws_123456789',
+        paymentMethods: [],
+        save: jest.fn(),
+      });
+
+      await expect(
+        service.tokenizeRazorpayMethod('ws_123456789', {
+          method: 'upi',
+          upiId: 'invalid-vpa-no-at',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should initiate ₹1 verification order for card tokenization adhering to PCI-DSS and RBI CoFT', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        name: 'Acme India Pvt Ltd',
+        razorpayCustomerId: 'cust_existing_001',
+        billingDetails: { companyName: 'Acme India Pvt Ltd', billingEmail: 'fin@acme.in', phone: '+919876543210' },
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+        markModified: jest.fn(),
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      const tokRes = await service.tokenizeRazorpayMethod('ws_123456789', {
+        method: 'card',
+        holderName: 'Rohan Sharma',
+        isDefault: true,
+      });
+
+      expect(tokRes.success).toBe(true);
+      expect(tokRes.status).toBe('requires_authorization');
+      expect(tokRes.amount).toBe(100);
+      expect(tokRes.currency).toBe('INR');
+      expect(tokRes.orderId).toBeTruthy();
+
+      // Verify checkout preparation in mock mode calculates 18% GST and does not return raw/decrypted PAN
+      const prep = await service.prepareRazorpayPayment('ws_123456789', {
+        plan: 'growth',
+      });
+
+      expect(prep.baseAmount).toBe(3999);
+      expect(prep.gstAmount).toBe(720);
+      expect(prep.amount).toBe(471900);
+      expect(prep.prefillCard).toBeNull();
+    });
+
+    it('should create ₹1 auth verification order and verify token in mock mode', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        name: 'Test Workspace',
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+        markModified: jest.fn(),
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      const orderRes = await service.tokenizeRazorpayMethod('ws_123456789', {
+        method: 'card',
+        cardNumber: '4111111111111111',
+        expiryMonth: '12',
+        expiryYear: '30',
+        authorizeViaOrder: true,
+      });
+
+      expect(orderRes.status).toBe('requires_authorization');
+      expect(orderRes.amount).toBe(100);
+      expect(orderRes.orderId).toMatch(/^order_tok_mock_/);
+
+      const verifyRes = await service.verifyRazorpayTokenOrder('ws_123456789', {
+        razorpay_order_id: orderRes.orderId,
+        razorpay_payment_id: 'pay_tok_mock_1',
+        razorpay_signature: 'sig_mock',
+        isDefault: true,
+      });
+
+      expect(verifyRes.success).toBe(true);
+      expect(verifyRes.refunded).toBe(true);
+      expect(verifyRes.paymentMethods).toHaveLength(1);
+      expect(verifyRes.paymentMethods[0].tokenStatus).toBe('active');
+    });
+  });
+
+  describe('Webhook Lifecycle: Payment Methods & Payments', () => {
+    it('should handle Stripe setup_intent.succeeded webhook and persist PaymentMethod', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      mockAuditLogModel.findOne = jest.fn().mockResolvedValue(null);
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        name: 'Test Workspace',
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+        markModified: jest.fn(),
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      await service.handleStripeWebhook('setup_intent.succeeded', {
+        id: 'evt_seti_1',
+        data: {
+          object: {
+            id: 'seti_123',
+            customer: 'cus_stripe_1',
+            metadata: { workspaceId: 'ws_123456789', isDefault: 'true' },
+            payment_method: {
+              id: 'pm_stripe_999',
+              card: { brand: 'mastercard', last4: '8888', exp_month: 8, exp_year: 2029 },
+              billing_details: { name: 'Jane Doe' },
+            },
+          },
+        },
+      });
+
+      expect(wsDoc.paymentMethods).toHaveLength(1);
+      expect(wsDoc.paymentMethods[0].stripePaymentMethodId).toBe('pm_stripe_999');
+      expect(wsDoc.paymentMethods[0].brand).toBe('Mastercard');
+      expect(wsDoc.paymentMethods[0].last4).toBe('8888');
+      expect(mockAuditLogModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'billing.payment_method_added' }),
+      );
+    });
+
+    it('should detach Stripe payment method via payment_method.detached looked up by stripePaymentMethodId', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      mockAuditLogModel.findOne = jest.fn().mockResolvedValue(null);
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        paymentMethods: [
+          { id: 'pm_stripe_detach_1', stripePaymentMethodId: 'pm_stripe_detach_1', isDefault: true },
+        ],
+        save: jest.fn().mockResolvedValue(true),
+        markModified: jest.fn(),
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(null);
+      mockWorkspaceModel.findOne = jest.fn().mockResolvedValue(wsDoc);
+
+      await service.handleStripeWebhook('payment_method.detached', {
+        id: 'evt_detach_1',
+        data: { object: { id: 'pm_stripe_detach_1' } },
+      });
+
+      expect(wsDoc.paymentMethods).toHaveLength(0);
+      expect(mockAuditLogModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'billing.payment_method_removed' }),
+      );
+    });
+
+    it('should process Razorpay token.confirmed webhook and store tokenized card', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      mockAuditLogModel.findOne = jest.fn().mockResolvedValue(null);
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        name: 'Test Workspace',
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+        markModified: jest.fn(),
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      await service.handleRazorpayWebhook(
+        'token.confirmed',
+        {
+          token: {
+            entity: {
+              id: 'tok_rzp_live_1',
+              customer_id: 'cust_rzp_1',
+              method: 'card',
+              card: { network: 'Visa', last4: '1111', expiry_month: '05', expiry_year: '2030', name: 'Aadi' },
+              notes: { workspaceId: 'ws_123456789', isDefault: 'true' },
+            },
+          },
+        },
+        'evt_rzp_tok_1',
+      );
+
+      expect(wsDoc.paymentMethods).toHaveLength(1);
+      expect(wsDoc.paymentMethods[0].razorpayTokenId).toBe('tok_rzp_live_1');
+      expect(wsDoc.paymentMethods[0].tokenStatus).toBe('active');
+      expect(mockAuditLogModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'billing.payment_method_added' }),
+      );
+    });
+
+    it('should NOT upgrade workspace plan when payment.captured has notes.purpose === tokenize_card', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      mockAuditLogModel.findOne = jest.fn().mockResolvedValue(null);
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        name: 'Test Workspace',
+        plan: 'free',
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+        markModified: jest.fn(),
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      await service.handleRazorpayWebhook(
+        'payment.captured',
+        {
+          payment: {
+            entity: {
+              id: 'pay_rupee_verify_1',
+              amount: 100,
+              method: 'card',
+              token_id: 'tok_rupee_1',
+              card: { network: 'RuPay', last4: '9012', expiry_month: '10', expiry_year: '2029' },
+              notes: { workspaceId: 'ws_123456789', purpose: 'tokenize_card' },
+            },
+          },
+        },
+        'evt_rzp_rupee_1',
+      );
+
+      // Plan must stay free for ₹1 tokenization verification
+      expect(wsDoc.plan).toBe('free');
+      expect(wsDoc.paymentMethods).toHaveLength(1);
+      expect(mockAuditLogModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'billing.payment_method_added' }),
+      );
+    });
+
+    it('should reject plan price tampering in verifyRazorpayPayment when payment amount does not match plan price', async () => {
+      delete process.env.MOCK_SERVICES;
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        name: 'Target Tenant',
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      const crypto = require('crypto');
+      const sig = crypto
+        .createHmac('sha256', 'rzp_secret_mock')
+        .update('order_123|pay_123')
+        .digest('hex');
+
+      jest.spyOn(service, 'getRazorpayClient').mockReturnValue({
+        payments: {
+          fetch: jest.fn().mockResolvedValue({
+            id: 'pay_123',
+            order_id: 'order_123',
+            status: 'captured',
+            amount: 10000, // ₹100 in paise
+            notes: { purpose: 'subscription_payment', workspaceId: 'ws_123456789' },
+          }),
+        },
+      } as any);
+
+      await expect(
+        service.verifyRazorpayPayment('ws_123456789', {
+          razorpay_order_id: 'order_123',
+          razorpay_payment_id: 'pay_123',
+          razorpay_signature: sig,
+          plan: 'enterprise',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should reject payment verification if order purpose is tokenize_card', async () => {
+      delete process.env.MOCK_SERVICES;
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        name: 'Target Tenant',
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      const crypto = require('crypto');
+      const sig = crypto
+        .createHmac('sha256', 'rzp_secret_mock')
+        .update('order_tok_1|pay_tok_1')
+        .digest('hex');
+
+      jest.spyOn(service, 'getRazorpayClient').mockReturnValue({
+        payments: {
+          fetch: jest.fn().mockResolvedValue({
+            id: 'pay_tok_1',
+            order_id: 'order_tok_1',
+            status: 'captured',
+            amount: 471900,
+            notes: { purpose: 'tokenize_card', workspaceId: 'ws_123456789' },
+          }),
+        },
+      } as any);
+
+      await expect(
+        service.verifyRazorpayPayment('ws_123456789', {
+          razorpay_order_id: 'order_tok_1',
+          razorpay_payment_id: 'pay_tok_1',
+          razorpay_signature: sig,
+          plan: 'growth',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('calculateSubscriptionPeriod & Downgrade Protection', () => {
+    it('should throw BadRequestException on attempt to downgrade active enterprise to growth', async () => {
+      const wsDoc: any = {
+        _id: 'ws_123',
+        plan: 'enterprise',
+        subscriptionStatus: 'active',
+        currentPeriodEnd: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000),
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      await expect(
+        service.calculateSubscriptionPeriod('ws_123', 'growth'),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should append 30 days to existing expiration on same-tier renewal without wiping remaining days', async () => {
+      const existingEnd = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000);
+      const wsDoc: any = {
+        _id: 'ws_123',
+        plan: 'growth',
+        subscriptionStatus: 'active',
+        currentPeriodStart: new Date(Date.now() - 20 * 24 * 60 * 60 * 1000),
+        currentPeriodEnd: existingEnd,
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      const res = await service.calculateSubscriptionPeriod('ws_123', 'growth');
+      expect(res.isExtension).toBe(true);
+      expect(res.isUpgrade).toBe(false);
+      expect(res.bonusDays).toBe(0);
+      const expectedEndMs = existingEnd.getTime() + 30 * 24 * 60 * 60 * 1000;
+      expect(Math.abs(res.periodEnd.getTime() - expectedEndMs)).toBeLessThan(1000);
+    });
+
+    it('should upgrade immediately and calculate prorated bonus days on tier upgrade', async () => {
+      const remainingDays = 20;
+      const existingEnd = new Date(Date.now() + remainingDays * 24 * 60 * 60 * 1000);
+      const wsDoc: any = {
+        _id: 'ws_123',
+        plan: 'growth',
+        subscriptionStatus: 'active',
+        currentPeriodStart: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000),
+        currentPeriodEnd: existingEnd,
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      const res = await service.calculateSubscriptionPeriod('ws_123', 'enterprise');
+      expect(res.isUpgrade).toBe(true);
+      expect(res.isExtension).toBe(false);
+      expect(res.bonusDays).toBe(5);
+    });
+
+    it('should activate fresh 30-day period for first-time or expired subscription', async () => {
+      const wsDoc: any = {
+        _id: 'ws_123',
+        plan: 'free',
+        subscriptionStatus: 'active',
+        currentPeriodEnd: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000), // expired
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      const res = await service.calculateSubscriptionPeriod('ws_123', 'growth');
+      expect(res.isExtension).toBe(false);
+      expect(res.bonusDays).toBe(0);
+      const diffDays = Math.round((res.periodEnd.getTime() - res.periodStart.getTime()) / (24 * 60 * 60 * 1000));
+      expect(diffDays).toBe(30);
     });
   });
 });

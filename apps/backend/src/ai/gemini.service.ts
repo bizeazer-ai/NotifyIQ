@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional, ForbiddenException } from '@nestjs/common';
 import { env } from '@notifyiq/config';
+import { AiUsageService } from './ai-usage.service.js';
 
 @Injectable()
 export class GeminiService {
@@ -7,16 +8,40 @@ export class GeminiService {
   private readonly completionModel = 'gemini-3.5-flash-lite';
   private readonly embeddingModel = 'gemini-embedding-001';
 
+  constructor(
+    @Optional() private readonly aiUsageService?: AiUsageService,
+  ) {}
+
   /**
    * Generates text completions using Google Gemini (gemini-3.5-flash-lite)
    */
-  async generateCompletion(prompt: string, systemInstruction?: string): Promise<string> {
+  async generateCompletion(
+    prompt: string,
+    systemInstruction?: string,
+    options?: { workspaceId?: string; feature?: string },
+  ): Promise<string> {
     const apiKey = env.GEMINI_API_KEY;
     const isMock = process.env.MOCK_SERVICES === 'true' || !apiKey;
 
+    const estimatedPromptTokens = Math.ceil((prompt.length + (systemInstruction?.length || 0)) / 4);
+
+    if (options?.workspaceId && this.aiUsageService) {
+      await this.aiUsageService.checkAndConsumeTokens(options.workspaceId, estimatedPromptTokens + 100);
+    }
+
     if (isMock) {
       this.logger.debug('[GeminiService] Running in mock/dev mode. Generating mock text completion.');
-      return this.generateMockCompletion(prompt);
+      const mockResult = this.generateMockCompletion(prompt);
+      if (options?.workspaceId && this.aiUsageService) {
+        await this.aiUsageService.recordUsage({
+          workspaceId: options.workspaceId,
+          feature: (options.feature as any) || 'reply',
+          model: this.completionModel,
+          promptTokens: estimatedPromptTokens,
+          completionTokens: Math.ceil(mockResult.length / 4),
+        });
+      }
+      return mockResult;
     }
 
     try {
@@ -45,8 +70,24 @@ export class GeminiService {
         throw new Error(data.error?.message || 'Gemini completion response invalid');
       }
 
-      return data.candidates[0].content.parts[0].text.trim();
+      const resultText = data.candidates[0].content.parts[0].text.trim();
+      this.logger.log(`[GeminiService] MetaData: `, data.usageMetadata);
+      const promptTokens = data.usageMetadata?.promptTokenCount || estimatedPromptTokens;
+      const completionTokens = data.usageMetadata?.candidatesTokenCount || Math.ceil(resultText.length / 4);
+
+      if (options?.workspaceId && this.aiUsageService) {
+        await this.aiUsageService.recordUsage({
+          workspaceId: options.workspaceId,
+          feature: (options.feature as any) || 'reply',
+          model: this.completionModel,
+          promptTokens,
+          completionTokens,
+        });
+      }
+
+      return resultText;
     } catch (err: any) {
+      if (err instanceof ForbiddenException) throw err;
       this.logger.error(`[GeminiService] Text completion error: ${err.message}. Falling back to mock.`);
       return this.generateMockCompletion(prompt);
     }
@@ -55,32 +96,54 @@ export class GeminiService {
   /**
    * Generates structured JSON responses using Google Gemini
    */
-  async generateJson<T>(prompt: string, systemInstruction?: string): Promise<T> {
+  async generateJson<T>(
+    prompt: string,
+    systemInstruction?: string,
+    options?: { workspaceId?: string; feature?: string },
+  ): Promise<T> {
     const apiKey = env.GEMINI_API_KEY;
     const isMock = process.env.MOCK_SERVICES === 'true' || !apiKey;
 
+    const estimatedPromptTokens = Math.ceil((prompt.length + (systemInstruction?.length || 0)) / 4);
+
+    if (options?.workspaceId && this.aiUsageService) {
+      await this.aiUsageService.checkAndConsumeTokens(options.workspaceId, estimatedPromptTokens + 100);
+    }
+
     if (isMock) {
       this.logger.debug('[GeminiService] Running in mock/dev mode. Generating mock JSON response.');
-      return this.generateMockJson<T>(prompt);
+      const mockJson = this.generateMockJson<T>(prompt);
+      if (options?.workspaceId && this.aiUsageService) {
+        await this.aiUsageService.recordUsage({
+          workspaceId: options.workspaceId,
+          feature: (options.feature as any) || 'chatbot',
+          model: this.completionModel,
+          promptTokens: estimatedPromptTokens,
+          completionTokens: 80,
+        });
+      }
+      return mockJson;
     }
 
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.completionModel}:generateContent?key=${apiKey}`;
 
       const systemContext = systemInstruction
-        ? `${systemInstruction}\nOutput MUST be valid JSON format strictly matching requested schema.`
-        : 'Output MUST be valid JSON format strictly matching requested schema.';
+        ? `${systemInstruction}\nOutput valid strictly parsable RFC 8259 JSON without markdown fences.`
+        : 'Output valid strictly parsable RFC 8259 JSON without markdown fences.';
+
+      const contents = [
+        {
+          role: 'user',
+          parts: [{ text: `[System]: ${systemContext}\n\n[User Input]:\n${prompt}` }],
+        },
+      ];
 
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: `[Instruction]: ${systemContext}\n\n${prompt}` }],
-            },
-          ],
+          contents,
           generationConfig: {
             responseMimeType: 'application/json',
           },
@@ -88,13 +151,30 @@ export class GeminiService {
       });
 
       const data = (await response.json()) as any;
-      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!response.ok || !rawText) {
+      if (!response.ok || !data.candidates?.[0]?.content?.parts?.[0]?.text) {
         throw new Error(data.error?.message || 'Gemini JSON response invalid');
       }
 
-      return JSON.parse(rawText) as T;
+      const rawText = data.candidates[0].content.parts[0].text.trim();
+      const cleaned = rawText.replace(/^```json\s*/, '').replace(/\s*```$/, '');
+      const parsed = JSON.parse(cleaned) as T;
+      this.logger.log(`[GeminiService] MetaData JSON RESPONSE : `, data.usageMetadata);
+      const promptTokens = data.usageMetadata?.promptTokenCount || estimatedPromptTokens;
+      const completionTokens = data.usageMetadata?.candidatesTokenCount || Math.ceil(rawText.length / 4);
+
+      if (options?.workspaceId && this.aiUsageService) {
+        await this.aiUsageService.recordUsage({
+          workspaceId: options.workspaceId,
+          feature: (options.feature as any) || 'chatbot',
+          model: this.completionModel,
+          promptTokens,
+          completionTokens,
+        });
+      }
+
+      return parsed;
     } catch (err: any) {
+      if (err instanceof ForbiddenException) throw err;
       this.logger.error(`[GeminiService] JSON generation error: ${err.message}. Falling back to mock.`);
       return this.generateMockJson<T>(prompt);
     }
@@ -103,13 +183,31 @@ export class GeminiService {
   /**
    * Generates 768-dimensional vector embeddings using Google Gemini (gemini-embedding-001)
    */
-  async generateEmbedding(text: string): Promise<number[]> {
+  async generateEmbedding(
+    text: string,
+    options?: { workspaceId?: string; feature?: string },
+  ): Promise<number[]> {
     const apiKey = env.GEMINI_API_KEY;
     const isMock = process.env.MOCK_SERVICES === 'true' || !apiKey;
 
+    const estimatedTokens = Math.ceil(text.length / 4);
+
+    if (options?.workspaceId && this.aiUsageService) {
+      await this.aiUsageService.checkAndConsumeTokens(options.workspaceId, estimatedTokens);
+    }
+
     if (isMock) {
-      // Return 768-dimensional normalized mock vector for local development
-      return this.generateMockEmbedding(text);
+      const mockVector = this.generateMockEmbedding(text);
+      if (options?.workspaceId && this.aiUsageService) {
+        await this.aiUsageService.recordUsage({
+          workspaceId: options.workspaceId,
+          feature: (options.feature as any) || 'embedding',
+          model: this.embeddingModel,
+          promptTokens: estimatedTokens,
+          completionTokens: 0,
+        });
+      }
+      return mockVector;
     }
 
     try {
@@ -131,8 +229,21 @@ export class GeminiService {
         throw new Error(data.error?.message || 'Gemini embedding response invalid');
       }
 
+      this.logger.log(`[GeminiService] Embedding MetaData: `, data.usageMetadata);
+
+      if (options?.workspaceId && this.aiUsageService) {
+        await this.aiUsageService.recordUsage({
+          workspaceId: options.workspaceId,
+          feature: (options.feature as any) || 'embedding',
+          model: this.embeddingModel,
+          promptTokens: estimatedTokens,
+          completionTokens: 0,
+        });
+      }
+
       return data.embedding.values;
     } catch (err: any) {
+      if (err instanceof ForbiddenException) throw err;
       this.logger.error(`[GeminiService] Embedding error: ${err.message}. Falling back to mock 768-dim vector.`);
       return this.generateMockEmbedding(text);
     }

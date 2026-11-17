@@ -1,0 +1,161 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { getModelToken } from '@nestjs/mongoose';
+import { NotFoundException, ConflictException } from '@nestjs/common';
+import { SubscriptionPlansService, DEFAULT_SUBSCRIPTION_PLANS } from './subscription-plans.service.js';
+import { SubscriptionPlan } from '../../database/schemas/subscription-plan.schema.js';
+
+describe('SubscriptionPlansService', () => {
+  let service: SubscriptionPlansService;
+  let planModel: any;
+
+  beforeEach(async () => {
+    planModel = {
+      findOne: jest.fn(),
+      find: jest.fn(),
+      create: jest.fn(),
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        SubscriptionPlansService,
+        {
+          provide: getModelToken(SubscriptionPlan.name),
+          useValue: planModel,
+        },
+      ],
+    }).compile();
+
+    service = module.get<SubscriptionPlansService>(SubscriptionPlansService);
+  });
+
+  describe('seedDefaultPlansIfEmpty', () => {
+    it('should seed plans that do not exist yet', async () => {
+      planModel.findOne.mockResolvedValue(null);
+      planModel.create.mockImplementation((dto) => Promise.resolve({ ...dto, _id: 'plan_id' }));
+
+      await service.seedDefaultPlansIfEmpty();
+      expect(planModel.create).toHaveBeenCalledTimes(DEFAULT_SUBSCRIPTION_PLANS.length);
+    });
+
+    it('should not recreate plans if they already exist', async () => {
+      planModel.findOne.mockResolvedValue({ planId: 'growth' });
+
+      await service.seedDefaultPlansIfEmpty();
+      expect(planModel.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listPlans', () => {
+    it('should return plans sorted by price', async () => {
+      const mockList = [{ planId: 'free' }, { planId: 'growth' }];
+      planModel.find.mockReturnValue({
+        sort: jest.fn().mockReturnValue({
+          exec: jest.fn().mockResolvedValue(mockList),
+        }),
+      });
+
+      const result = await service.listPlans({ isActive: true });
+      expect(result).toBe(mockList);
+      expect(planModel.find).toHaveBeenCalledWith({ isActive: true });
+    });
+  });
+
+  describe('getPlan', () => {
+    it('should throw NotFoundException if plan not found', async () => {
+      planModel.findOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(null),
+      });
+
+      await expect(service.getPlan('unknown')).rejects.toThrow(NotFoundException);
+    });
+
+    it('should return plan when found', async () => {
+      const mockPlan = { planId: 'growth', name: 'Growth' };
+      planModel.findOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(mockPlan),
+      });
+
+      const result = await service.getPlan('growth');
+      expect(result).toBe(mockPlan);
+    });
+  });
+
+  describe('createPlan', () => {
+    it('should throw ConflictException if planId already exists', async () => {
+      planModel.findOne.mockResolvedValue({ planId: 'custom' });
+
+      await expect(
+        service.createPlan({
+          planId: 'custom',
+          name: 'Custom',
+          priceMonthlyInr: 1000,
+          priceMonthlyUsd: 15,
+          priceYearlyInr: 10000,
+          priceYearlyUsd: 150,
+          aiMonthlyTokenLimit: 100000,
+        }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('should create new plan when planId is unique', async () => {
+      planModel.findOne.mockResolvedValue(null);
+      const mockCreated = { planId: 'custom', name: 'Custom Tier' };
+      planModel.create.mockResolvedValue(mockCreated);
+
+      const result = await service.createPlan({
+        planId: 'custom',
+        name: 'Custom Tier',
+        priceMonthlyInr: 1000,
+        priceMonthlyUsd: 15,
+        priceYearlyInr: 10000,
+        priceYearlyUsd: 150,
+        aiMonthlyTokenLimit: 100000,
+      });
+
+      expect(result).toBe(mockCreated);
+    });
+  });
+
+  describe('updatePlan', () => {
+    it('should update plan fields and save', async () => {
+      const mockPlan: any = {
+        planId: 'growth',
+        name: 'Growth',
+        features: { broadcasting: true },
+        markModified: jest.fn(),
+        save: jest.fn().mockResolvedValue(undefined),
+      };
+      planModel.findOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(mockPlan),
+      });
+
+      const updated = await service.updatePlan('growth', {
+        name: 'Growth Pro',
+        aiMonthlyTokenLimit: 750000,
+        features: { autoReply: true },
+      });
+
+      expect(mockPlan.name).toBe('Growth Pro');
+      expect(mockPlan.aiMonthlyTokenLimit).toBe(750000);
+      expect(mockPlan.features.autoReply).toBe(true);
+      expect(mockPlan.save).toHaveBeenCalled();
+    });
+  });
+
+  describe('togglePlan', () => {
+    it('should invert isActive state and save', async () => {
+      const mockPlan: any = {
+        planId: 'growth',
+        isActive: true,
+        save: jest.fn().mockResolvedValue(undefined),
+      };
+      planModel.findOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(mockPlan),
+      });
+
+      const result = await service.togglePlan('growth');
+      expect(result.isActive).toBe(false);
+      expect(mockPlan.save).toHaveBeenCalled();
+    });
+  });
+});

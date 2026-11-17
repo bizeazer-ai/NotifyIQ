@@ -1,5 +1,6 @@
-import { createSlice } from '@reduxjs/toolkit';
+import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import type { PayloadAction } from '@reduxjs/toolkit';
+import { apiClient } from '../../lib/api/apiClient';
 
 interface Workspace {
   id: string;
@@ -36,6 +37,18 @@ const initialState: WorkspaceState = {
   error: null,
 };
 
+export const fetchCurrentWorkspace = createAsyncThunk(
+  'workspace/fetchCurrentWorkspace',
+  async (_, { rejectWithValue }) => {
+    try {
+      const res = await apiClient.get<{ data: any }>('/api/workspaces/current');
+      return res.data;
+    } catch (err: any) {
+      return rejectWithValue(err.message || 'Failed to fetch current workspace');
+    }
+  }
+);
+
 const workspaceSlice = createSlice({
   name: 'workspace',
   initialState,
@@ -66,7 +79,32 @@ const workspaceSlice = createSlice({
       state.isLoading = false;
       state.error = null;
       localStorage.removeItem('notifyiq_workspace');
-    }
+    },
+  },
+  extraReducers: (builder) => {
+    builder
+      .addCase(fetchCurrentWorkspace.pending, (state) => {
+        state.isLoading = true;
+        state.error = null;
+      })
+      .addCase(fetchCurrentWorkspace.fulfilled, (state, action) => {
+        state.isLoading = false;
+        if (action.payload) {
+          const ws = {
+            id: action.payload._id || action.payload.id,
+            name: action.payload.name,
+            slug: action.payload.slug,
+            plan: action.payload.plan,
+            wabaId: action.payload.wabaId,
+          };
+          state.currentWorkspace = ws;
+          localStorage.setItem('notifyiq_workspace', JSON.stringify(ws));
+        }
+      })
+      .addCase(fetchCurrentWorkspace.rejected, (state, action) => {
+        state.isLoading = false;
+        state.error = action.payload as string;
+      });
   },
 });
 
@@ -75,6 +113,6 @@ export const {
   fetchWorkspacesSuccess,
   fetchWorkspacesFailure,
   setCurrentWorkspace,
-  clearWorkspaceState
+  clearWorkspaceState,
 } = workspaceSlice.actions;
 export default workspaceSlice.reducer;

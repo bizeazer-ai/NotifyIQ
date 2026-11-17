@@ -123,11 +123,16 @@ export class AdminBillingService {
         refundResult = { refundId: `re_mock_${Date.now()}`, status: 'succeeded' };
       } else {
         const stripe = new Stripe(apiKey, { apiVersion: '2025-01-27.acacia' as any });
-        refundResult = await stripe.refunds.create({
-          charge: dto.transactionId,
+        const refundParams: Stripe.RefundCreateParams = {
           amount: Math.round(dto.amount * 100), // in cents
           reason: 'requested_by_customer',
-        });
+        };
+        if (dto.transactionId.startsWith('pi_')) {
+          refundParams.payment_intent = dto.transactionId;
+        } else {
+          refundParams.charge = dto.transactionId;
+        }
+        refundResult = await stripe.refunds.create(refundParams);
       }
     } else {
       // Razorpay
@@ -158,6 +163,12 @@ export class AdminBillingService {
         refundResult,
       },
     });
+
+    if (dto.amount >= (workspace.plan === 'enterprise' ? 14999 : 3999)) {
+      workspace.plan = 'free';
+      workspace.subscriptionStatus = 'canceled';
+      await workspace.save();
+    }
 
     return {
       success: true,

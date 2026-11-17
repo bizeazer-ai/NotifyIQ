@@ -19,6 +19,29 @@ export const AdminImpersonationPage: React.FC = () => {
       localStorage.setItem('notifyiq_token', token);
       if (workspaceRaw) {
         localStorage.setItem('notifyiq_workspace', workspaceRaw);
+      } else {
+        // Decode JWT payload to extract workspaceId
+        try {
+          const parts = token.split('.');
+          if (parts.length === 3) {
+            const base64Url = parts[1];
+            const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+            const payload = JSON.parse(window.atob(base64));
+            const wsId = payload.workspaceId || payload.sub;
+            if (wsId) {
+              localStorage.setItem(
+                'notifyiq_workspace',
+                JSON.stringify({
+                  id: wsId,
+                  _id: wsId,
+                  name: payload.workspaceName || 'Impersonated Workspace',
+                })
+              );
+            }
+          }
+        } catch (e) {
+          console.warn('Failed to parse token payload for workspaceId', e);
+        }
       }
       // Force reload page to initialize fresh auth & workspace state
       window.location.href = '/dashboard';

@@ -4,13 +4,34 @@ import { Model } from 'mongoose';
 import dns from 'dns';
 import { Workspace, WorkspaceDocument } from '../database/schemas/workspace.schema.js';
 import { AuditLog, AuditLogDocument } from '../database/schemas/audit-log.schema.js';
+import { User, UserDocument } from '../database/schemas/user.schema.js';
 
 @Injectable()
 export class WorkspacesService {
   constructor(
     @InjectModel(Workspace.name) private readonly workspaceModel: Model<WorkspaceDocument>,
     @InjectModel(AuditLog.name) private readonly auditLogModel: Model<AuditLogDocument>,
+    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
   ) {}
+
+  async getMembers(workspaceId: string) {
+    const users = await this.userModel.find(
+      { workspaceId },
+      { passwordHash: 0, passwordResetToken: 0, emailVerificationToken: 0 }
+    ).exec();
+    return users.map((u) => ({
+      _id: u._id.toString(),
+      name: u.name,
+      email: u.email,
+      role: u.role,
+    }));
+  }
+
+  async findById(workspaceId: string) {
+    const ws = await this.workspaceModel.findById(workspaceId).exec();
+    if (!ws) throw new NotFoundException('Workspace not found');
+    return ws;
+  }
 
   async getAutoReplySettings(workspaceId: string) {
     const workspace = await this.workspaceModel.findById(workspaceId);

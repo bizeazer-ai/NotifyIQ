@@ -40,11 +40,9 @@ export function EmbeddedSignupButton({ onSuccess }: EmbeddedSignupButtonProps) {
   // };
 
   const handleLaunchPopup = () => {
-    debugger;
     console.log(META_CONFIG_ID);
     setErrorMsg("");
     (window as any).FB.login(function (response: { authResponse: { code: string } | null }) {
-      debugger;
       if (response?.authResponse) {
         // The user successfully went through the popup flow
         const accessToken = response.authResponse.code;

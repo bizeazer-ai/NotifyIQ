@@ -21,6 +21,7 @@ import { AnalyticsModule } from './analytics/analytics.module.js';
 import { AdminModule } from './admin/admin.module.js';
 import { OutboundWebhooksModule } from './outbound-webhooks/outbound-webhooks.module.js';
 import { ApiKeysModule } from './api-keys/api-keys.module.js';
+import { SubscriptionLockModule } from './common/subscription-lock.module.js';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -55,6 +56,7 @@ const getFrontendDistPath = (): string => {
     AnalyticsModule,
     OutboundWebhooksModule,
     ApiKeysModule,
+    SubscriptionLockModule,
     ServeStaticModule.forRoot({
       rootPath: getFrontendDistPath(),
       serveRoot: '/',

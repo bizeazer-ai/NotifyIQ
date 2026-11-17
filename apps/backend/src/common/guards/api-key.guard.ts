@@ -1,15 +1,17 @@
-import { Injectable, CanActivate, ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import { Injectable, CanActivate, ExecutionContext, UnauthorizedException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import bcrypt from 'bcrypt';
 import { ApiKey, ApiKeyDocument } from '../../database/schemas/api-key.schema.js';
 import { AuthenticatedRequest } from './auth.guard.js';
+import { SubscriptionLockService, PlatformFeature } from '../services/subscription-lock.service.js';
 
 @Injectable()
 export class ApiKeyGuard implements CanActivate {
   constructor(
     @InjectModel(ApiKey.name)
     private readonly apiKeyModel: Model<ApiKeyDocument>,
+    @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -48,6 +50,14 @@ export class ApiKeyGuard implements CanActivate {
     const isMatch = await bcrypt.compare(apiKey, keyRecord.keyHash);
     if (!isMatch) {
       throw new UnauthorizedException('Invalid API Key credentials');
+    }
+
+    // Subscription plan check
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(
+        keyRecord.workspaceId.toString(),
+        PlatformFeature.API_KEYS,
+      );
     }
 
     // Track usage asynchronously without blocking response

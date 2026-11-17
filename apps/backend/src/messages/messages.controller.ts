@@ -13,6 +13,7 @@ import {
   UseInterceptors,
   UploadedFile,
   Query,
+  Optional,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import fs from 'fs';
@@ -25,6 +26,8 @@ import { MessagesService } from './messages.service.js';
 import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
 import { QueueService, QueueName } from '../queues/queue.service.js';
+import { SendMessageDto, SendMediaDto, SendTemplateDto, LaunchCampaignDto } from './dto/index.js';
+import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 
 const tmpUploadsDir = path.resolve(process.cwd(), 'uploads', 'tmp');
 if (!fs.existsSync(tmpUploadsDir)) {
@@ -74,13 +77,14 @@ export class MessagesController {
   constructor(
     private readonly messagesService: MessagesService,
     private readonly queueService: QueueService,
+    @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
   ) {}
 
   @Post('send')
   @UseGuards(AuthGuard, WorkspaceGuard)
   async sendMessage(
     @Req() req: AuthenticatedRequest,
-    @Body() body: any,
+    @Body() body: SendMessageDto,
   ) {
     const workspaceId = req.workspaceId as string;
     const message = await this.messagesService.sendTextMessage(workspaceId, body);
@@ -95,7 +99,7 @@ export class MessagesController {
   @UseGuards(AuthGuard, WorkspaceGuard)
   async sendMediaMessage(
     @Req() req: AuthenticatedRequest,
-    @Body() body: any,
+    @Body() body: SendMediaDto,
   ) {
     const workspaceId = req.workspaceId as string;
     const message = await this.messagesService.sendMediaMessage(workspaceId, body);
@@ -110,7 +114,7 @@ export class MessagesController {
   @UseGuards(AuthGuard, WorkspaceGuard)
   async sendTemplateMessage(
     @Req() req: AuthenticatedRequest,
-    @Body() body: any,
+    @Body() body: SendTemplateDto,
   ) {
     const workspaceId = req.workspaceId as string;
     const message = await this.messagesService.sendTemplateMessage(workspaceId, body);
@@ -383,27 +387,17 @@ export class MessagesController {
   @UseGuards(AuthGuard, WorkspaceGuard)
   async launchCampaign(
     @Req() req: AuthenticatedRequest,
-    @Body() body: any,
+    @Body() body: LaunchCampaignDto,
   ) {
     const workspaceId = req.workspaceId as string;
-    const campaignId = `camp_${Date.now()}`;
-    
-    await this.queueService.addJob(
-      QueueName.CAMPAIGN,
-      'execute-campaign',
-      {
-        campaignId,
-        workspaceId,
-        templateName: body.templateName,
-        contactIds: body.contactIds,
-        languageCode: body.languageCode || 'en',
-        templateParameters: body.templateParameters,
-      }
-    );
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.BROADCASTING);
+    }
+    const result = await this.messagesService.launchCampaign(workspaceId, body);
 
     return {
       message: 'Campaign queued for high-throughput broadcast successfully',
-      data: { campaignId },
+      data: result,
     };
   }
 

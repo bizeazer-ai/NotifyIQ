@@ -3,7 +3,7 @@ import { Document, Schema as MongooseSchema } from 'mongoose';
 
 export type WorkspaceDocument = Workspace & Document;
 
-@Schema({ timestamps: true })
+@Schema({ timestamps: true, versionKey: false, optimisticConcurrency: false })
 export class Workspace {
   @Prop({ required: true, trim: true })
   name: string;
@@ -26,7 +26,7 @@ export class Workspace {
   // Subscription Lifecycle & Gateway Identifiers
   @Prop({
     required: true,
-    enum: ['active', 'past_due', 'canceled', 'trialing', 'unpaid', 'inactive'],
+    enum: ['active', 'past_due', 'canceled', 'canceling', 'trialing', 'unpaid', 'inactive'],
     default: 'inactive',
   })
   subscriptionStatus: string;
@@ -97,6 +97,7 @@ export class Workspace {
     type: [
       {
         id: { type: String, required: true },
+        gateway: { type: String, enum: ['stripe', 'razorpay', 'local'], default: 'local' },
         type: { type: String, enum: ['card', 'upi', 'bank_transfer'], default: 'card' },
         brand: { type: String, default: 'Visa' },
         last4: { type: String, default: '' },
@@ -104,6 +105,11 @@ export class Workspace {
         expiryYear: { type: String, default: '' },
         upiId: { type: String, default: '' },
         holderName: { type: String, default: '' },
+        stripePaymentMethodId: { type: String, default: null },
+        stripeSetupIntentId: { type: String, default: null },
+        razorpayTokenId: { type: String, default: null },
+        razorpayCustomerId: { type: String, default: null },
+        tokenStatus: { type: String, enum: ['active', 'initiated', 'failed'], default: 'active' },
         isDefault: { type: Boolean, default: false },
         createdAt: { type: Date, default: Date.now },
       },
@@ -112,6 +118,7 @@ export class Workspace {
   })
   paymentMethods: Array<{
     id: string;
+    gateway?: 'stripe' | 'razorpay' | 'local';
     type: 'card' | 'upi' | 'bank_transfer';
     brand?: string;
     last4?: string;
@@ -119,6 +126,11 @@ export class Workspace {
     expiryYear?: string;
     upiId?: string;
     holderName?: string;
+    stripePaymentMethodId?: string;
+    stripeSetupIntentId?: string;
+    razorpayTokenId?: string;
+    razorpayCustomerId?: string;
+    tokenStatus?: 'active' | 'initiated' | 'failed';
     isDefault: boolean;
     createdAt?: Date;
   }>;

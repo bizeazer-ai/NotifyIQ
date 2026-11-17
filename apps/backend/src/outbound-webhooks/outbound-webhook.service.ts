@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -15,6 +16,7 @@ import {
 import { OutboundWebhookDispatcher } from './outbound-webhook.dispatcher.js';
 import { RegisterWebhookDto, UpdateWebhookDto } from './dto/webhook.dto.js';
 import { encrypt, decrypt } from '../lib/utils/encryption.js';
+import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 
 @Injectable()
 export class OutboundWebhooksService {
@@ -22,6 +24,7 @@ export class OutboundWebhooksService {
     @InjectModel(OutboundWebhook.name)
     private readonly webhookModel: Model<OutboundWebhookDocument>,
     private readonly dispatcher: OutboundWebhookDispatcher,
+    @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
   ) {}
 
   /**
@@ -29,6 +32,10 @@ export class OutboundWebhooksService {
    * Generates + encrypts a fresh HMAC secret automatically.
    */
   async register(workspaceId: string, dto: RegisterWebhookDto) {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.OUTBOUND_WEBHOOKS);
+    }
+
     const events = dto.events?.length ? dto.events : ['*'];
     this.validateEventTypes(events);
 
@@ -115,6 +122,9 @@ export class OutboundWebhooksService {
    * Uses the dispatcher to sign + deliver a real payload.
    */
   async testDelivery(id: string, workspaceId: string) {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.OUTBOUND_WEBHOOKS);
+    }
     const endpoint = await this.findAndVerifyOwnership(id, workspaceId);
 
     if (!endpoint.isActive) {

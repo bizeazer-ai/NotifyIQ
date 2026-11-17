@@ -8,6 +8,7 @@ jest.mock('@notifyiq/config', () => ({
 import { WorkspacesService } from './workspaces.service.js';
 import { Workspace } from '../database/schemas/workspace.schema.js';
 import { AuditLog } from '../database/schemas/audit-log.schema.js';
+import { User } from '../database/schemas/user.schema.js';
 import { NotFoundException } from '@nestjs/common';
 
 describe('WorkspacesService Whitelabel Architecture', () => {
@@ -42,6 +43,14 @@ describe('WorkspacesService Whitelabel Architecture', () => {
     create: jest.fn().mockResolvedValue({}),
   };
 
+  const mockUserModel = {
+    find: jest.fn().mockReturnValue({
+      exec: jest.fn().mockResolvedValue([
+        { _id: 'user_1', name: 'Alice Agent', email: 'alice@example.com', role: 'agent' },
+      ]),
+    }),
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
     process.env.MOCK_SERVICES = 'true';
@@ -55,6 +64,7 @@ describe('WorkspacesService Whitelabel Architecture', () => {
         WorkspacesService,
         { provide: getModelToken(Workspace.name), useValue: mockWorkspaceModel },
         { provide: getModelToken(AuditLog.name), useValue: mockAuditLogModel },
+        { provide: getModelToken(User.name), useValue: mockUserModel },
       ],
     }).compile();
 
@@ -121,6 +131,25 @@ describe('WorkspacesService Whitelabel Architecture', () => {
           action: 'workspace.cname_verified',
         }),
       );
+    });
+  });
+
+  describe('getMembers', () => {
+    it('should return workspace members without sensitive fields', async () => {
+      const res = await service.getMembers('sub_ws_456');
+      expect(res).toEqual([
+        { _id: 'user_1', name: 'Alice Agent', email: 'alice@example.com', role: 'agent' },
+      ]);
+    });
+  });
+
+  describe('findById', () => {
+    it('should return workspace by ID', async () => {
+      mockWorkspaceModel.findById.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(mockSubWorkspace),
+      });
+      const res = await service.findById('sub_ws_456');
+      expect(res).toBe(mockSubWorkspace);
     });
   });
 });

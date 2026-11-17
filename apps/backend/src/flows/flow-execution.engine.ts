@@ -9,6 +9,7 @@ import { SocketGateway } from '../socket/socket.gateway.js';
 import { RagService } from '../ai/rag.service.js';
 import { MessagesService } from '../messages/messages.service.js';
 import { OutboundWebhookDispatcher } from '../outbound-webhooks/outbound-webhook.dispatcher.js';
+import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 
 export interface FlowExecutionResult {
   executed: boolean;
@@ -33,6 +34,7 @@ export class FlowExecutionEngine {
     private readonly ragService: RagService,
     private readonly messagesService: MessagesService,
     @Optional() private readonly dispatcher?: OutboundWebhookDispatcher,
+    @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
   ) { }
 
 
@@ -47,6 +49,13 @@ export class FlowExecutionEngine {
     sentiment: string = 'neutral',
     isSimulation: boolean = false,
   ): Promise<FlowExecutionResult> {
+    if (this.subscriptionLockService && !isSimulation) {
+      const allowed = await this.subscriptionLockService.hasFeatureAccess(workspaceId, PlatformFeature.AUTO_REPLY);
+      if (!allowed) {
+        return { executed: false, reason: 'subscription_locked' };
+      }
+    }
+
     const activeFlows = await this.flowModel
       .find({ workspaceId, active: true })
       .sort({ priority: -1, createdAt: -1 });

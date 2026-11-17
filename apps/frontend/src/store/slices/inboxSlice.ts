@@ -154,6 +154,44 @@ export const toggleConversationAi = createAsyncThunk(
   }
 );
 
+// Update conversation status (open, pending, resolved)
+export const updateConversationStatusAsync = createAsyncThunk(
+  'inbox/updateConversationStatusAsync',
+  async (
+    { conversationId, status }: { conversationId: string; status: 'open' | 'pending' | 'resolved' },
+    { rejectWithValue }
+  ) => {
+    try {
+      const res = await apiClient.patch<{ data: any }>(
+        `/api/messages/conversations/${conversationId}/status`,
+        { status }
+      );
+      return { conversationId, status, data: res.data };
+    } catch (err: any) {
+      return rejectWithValue(err.message || 'Failed to update conversation status');
+    }
+  }
+);
+
+// Assign conversation to staff
+export const assignConversationStaff = createAsyncThunk(
+  'inbox/assignConversationStaff',
+  async (
+    { conversationId, staffId }: { conversationId: string; staffId: string | null },
+    { rejectWithValue }
+  ) => {
+    try {
+      const res = await apiClient.post<{ data: any }>(
+        `/api/messages/conversations/${conversationId}/assign`,
+        { staffId }
+      );
+      return { conversationId, staffId, data: res.data };
+    } catch (err: any) {
+      return rejectWithValue(err.message || 'Failed to assign conversation');
+    }
+  }
+);
+
 const inboxSlice = createSlice({
   name: 'inbox',
   initialState,
@@ -179,6 +217,16 @@ const inboxSlice = createSlice({
       const conv = state.conversations.find((c) => c._id === conversationId);
       if (conv) {
         conv.status = status;
+      }
+    },
+    updateConversationAssignedTo(
+      state,
+      action: PayloadAction<{ conversationId: string; assignedTo: string | null }>
+    ) {
+      const { conversationId, assignedTo } = action.payload;
+      const conv = state.conversations.find((c) => c._id === conversationId);
+      if (conv) {
+        conv.assignedTo = assignedTo;
       }
     },
     // Real-time WebSocket message receiver
@@ -359,6 +407,20 @@ const inboxSlice = createSlice({
         if (conv) {
           conv.isHumanTakeover = isHumanTakeover;
         }
+      })
+      .addCase(updateConversationStatusAsync.fulfilled, (state, action) => {
+        const { conversationId, status } = action.payload;
+        const conv = state.conversations.find((c) => c._id === conversationId);
+        if (conv) {
+          conv.status = status;
+        }
+      })
+      .addCase(assignConversationStaff.fulfilled, (state, action) => {
+        const { conversationId, staffId } = action.payload;
+        const conv = state.conversations.find((c) => c._id === conversationId);
+        if (conv) {
+          conv.assignedTo = staffId;
+        }
       });
   },
 });
@@ -369,5 +431,6 @@ export const {
   addOptimisticMessage,
   updateConversationAi,
   updateConversationStatus,
+  updateConversationAssignedTo,
 } = inboxSlice.actions;
 export default inboxSlice.reducer;

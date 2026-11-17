@@ -118,12 +118,16 @@ export default function ContactsPage() {
     toast.success('Sample demo CSV downloaded! Fill it with your contacts.');
   };
 
+  const [isExportingDpdp, setIsExportingDpdp] = useState(false);
+
   const handleExportCsv = async () => {
     try {
+      const ws = JSON.parse(localStorage.getItem('notifyiq_workspace') || '{}');
+      const wsId = ws.id || ws._id || '';
       const response = await fetch(`${config.apiUrl}/api/contacts/export`, {
         headers: {
           Authorization: `Bearer ${localStorage.getItem('notifyiq_token')}`,
-          'x-workspace-id': JSON.parse(localStorage.getItem('notifyiq_workspace') || '{}').id || '',
+          'x-workspace-id': wsId,
         },
       });
 
@@ -137,6 +141,25 @@ export default function ContactsPage() {
       a.remove();
     } catch (err: any) {
       toast.error(err.message, 'Export Failed');
+    }
+  };
+
+  const handleExportDpdp = async () => {
+    setIsExportingDpdp(true);
+    try {
+      const res = await apiClient.post<{ data: { downloadUrl: string; expiresAt: string } }>('/api/compliance/export');
+      if (res.data?.downloadUrl) {
+        let finalUrl = res.data.downloadUrl;
+        if (finalUrl.startsWith('/')) {
+          finalUrl = `${config.apiUrl}${finalUrl}`;
+        }
+        window.open(finalUrl, '_blank');
+        toast.success('DPDP Compliance archive generated successfully! Download initiated.');
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to generate DPDP compliance export', 'Export Error');
+    } finally {
+      setIsExportingDpdp(false);
     }
   };
 
@@ -207,6 +230,15 @@ export default function ContactsPage() {
           <button className="btn btn-secondary" onClick={handleExportCsv}>
             <Icon name="download" size={14} />
             <span>Export CSV</span>
+          </button>
+          <button
+            className="btn btn-secondary"
+            onClick={handleExportDpdp}
+            disabled={isExportingDpdp}
+            title="Download full DPDP Act Section 11 & GDPR Art 20 compliance export archive"
+          >
+            <Icon name={isExportingDpdp ? 'spinner' : 'shield'} size={14} />
+            <span>{isExportingDpdp ? 'Generating Archive...' : 'DPDP Export'}</span>
           </button>
         </div>
       </header>

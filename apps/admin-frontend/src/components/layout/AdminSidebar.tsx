@@ -11,6 +11,7 @@ import {
   Key,
   LogOut,
   Shield,
+  Sliders,
 } from 'lucide-react';
 import { ADMIN_TOKEN_KEY, ADMIN_USER_KEY, adminFetch } from '../../lib/api';
 
@@ -18,6 +19,7 @@ const navItems = [
   { path: '/dashboard', label: 'Platform Dashboard', icon: LayoutDashboard },
   { path: '/workspaces', label: 'Workspaces', icon: Building2 },
   { path: '/billing', label: 'Billing Oversight', icon: CreditCard },
+  { path: '/billing/plans', label: 'Subscription Master', icon: Sliders },
   { path: '/ai-ops', label: 'AI Operations', icon: Cpu },
   { path: '/queues', label: 'System Queues', icon: Layers },
   { path: '/compliance', label: 'Compliance & Audit', icon: ShieldCheck },

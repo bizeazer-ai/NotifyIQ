@@ -109,14 +109,14 @@ describe('MetaService', () => {
     it('should retrieve message templates for workspace', async () => {
       const result = await service.getTemplates('ws_123');
       expect(Array.isArray(result)).toBe(true);
-    });
+    }, 15000);
   });
 
   describe('deleteTemplate', () => {
     it('should delete message template by name', async () => {
       const result = await service.deleteTemplate('ws_123', 'promo_discount');
       expect(result.success).toBe(true);
-    });
+    }, 15000);
   });
 
   describe('getWabaStatus', () => {

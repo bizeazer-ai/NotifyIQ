@@ -38,6 +38,12 @@ export default function SettingsPage() {
   // Branding States
   const [brandingAccent, setBrandingAccent] = useState('#2563eb');
   const [customCname, setCustomCname] = useState('support.bizeazer.in');
+  const [customLogoUrl, setCustomLogoUrl] = useState('');
+  const [portalBrandName, setPortalBrandName] = useState('BizEazer Communications');
+  const [customSupportUrl, setCustomSupportUrl] = useState('https://support.bizeazer.in');
+  const [savingBranding, setSavingBranding] = useState(false);
+  const [verifyingDns, setVerifyingDns] = useState(false);
+  const [dnsVerified, setDnsVerified] = useState(false);
 
   // Auto-Reply States
   const [autoReply, setAutoReply] = useState<AutoReplySettings>({
@@ -177,9 +183,29 @@ export default function SettingsPage() {
     }
   };
 
+  const loadBrandingSettings = async () => {
+    try {
+      const res = await apiClient.get<{ data: any }>('/api/workspaces/whitelabel/settings');
+      if (res.data) {
+        if (res.data.brandColor) {
+          setBrandingAccent(res.data.brandColor);
+          document.documentElement.style.setProperty('--accent', res.data.brandColor);
+        }
+        if (res.data.customDomain) {
+          setCustomCname(res.data.customDomain);
+          setDnsVerified(true);
+        }
+        if (res.data.logoUrl) setCustomLogoUrl(res.data.logoUrl);
+      }
+    } catch {
+      // Branding unconfigured
+    }
+  };
+
   useEffect(() => {
     loadAutoReplySettings();
     loadApiKeys();
+    loadBrandingSettings();
   }, []);
 
   const handleSaveAutoReply = async (e: FormEvent) => {
@@ -271,12 +297,44 @@ export default function SettingsPage() {
     document.documentElement.style.setProperty('--accent', color);
   };
 
-  const handleVerifyCname = () => {
+  const handleVerifyCname = async () => {
+    if (!customCname.trim()) {
+      toast.warning('Please enter a valid domain or CNAME');
+      return;
+    }
+    setVerifyingDns(true);
     setStatusMessage('Querying DNS TXT/CNAME records...');
-    setTimeout(() => {
-      setStatusMessage('CNAME verified successfully! support.bizeazer.in is pointing to cname.notifyiq.app.');
-      setTimeout(() => setStatusMessage(''), 3000);
-    }, 1500);
+    try {
+      const res = await apiClient.post<{ message: string; data: any }>('/api/workspaces/verify-domain', {
+        domain: customCname.trim(),
+      });
+      setDnsVerified(true);
+      toast.success(res.message || 'CNAME verified successfully!');
+      setStatusMessage('CNAME verified successfully! Domain is properly configured.');
+    } catch (err: any) {
+      setDnsVerified(false);
+      toast.error(err.message || 'CNAME verification failed. Check DNS propagation.');
+      setStatusMessage('CNAME verification failed. Please point your domain to cname.notifyiq.app.');
+    } finally {
+      setVerifyingDns(false);
+      setTimeout(() => setStatusMessage(''), 4000);
+    }
+  };
+
+  const handleSaveBranding = async () => {
+    setSavingBranding(true);
+    try {
+      await apiClient.put('/api/workspaces/whitelabel', {
+        brandColor: brandingAccent,
+        customDomain: customCname.trim() || undefined,
+        logoUrl: customLogoUrl.trim() || undefined,
+      });
+      toast.success('White-label branding settings saved successfully!');
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to save white-label branding.');
+    } finally {
+      setSavingBranding(false);
+    }
   };
 
   const hostUrl = window.location.origin;
@@ -1065,14 +1123,31 @@ print(history.json())`
                     className="form-input-styled"
                     value={customCname}
                     onChange={(e) => setCustomCname(e.target.value)}
+                    placeholder="e.g. support.bizeazer.in"
                   />
-                  <button type="button" className="btn btn-secondary" onClick={handleVerifyCname}>
-                    Verify DNS
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={handleVerifyCname}
+                    disabled={verifyingDns}
+                  >
+                    {verifyingDns ? 'Verifying...' : 'Verify DNS'}
                   </button>
                 </div>
-                <span className="form-hint" style={{ color: 'var(--color-success)' }}>
-                  CNAME verified: cname.notifyiq.app
+                <span className="form-hint" style={{ color: dnsVerified ? 'var(--color-success)' : 'var(--text-muted)' }}>
+                  {dnsVerified ? '✓ CNAME verified: pointing to cname.notifyiq.app' : 'Point a DNS CNAME record to cname.notifyiq.app'}
                 </span>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label-styled">Custom Logo URL</label>
+                <input
+                  type="text"
+                  className="form-input-styled"
+                  placeholder="https://example.com/logo.png"
+                  value={customLogoUrl}
+                  onChange={(e) => setCustomLogoUrl(e.target.value)}
+                />
               </div>
 
               <div className="form-group">
@@ -1081,7 +1156,8 @@ print(history.json())`
                   type="text"
                   className="form-input-styled"
                   placeholder="e.g. BizEazer Communications"
-                  defaultValue="BizEazer Communications"
+                  value={portalBrandName}
+                  onChange={(e) => setPortalBrandName(e.target.value)}
                 />
               </div>
 
@@ -1091,8 +1167,21 @@ print(history.json())`
                   type="text"
                   className="form-input-styled"
                   placeholder="https://support.bizeazer.in"
-                  defaultValue="https://support.bizeazer.in"
+                  value={customSupportUrl}
+                  onChange={(e) => setCustomSupportUrl(e.target.value)}
                 />
+              </div>
+
+              <div style={{ marginTop: 'var(--space-4)' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleSaveBranding}
+                  disabled={savingBranding}
+                >
+                  <Icon name="check" size={14} />
+                  <span>{savingBranding ? 'Saving...' : 'Save White-Label Branding'}</span>
+                </button>
               </div>
             </div>
           </div>

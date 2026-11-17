@@ -19,6 +19,7 @@ import { AiUsageEvent, AiUsageEventSchema } from './schemas/ai-usage-event.schem
 import { ExtractedLead, ExtractedLeadSchema } from './schemas/extracted-lead.schema.js';
 import { ErrorRetryLog, ErrorRetryLogSchema } from './schemas/error-retry-log.schema.js';
 import { OutboundWebhook, OutboundWebhookSchema } from './schemas/outbound-webhook.schema.js';
+import { SubscriptionPlan, SubscriptionPlanSchema } from './schemas/subscription-plan.schema.js';
 
 @Module({
   imports: [
@@ -41,6 +42,7 @@ import { OutboundWebhook, OutboundWebhookSchema } from './schemas/outbound-webho
       { name: ExtractedLead.name, schema: ExtractedLeadSchema },
       { name: ErrorRetryLog.name, schema: ErrorRetryLogSchema },
       { name: OutboundWebhook.name, schema: OutboundWebhookSchema },
+      { name: SubscriptionPlan.name, schema: SubscriptionPlanSchema },
     ]),
   ],
   exports: [MongooseModule],

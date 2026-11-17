@@ -8,7 +8,11 @@ export class AiUsageEvent {
   @Prop({ required: true, type: MongooseSchema.Types.ObjectId, ref: 'Workspace', index: true })
   workspaceId: MongooseSchema.Types.ObjectId | string;
 
-  @Prop({ required: true, enum: ['sentiment', 'reply', 'transcription', 'chatbot'], index: true })
+  @Prop({
+    required: true,
+    enum: ['sentiment', 'reply', 'transcription', 'chatbot', 'embedding', 'rag', 'suggestions', 'lead_extraction'],
+    index: true,
+  })
   feature: string;
 
   @Prop({ required: true, trim: true })

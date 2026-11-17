@@ -85,4 +85,26 @@ export class WorkspacesController {
       data,
     };
   }
+
+  @Get('members')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async getMembers(@Req() req: AuthenticatedRequest) {
+    const workspaceId = req.workspaceId as string;
+    const members = await this.workspacesService.getMembers(workspaceId);
+    return {
+      message: 'Workspace members retrieved successfully',
+      data: members,
+    };
+  }
+
+  @Get('current')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async getCurrent(@Req() req: AuthenticatedRequest) {
+    const workspaceId = req.workspaceId as string;
+    const workspace = await this.workspacesService.findById(workspaceId);
+    return {
+      message: 'Workspace profile retrieved successfully',
+      data: workspace,
+    };
+  }
 }

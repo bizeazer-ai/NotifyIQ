@@ -4,7 +4,7 @@ import { Icon } from '../../components/ui/Icon';
 import { LoadingState } from '../../components/ui/LoadingState';
 import { ErrorAlert } from '../../components/ui/ErrorAlert';
 import { EmptyState } from '../../components/ui/EmptyState';
-import { toast } from '../../lib/alerts';
+import { toast, swal } from '../../lib/alerts';
 
 interface KnowledgeDoc {
   _id: string;
@@ -120,6 +120,22 @@ export default function KnowledgeBasePage() {
       setStatusMessage(`File upload failed: ${err.message || 'Processing error'}`);
     } finally {
       setUploadingFile(false);
+    }
+  };
+
+  const handleDeleteDocument = async (id: string, title: string) => {
+    const confirmed = await swal.confirm(
+      'Delete Document?',
+      `Are you sure you want to delete "${title}" from the knowledge base? This will immediately remove it from Gemini RAG indexing.`,
+    );
+    if (!confirmed) return;
+
+    try {
+      await apiClient.delete(`/api/ai/knowledge/${id}`);
+      toast.success('Knowledge document deleted successfully');
+      setDocuments((prev) => prev.filter((d) => d._id !== id));
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to delete knowledge document');
     }
   };
 
@@ -282,9 +298,20 @@ export default function KnowledgeBasePage() {
                       <span style={{ fontWeight: 'bold', color: 'var(--accent-light)', textTransform: 'uppercase' }}>
                         [{doc.fileType}] {doc.title}
                       </span>
-                      <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-                        {new Date(doc.createdAt).toLocaleDateString()}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+                          {new Date(doc.createdAt).toLocaleDateString()}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          onClick={() => handleDeleteDocument(doc._id, doc.title)}
+                          title="Delete from knowledge base"
+                          style={{ padding: '2px 6px', color: 'var(--color-danger)' }}
+                        >
+                          <Icon name="trash" size={12} />
+                        </button>
+                      </div>
                     </div>
                     <div style={{ color: 'var(--text-secondary)', lineHeight: 1.4, wordBreak: 'break-word' }}>
                       "{doc.content.substring(0, 160)}..."

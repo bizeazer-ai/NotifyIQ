@@ -1,10 +1,11 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { ExtractedLead, ExtractedLeadDocument, LeadStatus } from '../database/schemas/extracted-lead.schema.js';
 import { Contact, ContactDocument } from '../database/schemas/contact.schema.js';
 import { SocketGateway } from '../socket/socket.gateway.js';
 import { OutboundWebhookDispatcher } from '../outbound-webhooks/outbound-webhook.dispatcher.js';
+import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 
 export interface UserDetailsDto {
   name?: string;
@@ -24,6 +25,7 @@ export class LeadExtractionService {
     @InjectModel(Contact.name) private readonly contactModel: Model<ContactDocument>,
     private readonly socketGateway: SocketGateway,
     private readonly dispatcher: OutboundWebhookDispatcher,
+    @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
   ) {}
 
   /**
@@ -37,6 +39,13 @@ export class LeadExtractionService {
     rawNotes?: string,
     confidence = 0.85,
   ): Promise<ExtractedLeadDocument | null> {
+    if (this.subscriptionLockService) {
+      const allowed = await this.subscriptionLockService.hasFeatureAccess(workspaceId, PlatformFeature.LEADS_TRACKER);
+      if (!allowed) {
+        return null;
+      }
+    }
+
     if (!userDetails || Object.keys(userDetails).length === 0) {
       return null;
     }
@@ -162,6 +171,10 @@ export class LeadExtractionService {
     workspaceId: string,
     query?: { status?: string; category?: string; search?: string },
   ) {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.LEADS_TRACKER);
+    }
+
     const filter: any = { workspaceId };
     if (query?.status) {
       filter.status = query.status;
@@ -183,6 +196,9 @@ export class LeadExtractionService {
   }
 
   async getLeadByPhone(workspaceId: string, contactPhone: string) {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.LEADS_TRACKER);
+    }
     return this.extractedLeadModel.findOne({ workspaceId, contactPhone }).exec();
   }
 
@@ -197,6 +213,10 @@ export class LeadExtractionService {
       rawNotes?: string;
     },
   ) {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.LEADS_TRACKER);
+    }
+
     const lead = await this.extractedLeadModel.findOne({ _id: leadId, workspaceId });
     if (!lead) {
       throw new NotFoundException('Extracted lead not found');

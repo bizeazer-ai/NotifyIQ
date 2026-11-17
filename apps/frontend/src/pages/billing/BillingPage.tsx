@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { WholesaleUsageContract as WholesaleUsageResponse, InvoiceContract as Invoice } from '@notifyiq/schemas';
 import { apiClient } from '../../lib/api/apiClient';
@@ -8,38 +8,8 @@ import { ErrorAlert } from '../../components/ui/ErrorAlert';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { toast, swal } from '../../lib/alerts';
 import { CheckoutModal } from '../../components/billing/CheckoutModal';
-
-declare global {
-  interface Window {
-    Razorpay: any;
-  }
-}
-
-interface BillingAddress {
-  companyName: string;
-  taxId: string;
-  billingEmail: string;
-  phone: string;
-  addressLine1: string;
-  addressLine2: string;
-  city: string;
-  state: string;
-  postalCode: string;
-  country: string;
-}
-
-interface PaymentMethod {
-  id: string;
-  type: 'card' | 'upi' | 'bank_transfer';
-  brand?: string;
-  last4?: string;
-  expiryMonth?: string;
-  expiryYear?: string;
-  upiId?: string;
-  holderName?: string;
-  isDefault: boolean;
-  createdAt?: string;
-}
+import { AddPaymentMethodModal } from '../../components/billing/AddPaymentMethodModal';
+import type { BillingAddress, PaymentMethod } from '../../components/billing/types';
 
 interface ItemizedInvoice {
   invoiceNumber: string;
@@ -88,15 +58,123 @@ interface ItemizedInvoice {
   }>;
 }
 
+interface MetaFreeTierMetrics {
+  freeTierLimit: number;
+  usedConversations: number;
+  usedFreeConversations: number;
+  remainingFreeConversations: number;
+  paidConversations: number;
+  percentUsed: number;
+}
+
+interface MessagingMetrics {
+  totalOutbound: number;
+  totalInbound: number;
+  templateMessages: number;
+  totalMessages: number;
+  wholesaleRate: number;
+  accruedWholesaleCost: number;
+}
+
+interface WorkspaceUsageMetricsResponse {
+  metaFreeTier: MetaFreeTierMetrics;
+  messaging: MessagingMetrics;
+  wholesale: {
+    isAgency: boolean;
+    subAccountsCount: number;
+    accruedCost: number;
+    currency: string;
+  };
+  subscription: {
+    plan: string;
+    subscriptionStatus: string;
+    currentPeriodStart: string | null;
+    currentPeriodEnd: string | null;
+    cancelAtPeriodEnd: boolean;
+  };
+  billingPeriod: {
+    startOfMonth: string;
+    endOfMonth: string;
+  };
+}
+
+interface AiUsageSummary {
+  totalTokens: number;
+  promptTokens: number;
+  completionTokens: number;
+  estimatedCost: number;
+  eventCount: number;
+  monthlyLimit: number;
+  remainingTokens: number;
+  percentUsed: number;
+  plan: string;
+  spendCap: number;
+}
+
+interface AiFeatureBreakdown {
+  feature: string;
+  label: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCost: number;
+  count: number;
+  percentage: number;
+}
+
+interface AiModelBreakdown {
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCost: number;
+  count: number;
+}
+
+interface AiEventItem {
+  _id: string;
+  feature: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCost: number;
+  createdAt: string;
+}
+
+interface DetailedAiUsageResponse {
+  summary: AiUsageSummary;
+  breakdownByFeature: AiFeatureBreakdown[];
+  breakdownByModel: AiModelBreakdown[];
+  recentEvents: AiEventItem[];
+}
+
 export default function BillingPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState<'subscription' | 'usage'>(
+    searchParams.get('tab') === 'usage' ? 'usage' : 'subscription',
+  );
+
+  // Usage & Quotas tab metrics
+  const [usageMetrics, setUsageMetrics] = useState<WorkspaceUsageMetricsResponse | null>(null);
+  const [aiUsage, setAiUsage] = useState<DetailedAiUsageResponse | null>(null);
+  const [loadingUsage, setLoadingUsage] = useState(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
   const [usage, setUsage] = useState<WholesaleUsageResponse | null>(null);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
   const [checkoutGateway, setCheckoutGateway] = useState<'razorpay' | 'stripe'>('razorpay');
+  const [checkoutPlan, setCheckoutPlan] = useState<string>('growth');
+  const [checkoutStep, setCheckoutStep] = useState<1 | 2 | 3>(1);
+
+  const handleOpenUpgrade = (targetPlan: string) => {
+    setCheckoutPlan(targetPlan);
+    setCheckoutStep(2);
+    setCheckoutGateway(currency === 'INR' ? 'razorpay' : 'stripe');
+    setShowCheckoutModal(true);
+  };
 
   // Subscription lifecycle state
   const [plan, setPlan] = useState<string>('free');
@@ -120,19 +198,9 @@ export default function BillingPage() {
     country: 'India',
   });
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
-  const [savingDetails, setSavingDetails] = useState(false);
-  const [savingCurrency, setSavingCurrency] = useState(false);
 
   // Add Payment Method Modal State
   const [showAddMethodModal, setShowAddMethodModal] = useState(false);
-  const [methodType, setMethodType] = useState<'card' | 'upi'>('card');
-  const [cardHolder, setCardHolder] = useState('');
-  const [cardNumber, setCardNumber] = useState('');
-  const [cardExpiry, setCardExpiry] = useState('');
-  const [cardCvv, setCardCvv] = useState('');
-  const [upiIdInput, setUpiIdInput] = useState('');
-  const [isDefaultNewMethod, setIsDefaultNewMethod] = useState(false);
-  const [submittingMethod, setSubmittingMethod] = useState(false);
 
   // Itemized Invoice View / Print Modal
   const [selectedInvoice, setSelectedInvoice] = useState<ItemizedInvoice | null>(null);
@@ -172,8 +240,31 @@ export default function BillingPage() {
     }
   };
 
+  const loadUsageData = async () => {
+    setLoadingUsage(true);
+    setUsageError(null);
+    try {
+      const [metricsRes, aiRes] = await Promise.allSettled([
+        apiClient.get<{ data: WorkspaceUsageMetricsResponse }>('/api/billing/usage-metrics'),
+        apiClient.get<{ data: DetailedAiUsageResponse }>('/api/ai/usage/detailed'),
+      ]);
+
+      if (metricsRes.status === 'fulfilled' && metricsRes.value?.data) {
+        setUsageMetrics(metricsRes.value.data);
+      }
+      if (aiRes.status === 'fulfilled' && aiRes.value?.data) {
+        setAiUsage(aiRes.value.data);
+      }
+    } catch (err: any) {
+      setUsageError(err.message || 'Failed to load real-time usage metrics.');
+    } finally {
+      setLoadingUsage(false);
+    }
+  };
+
   useEffect(() => {
     loadBillingData();
+    loadUsageData();
   }, []);
 
   // Handle Stripe return redirect: ?session_id=cs_...&success=true
@@ -201,95 +292,6 @@ export default function BillingPage() {
       setSearchParams({}, { replace: true });
     }
   }, [searchParams]);
-
-  const handleUpdateCurrency = async (newCurrency: string) => {
-    setCurrency(newCurrency);
-    setSavingCurrency(true);
-    try {
-      await apiClient.patch('/api/billing/settings', { currency: newCurrency });
-      toast.success(`Currency updated to ${newCurrency}`);
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to update currency preference');
-    } finally {
-      setSavingCurrency(false);
-    }
-  };
-
-  const handleSaveBillingDetails = async (e: FormEvent) => {
-    e.preventDefault();
-    setSavingDetails(true);
-    try {
-      await apiClient.patch('/api/billing/settings', { billingDetails });
-      toast.success('Billing details & tax address saved successfully');
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to save billing details');
-    } finally {
-      setSavingDetails(false);
-    }
-  };
-
-  const handleAddPaymentMethod = async (e: FormEvent) => {
-    e.preventDefault();
-    setSubmittingMethod(true);
-    try {
-      let payload: any = {
-        type: methodType,
-        isDefault: isDefaultNewMethod,
-      };
-
-      if (methodType === 'card') {
-        const cleanCard = cardNumber.replace(/\s+/g, '');
-        if (cleanCard.length < 12) {
-          toast.warning('Please enter a valid card number');
-          setSubmittingMethod(false);
-          return;
-        }
-        const last4 = cleanCard.slice(-4);
-        const [expMonth, expYear] = cardExpiry.split('/');
-        let brand = 'Visa';
-        if (cleanCard.startsWith('5')) brand = 'Mastercard';
-        else if (cleanCard.startsWith('3')) brand = 'Amex';
-        else if (cleanCard.startsWith('6')) brand = 'RuPay';
-
-        payload = {
-          ...payload,
-          brand,
-          last4,
-          expiryMonth: expMonth?.trim() || '12',
-          expiryYear: expYear?.trim() || '28',
-          holderName: cardHolder,
-        };
-      } else {
-        if (!upiIdInput || !upiIdInput.includes('@')) {
-          toast.warning('Please enter a valid UPI ID (e.g. name@okhdfcbank)');
-          setSubmittingMethod(false);
-          return;
-        }
-        payload = {
-          ...payload,
-          upiId: upiIdInput.trim(),
-          holderName: cardHolder || 'UPI VPA Account',
-        };
-      }
-
-      const res = await apiClient.post<{ data: PaymentMethod[] }>('/api/billing/payment-methods', payload);
-      if (res.data) {
-        setPaymentMethods(res.data);
-      }
-      toast.success('Payment method added successfully');
-      setShowAddMethodModal(false);
-      setCardHolder('');
-      setCardNumber('');
-      setCardExpiry('');
-      setCardCvv('');
-      setUpiIdInput('');
-      setIsDefaultNewMethod(false);
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to add payment method');
-    } finally {
-      setSubmittingMethod(false);
-    }
-  };
 
   const handleSetDefaultPaymentMethod = async (methodId: string) => {
     try {
@@ -359,68 +361,6 @@ export default function BillingPage() {
     }
   };
 
-  const handleCheckoutRazorpay = async () => {
-    setCheckoutLoading(true);
-    toast.info('Generating Razorpay Order (18% GST HSN 998314)...');
-
-    try {
-      const res = await apiClient.post<{ data: { orderId: string; amount: number; currency: string; keyId: string; gstAmount: number } }>('/api/billing/razorpay/order', { amount: 3999 });
-
-      const order = res.data;
-      if (!order) throw new Error('Failed to generate order');
-
-      if (!window.Razorpay) {
-        const script = document.createElement('script');
-        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-        script.onload = () => openRazorpayModal(order);
-        document.body.appendChild(script);
-      } else {
-        openRazorpayModal(order);
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Could not launch payment gateway');
-    } finally {
-      setCheckoutLoading(false);
-    }
-  };
-
-  const openRazorpayModal = (order: any) => {
-    const options = {
-      key: order.keyId,
-      amount: order.amount,
-      currency: order.currency,
-      name: 'NotifyIQ Platform',
-      description: 'WhatsApp API Growth Subscription + 18% GST',
-      order_id: order.orderId,
-      handler: async function (response: any) {
-        try {
-          toast.info('Verifying payment and capturing funds with Razorpay API...');
-          const verifyRes = await apiClient.post<{ message: string }>('/api/billing/razorpay/verify', {
-            razorpay_order_id: response.razorpay_order_id,
-            razorpay_payment_id: response.razorpay_payment_id,
-            razorpay_signature: response.razorpay_signature,
-            plan: 'growth',
-          });
-          toast.success(verifyRes.message || `Payment verified & captured! ID: ${response.razorpay_payment_id}`);
-          loadBillingData();
-        } catch (verifyErr: any) {
-          toast.error(verifyErr.message || 'Payment signature verification failed.');
-        }
-      },
-      prefill: {
-        name: billingDetails.companyName || 'Workspace Admin',
-        email: billingDetails.billingEmail || 'admin@bizeazer.in',
-        contact: billingDetails.phone || '',
-      },
-      theme: {
-        color: '#2563eb',
-      },
-    };
-
-    const rzp = new window.Razorpay(options);
-    rzp.open();
-  };
-
   const getCurrencySymbol = (curr: string) => {
     switch (curr) {
       case 'INR': return '₹';
@@ -442,9 +382,17 @@ export default function BillingPage() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-          <button className="btn btn-secondary btn-sm" onClick={loadBillingData} title="Refresh billing records">
-            <Icon name="refresh" size={14} />
-            <span>Refresh</span>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              loadBillingData();
+              loadUsageData();
+            }}
+            title="Refresh billing and usage records"
+            disabled={loading || loadingUsage}
+          >
+            <Icon name="refresh" size={14} className={loading || loadingUsage ? 'spin' : ''} />
+            <span>{loading || loadingUsage ? 'Refreshing...' : 'Refresh'}</span>
           </button>
         </div>
       </header>
@@ -455,73 +403,78 @@ export default function BillingPage() {
         <ErrorAlert title="Billing Data Unavailable" message={error} onRetry={loadBillingData} />
       ) : (
         <div style={{ animation: 'slideUp 0.35s ease', width: '100%' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)', width: '100%' }}>
-            
-            {/* Subscription Status Card */}
-            <div className="section-card" style={{ width: '100%', padding: 'var(--space-5)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
-                  <div style={{
-                    width: '42px',
-                    height: '42px',
-                    borderRadius: 'var(--radius-md)',
-                    backgroundColor: plan !== 'free' ? 'rgba(37, 99, 235, 0.1)' : 'rgba(100, 116, 139, 0.1)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: plan !== 'free' ? 'var(--color-primary)' : 'var(--color-foreground-muted)',
-                  }}>
-                    <Icon name="shield" size={20} />
-                  </div>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <span style={{ fontSize: '15px', fontWeight: 700, color: 'var(--color-foreground)' }}>
-                        Current Plan: {plan.toUpperCase()}
-                      </span>
-                      <span className={`badge ${plan !== 'free' ? 'badge-primary' : 'badge-neutral'}`} style={{ fontSize: '10px' }}>
-                        {subscriptionStatus === 'canceling' ? 'CANCELING AT PERIOD END' : subscriptionStatus.toUpperCase()}
-                      </span>
-                      {cancelAtPeriodEnd && (
-                        <span className="badge badge-warning" style={{ fontSize: '10px' }}>
-                          AUTO-RENEW OFF
-                        </span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: '12px', color: 'var(--color-foreground-secondary)', marginTop: '2px' }}>
-                      {currentPeriodEnd
-                        ? `Billing period ends on ${new Date(currentPeriodEnd).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}`
-                        : plan !== 'free' ? 'Active Monthly Subscription' : 'Free tier with standard rate limits'}
-                    </div>
-                  </div>
-                </div>
+          {/* Top-Level Tab Switcher */}
+          <div
+            style={{
+              display: 'flex',
+              gap: '6px',
+              borderBottom: '1px solid var(--color-border)',
+              marginBottom: 'var(--space-5)',
+              paddingBottom: 0,
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('subscription');
+                setSearchParams({});
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '10px 18px',
+                background: 'transparent',
+                border: 'none',
+                borderBottom: activeTab === 'subscription' ? '2.5px solid var(--color-primary)' : '2.5px solid transparent',
+                color: activeTab === 'subscription' ? 'var(--color-primary)' : 'var(--color-foreground-secondary)',
+                fontWeight: activeTab === 'subscription' ? 700 : 500,
+                fontSize: '14px',
+                cursor: 'pointer',
+                transition: 'all 0.15s ease',
+              }}
+            >
+              <Icon name="shield" size={15} />
+              <span>Plans & Subscription</span>
+            </button>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-                  {plan !== 'free' && !cancelAtPeriodEnd && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      style={{ color: 'var(--color-error)', fontSize: '12px' }}
-                      onClick={handleCancelSubscription}
-                      disabled={cancelingSub}
-                    >
-                      {cancelingSub ? 'Canceling...' : 'Turn Off Auto-Renew'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => {
-                      setCheckoutGateway(currency === 'INR' ? 'razorpay' : 'stripe');
-                      setShowCheckoutModal(true);
-                    }}
-                  >
-                    <Icon name="coins" size={14} />
-                    <span>{plan === 'free' ? 'Upgrade Plan' : 'Renew / Change Plan'}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('usage');
+                setSearchParams({ tab: 'usage' });
+                if (!usageMetrics || !aiUsage) {
+                  loadUsageData();
+                }
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '10px 18px',
+                background: 'transparent',
+                border: 'none',
+                borderBottom: activeTab === 'usage' ? '2.5px solid var(--color-primary)' : '2.5px solid transparent',
+                color: activeTab === 'usage' ? 'var(--color-primary)' : 'var(--color-foreground-secondary)',
+                fontWeight: activeTab === 'usage' ? 700 : 500,
+                fontSize: '14px',
+                cursor: 'pointer',
+                transition: 'all 0.15s ease',
+              }}
+            >
+              <Icon name="sliders" size={15} />
+              <span>Usage & Quotas</span>
+              <span
+                className="badge badge-success"
+                style={{ fontSize: '10px', padding: '1px 6px', fontWeight: 700 }}
+              >
+                1,000 Free WABA
+              </span>
+            </button>
+          </div>
 
+          {activeTab === 'subscription' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)', width: '100%' }}>
             {/* Analytics summary widgets */}
             {usage && (
               <div className="stat-grid" style={{ width: '100%' }}>
@@ -582,64 +535,167 @@ export default function BillingPage() {
                 )}
               </div>
 
-              {/* Subscriptions upgrade Card */}
+              {/* Subscription & Tier Status Card */}
               <div className="section-card" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)', width: '100%' }}>
-                <h3 className="section-title" style={{ fontSize: 'var(--text-lg)', marginBottom: 0 }}>Instant Plan Top-Up</h3>
-                <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-relaxed)', margin: 0 }}>
-                  Select a payment gateway below to renew your Growth plan, scale conversational limits, or pay wholesale invoices.
-                </p>
-
-                <div style={{
-                  border: '1px solid var(--color-border)',
-                  padding: 'var(--space-4)',
-                  borderRadius: 'var(--radius-lg)',
-                  backgroundColor: 'var(--color-surface-secondary)',
-                }}>
-                  <div style={{ fontSize: 'var(--text-sm)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 'var(--space-2)', marginBottom: 'var(--space-1)' }}>
-                    <Icon name="coins" size={14} style={{ color: 'var(--color-primary)' }} />
-                    <span>Stripe Connect (USD Global)</span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <h3 className="section-title" style={{ fontSize: 'var(--text-lg)', marginBottom: 0 }}>
+                    Subscription Status
+                  </h3>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    {cancelAtPeriodEnd && (
+                      <span className="badge badge-warning" style={{ fontSize: '10px' }}>
+                        AUTO-RENEW OFF
+                      </span>
+                    )}
+                    <span
+                      className={`badge ${subscriptionStatus === 'active' ? 'badge-success' : subscriptionStatus === 'canceling' ? 'badge-warning' : 'badge-neutral'}`}
+                      style={{ textTransform: 'uppercase', fontSize: '10px', fontWeight: 800, letterSpacing: '0.04em' }}
+                    >
+                      {subscriptionStatus === 'active' ? 'Active' : subscriptionStatus === 'canceling' ? 'Canceling at Period End' : 'Free Tier'}
+                    </span>
                   </div>
-                  <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', margin: '0 0 var(--space-3) 0' }}>
-                    International cards, Visa, Mastercard, AMEX with instant cryptographic session verification.
-                  </p>
-                  <button
-                    className="btn btn-primary"
-                    style={{ width: '100%' }}
-                    onClick={() => {
-                      setCheckoutGateway('stripe');
-                      setShowCheckoutModal(true);
-                    }}
-                    disabled={checkoutLoading}
-                  >
-                    Checkout with Stripe ($49/mo)
-                  </button>
                 </div>
 
-                <div style={{
-                  border: '1px solid var(--color-border)',
-                  padding: 'var(--space-4)',
-                  borderRadius: 'var(--radius-lg)',
-                  backgroundColor: 'var(--color-surface-secondary)',
-                }}>
-                  <div style={{ fontSize: 'var(--text-sm)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 'var(--space-2)', marginBottom: 'var(--space-1)' }}>
-                    <Icon name="shield" size={14} style={{ color: 'var(--color-success)' }} />
-                    <span>Razorpay Checkout (INR Domestic)</span>
+                <div
+                  style={{
+                    border: '1px solid var(--color-border)',
+                    padding: 'var(--space-4)',
+                    borderRadius: 'var(--radius-lg)',
+                    backgroundColor: 'var(--color-surface)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
+                    <div>
+                      <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>
+                        Current Active Plan
+                      </div>
+                      <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--color-foreground)', marginTop: '2px' }}>
+                        {plan.toUpperCase()} PLAN
+                      </div>
+                    </div>
+                    <div style={{ textAlign: 'right' }}>
+                      <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-primary)' }}>
+                        {plan === 'enterprise'
+                          ? (currency === 'INR' ? '₹14,999/mo + GST' : '$199/mo')
+                          : plan === 'growth'
+                            ? (currency === 'INR' ? '₹3,999/mo + GST' : '$49/mo')
+                            : 'Free Forever'}
+                      </div>
+                    </div>
                   </div>
-                  <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', margin: '0 0 var(--space-3) 0' }}>
-                    Supports Netbanking, UPI, and RuPay with automated 18% GST (HSN 998314) tax invoicing.
-                  </p>
-                  <button
-                    className="btn btn-secondary"
-                    style={{ width: '100%' }}
-                    onClick={() => {
-                      setCheckoutGateway('razorpay');
-                      setShowCheckoutModal(true);
-                    }}
-                    disabled={checkoutLoading}
-                  >
-                    Checkout with Razorpay (₹3,999 + GST)
-                  </button>
+
+                  {currentPeriodEnd && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--color-foreground-secondary)', marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed var(--color-border)' }}>
+                      <Icon name="clock" size={14} style={{ color: 'var(--color-primary)' }} />
+                      <span>
+                        Active until <strong>{new Date(currentPeriodEnd).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}</strong>
+                        {new Date(currentPeriodEnd).getTime() > Date.now() && (
+                          <span style={{ marginLeft: '6px', color: 'var(--color-success)', fontWeight: 600 }}>
+                            ({Math.max(0, Math.ceil((new Date(currentPeriodEnd).getTime() - Date.now()) / (24 * 60 * 60 * 1000)))} days remaining)
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  )}
+
+                  {plan !== 'free' && !cancelAtPeriodEnd && (
+                    <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px dashed var(--color-border)', display: 'flex', justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        style={{ color: 'var(--color-error)', fontSize: '11.5px', padding: '3px 8px' }}
+                        onClick={handleCancelSubscription}
+                        disabled={cancelingSub}
+                      >
+                        {cancelingSub ? 'Canceling...' : 'Turn Off Auto-Renew'}
+                      </button>
+                    </div>
+                  )}
                 </div>
+
+                {/* If NOT on max plan (enterprise), show upgrade option */}
+                {plan !== 'enterprise' ? (
+                  <div
+                    style={{
+                      border: '1.5px solid var(--color-primary)',
+                      padding: 'var(--space-4)',
+                      borderRadius: 'var(--radius-lg)',
+                      backgroundColor: 'var(--color-primary-muted)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 'var(--space-2)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--color-foreground)' }}>
+                        Upgrade to {plan === 'free' ? 'Growth Tier' : 'Enterprise Tier'}
+                      </div>
+                      <span
+                        style={{
+                          fontSize: '9px',
+                          fontWeight: 800,
+                          textTransform: 'uppercase',
+                          padding: '2px 6px',
+                          borderRadius: '4px',
+                          backgroundColor: 'var(--color-primary)',
+                          color: '#ffffff',
+                        }}
+                      >
+                        Recommended
+                      </span>
+                    </div>
+
+                    <p className="text-secondary" style={{ fontSize: '11.5px', margin: 0, lineHeight: 1.4 }}>
+                      {plan === 'free'
+                        ? 'Unlock 50,000 Contacts, 500k AI Tokens/mo, and automated WhatsApp broadcasts.'
+                        : 'Unlock 500,000 Contacts, 5,000,000 AI Tokens/mo, White-Label Domain, and dedicated SLA.'}
+                    </p>
+
+                    <button
+                      className="btn btn-primary btn-sm"
+                      style={{ marginTop: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                      onClick={() => handleOpenUpgrade(plan === 'free' ? 'growth' : 'enterprise')}
+                    >
+                      <Icon name="zap" size={14} />
+                      <span>
+                        Upgrade to {plan === 'free' ? 'Growth' : 'Enterprise'} (
+                        {plan === 'free'
+                          ? (currency === 'INR' ? '₹3,999/mo' : '$49/mo')
+                          : (currency === 'INR' ? '₹14,999/mo' : '$199/mo')}
+                        )
+                      </span>
+                      <Icon name="arrow-right" size={14} />
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      border: '1px solid var(--color-success)',
+                      padding: 'var(--space-4)',
+                      borderRadius: 'var(--radius-lg)',
+                      backgroundColor: 'var(--color-success-muted)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 'var(--space-2)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', fontWeight: 800, color: 'var(--color-success)' }}>
+                      <Icon name="shield" size={16} />
+                      <span>Maximum Enterprise Tier Active</span>
+                    </div>
+                    <p style={{ fontSize: '11.5px', color: 'var(--color-foreground-secondary)', margin: 0, lineHeight: 1.4 }}>
+                      Your workspace is running at top enterprise limits with priority routing and custom SLA.
+                    </p>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      style={{ marginTop: '4px', alignSelf: 'flex-start' }}
+                      onClick={() => handleOpenUpgrade('enterprise')}
+                    >
+                      <Icon name="refresh" size={13} />
+                      <span>Extend Subscription (+30 Days)</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -664,7 +720,7 @@ export default function BillingPage() {
                       setShowCheckoutModal(true);
                     }}
                   >
-                    <Icon name="coins" size={14} />
+                    <Icon name="credit-card" size={14} />
                     <span>Pay with Saved Method</span>
                   </button>
                   <button
@@ -680,79 +736,104 @@ export default function BillingPage() {
 
               {paymentMethods.length > 0 ? (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 'var(--space-4)' }}>
-                  {paymentMethods.map((pm) => (
-                    <div
-                      key={pm.id}
-                      style={{
-                        padding: 'var(--space-4)',
-                        borderRadius: 'var(--radius-lg)',
-                        border: pm.isDefault ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
-                        backgroundColor: 'var(--color-surface-secondary)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between',
-                        gap: 'var(--space-3)',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          <div style={{
-                            width: '38px',
-                            height: '38px',
-                            borderRadius: 'var(--radius-md)',
-                            backgroundColor: pm.type === 'card' ? 'rgba(37, 99, 235, 0.1)' : 'rgba(16, 185, 129, 0.1)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            color: pm.type === 'card' ? 'var(--color-primary)' : 'var(--color-success)',
-                          }}>
-                            <Icon name={pm.type === 'card' ? 'coins' : 'shield'} size={18} />
-                          </div>
-                          <div>
-                            <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--color-foreground)' }}>
-                              {pm.type === 'card' ? `${pm.brand || 'Card'} •••• ${pm.last4}` : pm.upiId}
+                  {paymentMethods.map((pm) => {
+                    const gatewayLabel =
+                      pm.gateway === 'stripe' ? 'STRIPE' : pm.gateway === 'razorpay' ? 'RAZORPAY' : 'SAVED';
+                    return (
+                      <div
+                        key={pm.id}
+                        style={{
+                          padding: 'var(--space-4)',
+                          borderRadius: 'var(--radius-lg)',
+                          border: pm.isDefault ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
+                          backgroundColor: 'var(--color-surface-secondary)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: 'var(--space-3)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                            <div style={{
+                              width: '38px',
+                              height: '38px',
+                              borderRadius: 'var(--radius-md)',
+                              backgroundColor: pm.type === 'card' ? 'rgba(37, 99, 235, 0.1)' : 'rgba(16, 185, 129, 0.1)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              color: pm.type === 'card' ? 'var(--color-primary)' : 'var(--color-success)',
+                              flexShrink: 0,
+                            }}>
+                              <Icon name={pm.type === 'card' ? 'credit-card' : 'shield'} size={18} />
                             </div>
-                            <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)' }}>
-                              {pm.type === 'card' ? `Expires ${pm.expiryMonth}/${pm.expiryYear}` : 'UPI Auto-Pay'}
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--color-foreground)' }}>
+                                  {pm.type === 'card' ? `${pm.brand || 'Card'} •••• ${pm.last4}` : pm.upiId}
+                                </span>
+                                <span className="badge badge-neutral" style={{ fontSize: '9px', padding: '1px 6px' }}>
+                                  {gatewayLabel}
+                                </span>
+                                {pm.tokenStatus === 'active' && (
+                                  <span className="badge badge-success" style={{ fontSize: '9px', padding: '1px 6px' }}>
+                                    Verified Token
+                                  </span>
+                                )}
+                                {pm.tokenStatus === 'prefill_fallback' && (
+                                  <span className="badge badge-info" style={{ fontSize: '9px', padding: '1px 6px' }}>
+                                    Prefill Ready
+                                  </span>
+                                )}
+                                {pm.tokenStatus === 'failed' && (
+                                  <span className="badge badge-error" style={{ fontSize: '9px', padding: '1px 6px' }}>
+                                    Failed
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)', marginTop: '2px' }}>
+                                {pm.type === 'card'
+                                  ? `Expires ${pm.expiryMonth}/${pm.expiryYear}${pm.holderName ? ` • ${pm.holderName}` : ''}`
+                                  : `UPI VPA${pm.holderName ? ` • ${pm.holderName}` : ''}`}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                        {pm.isDefault && (
-                          <span className="badge badge-primary" style={{ fontSize: '9px', padding: '1px 5px' }}>DEFAULT</span>
-                        )}
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid var(--color-border)', paddingTop: '8px' }}>
-                        <div>
-                          {!pm.isDefault && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-xs"
-                              style={{ fontSize: '11px', padding: '2px 6px' }}
-                              onClick={() => handleSetDefaultPaymentMethod(pm.id)}
-                            >
-                              Set as Default
-                            </button>
+                          {pm.isDefault && (
+                            <span className="badge badge-primary" style={{ fontSize: '9px', padding: '2px 6px', flexShrink: 0 }}>DEFAULT</span>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-xs"
-                          style={{ color: 'var(--color-error)', fontSize: '11px', padding: '2px 6px' }}
-                          onClick={() => handleDeletePaymentMethod(pm.id)}
-                        >
-                          Remove
-                        </button>
+
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid var(--color-border)', paddingTop: '10px', gap: '8px' }}>
+                          <div>
+                            {!pm.isDefault && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                onClick={() => handleSetDefaultPaymentMethod(pm.id)}
+                              >
+                                Set as Default
+                              </button>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-xs"
+                            onClick={() => handleDeletePaymentMethod(pm.id)}
+                          >
+                            Remove
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div style={{ padding: 'var(--space-6)', textAlign: 'center', background: 'var(--color-surface)', borderRadius: 'var(--radius-md)', border: '1px dashed var(--color-border)' }}>
-                  <Icon name="coins" size={28} style={{ color: 'var(--color-foreground-muted)', opacity: 0.5, marginBottom: '6px' }} />
+                  <Icon name="credit-card" size={28} style={{ color: 'var(--color-foreground-muted)', opacity: 0.5, marginBottom: '6px' }} />
                   <div style={{ fontSize: '13px', fontWeight: 600 }}>No Payment Methods Saved Yet</div>
                   <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>
-                    Save a credit/debit card or UPI ID to enable one-click subscription renewals and wholesale auto-topup.
+                    Add a Stripe card or Razorpay card / UPI ID to enable in-app checkout and subscription renewals.
                   </div>
                 </div>
               )}
@@ -811,7 +892,6 @@ export default function BillingPage() {
                             <button
                               type="button"
                               className="btn btn-secondary btn-xs"
-                              style={{ padding: '3px 8px', fontSize: '11px' }}
                               onClick={() => handleViewInvoice((inv.details as any)?.invoiceNumber || inv._id)}
                               disabled={loadingInvoiceId === ((inv.details as any)?.invoiceNumber || inv._id)}
                               title="View & Print Official GST Tax Invoice"
@@ -830,155 +910,631 @@ export default function BillingPage() {
               )}
             </div>
           </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)', width: '100%' }}>
+              {/* Header with Title and Sync Button */}
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 'var(--space-3)',
+                  borderBottom: '1px solid var(--color-border)',
+                  paddingBottom: 'var(--space-4)',
+                }}
+              >
+                <div>
+                  <h2 style={{ fontSize: '18px', fontWeight: 800, margin: 0, color: 'var(--color-foreground)' }}>
+                    Real-Time Usage & Quota Allowances
+                  </h2>
+                  <p className="text-secondary" style={{ fontSize: '12px', margin: '3px 0 0' }}>
+                    Live visibility into Meta's 1,000 free conversation tier, AI token consumption, and WhatsApp broadcast dispatches.
+                  </p>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  {usageMetrics?.billingPeriod && (
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)', background: 'var(--color-surface)', border: '1px solid var(--color-border)', padding: '4px 10px', borderRadius: 'var(--radius-md)' }}>
+                      Current Month:{' '}
+                      <strong>
+                        {new Date(usageMetrics.billingPeriod.startOfMonth).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} –{' '}
+                        {new Date(usageMetrics.billingPeriod.endOfMonth).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                      </strong>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={loadUsageData}
+                    disabled={loadingUsage}
+                    title="Reload live usage metrics"
+                  >
+                    <Icon name="refresh" size={13} className={loadingUsage ? 'spin' : ''} />
+                    <span>{loadingUsage ? 'Syncing...' : 'Sync Metrics'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {loadingUsage && !usageMetrics && !aiUsage ? (
+                <LoadingState
+                  message="Loading Real-Time Usage & Quotas..."
+                  subtitle="Querying Meta 1,000 free conversation counters and live AI token ledger"
+                />
+              ) : usageError ? (
+                <ErrorAlert
+                  title="Usage Metrics Unavailable"
+                  message={usageError}
+                  onRetry={loadUsageData}
+                />
+              ) : (
+                <>
+                  {/* ────────────────────────────────────────────────────────── */}
+                  {/* ROW 1: PRIMARY QUOTA CARDS (Meta 1,000 Free & AI Quota)    */}
+                  {/* ────────────────────────────────────────────────────────── */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 'var(--space-6)', width: '100%' }}>
+                    {/* CARD 1: Meta WhatsApp 1,000 Free Service Conversations */}
+                    {(() => {
+                      const meta = usageMetrics?.metaFreeTier;
+                      const freeTierLimit = meta?.freeTierLimit ?? 1000;
+                      const usedFree = meta?.usedFreeConversations ?? 0;
+                      const remainingFree = meta?.remainingFreeConversations ?? 1000;
+                      const paidConversations = meta?.paidConversations ?? 0;
+                      const percentUsed = meta?.percentUsed ?? 0;
+                      const barColor =
+                        percentUsed < 75
+                          ? 'var(--color-success)'
+                          : percentUsed < 90
+                            ? 'var(--color-warning)'
+                            : 'var(--color-error)';
+
+                      return (
+                        <div
+                          className="section-card"
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 'var(--space-4)',
+                            height: '100%',
+                            border: '1px solid var(--color-border)',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <div
+                                style={{
+                                  width: '32px',
+                                  height: '32px',
+                                  borderRadius: 'var(--radius-md)',
+                                  backgroundColor: 'rgba(34, 197, 94, 0.12)',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  color: 'var(--color-success)',
+                                }}
+                              >
+                                <Icon name="chats" size={17} />
+                              </div>
+                              <div>
+                                <h3 className="section-title" style={{ fontSize: '14px', marginBottom: 0, fontWeight: 700 }}>
+                                  Meta WhatsApp Free Service Tier
+                                </h3>
+                                <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)' }}>
+                                  WABA Customer-Initiated Conversations
+                                </div>
+                              </div>
+                            </div>
+                            <span className="badge badge-success" style={{ fontSize: '10px', fontWeight: 800 }}>
+                              {remainingFree} FREE REMAINING
+                            </span>
+                          </div>
+
+                          <div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '6px' }}>
+                              <div>
+                                <span style={{ fontSize: '26px', fontWeight: 800, color: 'var(--color-foreground)' }}>
+                                  {usedFree.toLocaleString()}
+                                </span>
+                                <span style={{ fontSize: '14px', color: 'var(--color-foreground-secondary)', marginLeft: '4px' }}>
+                                  / {freeTierLimit.toLocaleString()}
+                                </span>
+                              </div>
+                              <span style={{ fontSize: '13px', fontWeight: 700, color: barColor }}>
+                                {percentUsed}% Used
+                              </span>
+                            </div>
+
+                            {/* Progress Bar */}
+                            <div
+                              style={{
+                                width: '100%',
+                                height: '10px',
+                                backgroundColor: 'var(--color-surface-secondary)',
+                                borderRadius: '9999px',
+                                overflow: 'hidden',
+                                border: '1px solid var(--color-border)',
+                              }}
+                            >
+                              <div
+                                style={{
+                                  width: `${Math.min(100, Math.max(0, percentUsed))}%`,
+                                  height: '100%',
+                                  backgroundColor: barColor,
+                                  transition: 'width 0.4s ease',
+                                  borderRadius: '9999px',
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          {/* 3 Metric Pills */}
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                            <div style={{ padding: '8px', background: 'var(--color-surface-secondary)', borderRadius: 'var(--radius-md)', textAlign: 'center' }}>
+                              <div style={{ fontSize: '10px', color: 'var(--color-foreground-secondary)', textTransform: 'uppercase', fontWeight: 700 }}>
+                                Used Free
+                              </div>
+                              <div style={{ fontSize: '15px', fontWeight: 800, marginTop: '2px', color: 'var(--color-foreground)' }}>
+                                {usedFree.toLocaleString()}
+                              </div>
+                            </div>
+                            <div style={{ padding: '8px', background: 'var(--color-surface-secondary)', borderRadius: 'var(--radius-md)', textAlign: 'center' }}>
+                              <div style={{ fontSize: '10px', color: 'var(--color-foreground-secondary)', textTransform: 'uppercase', fontWeight: 700 }}>
+                                Free Allowance
+                              </div>
+                              <div style={{ fontSize: '15px', fontWeight: 800, marginTop: '2px', color: 'var(--color-success)' }}>
+                                {remainingFree.toLocaleString()}
+                              </div>
+                            </div>
+                            <div style={{ padding: '8px', background: 'var(--color-surface-secondary)', borderRadius: 'var(--radius-md)', textAlign: 'center' }}>
+                              <div style={{ fontSize: '10px', color: 'var(--color-foreground-secondary)', textTransform: 'uppercase', fontWeight: 700 }}>
+                                Paid Overage
+                              </div>
+                              <div style={{ fontSize: '15px', fontWeight: 800, marginTop: '2px', color: paidConversations > 0 ? 'var(--color-error)' : 'var(--color-foreground-muted)' }}>
+                                {paidConversations > 0 ? `+${paidConversations}` : '0'}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Meta Free Tier Explanation Callout */}
+                          <div
+                            style={{
+                              padding: '10px 12px',
+                              borderRadius: 'var(--radius-md)',
+                              backgroundColor: 'rgba(37, 99, 235, 0.05)',
+                              border: '1px solid rgba(37, 99, 235, 0.15)',
+                              fontSize: '11px',
+                              lineHeight: 1.45,
+                              color: 'var(--color-foreground-secondary)',
+                            }}
+                          >
+                            <strong style={{ color: 'var(--color-primary)' }}>Meta 1,000 Free Service Conversations Policy:</strong>
+                            <br />
+                            Meta provides 1,000 free customer-initiated service conversations per calendar month per WhatsApp Business Account (WABA). Each covers all inbound and outbound messages in a 24-hour service session. Outbound marketing broadcasts do not consume this free allowance.
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* CARD 2: AI Monthly Token Quotas & Spend Caps */}
+                    {(() => {
+                      const summary = aiUsage?.summary;
+                      const activePlan = (summary?.plan || plan || 'free').toLowerCase();
+                      const isFree = activePlan === 'free';
+                      const monthlyLimit = summary?.monthlyLimit ?? (activePlan === 'growth' ? 500000 : activePlan === 'enterprise' ? 5000000 : 0);
+                      const totalTokens = summary?.totalTokens ?? 0;
+                      const remainingTokens = summary?.remainingTokens ?? (monthlyLimit > 0 ? Math.max(0, monthlyLimit - totalTokens) : 0);
+                      const percentUsed = summary?.percentUsed ?? (monthlyLimit > 0 ? Math.min(100, Math.round((totalTokens / monthlyLimit) * 100)) : 0);
+                      const estimatedCost = summary?.estimatedCost ?? 0;
+                      const spendCap = summary?.spendCap ?? 0;
+
+                      return (
+                        <div
+                          className="section-card"
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 'var(--space-4)',
+                            height: '100%',
+                            border: '1px solid var(--color-border)',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <div
+                                style={{
+                                  width: '32px',
+                                  height: '32px',
+                                  borderRadius: 'var(--radius-md)',
+                                  backgroundColor: 'rgba(99, 102, 241, 0.12)',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  color: 'var(--color-primary)',
+                                }}
+                              >
+                                <Icon name="brain" size={17} />
+                              </div>
+                              <div>
+                                <h3 className="section-title" style={{ fontSize: '14px', marginBottom: 0, fontWeight: 700 }}>
+                                  AI Monthly Token Quota
+                                </h3>
+                                <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)' }}>
+                                  LLM Tokens, Sentiment & RAG Context
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className={`badge ${isFree ? 'badge-neutral' : 'badge-primary'}`}
+                              style={{ fontSize: '10px', fontWeight: 800, textTransform: 'uppercase' }}
+                            >
+                              {activePlan.toUpperCase()} TIER
+                            </span>
+                          </div>
+
+                          {isFree ? (
+                            <div
+                              style={{
+                                padding: 'var(--space-4)',
+                                background: 'var(--color-surface-secondary)',
+                                borderRadius: 'var(--radius-md)',
+                                textAlign: 'center',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'center',
+                                gap: '8px',
+                              }}
+                            >
+                              <Icon name="sparkles" size={24} style={{ color: 'var(--color-primary)' }} />
+                              <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-foreground)' }}>
+                                0 / 0 Tokens Active (Free Tier)
+                              </div>
+                              <p style={{ fontSize: '11.5px', color: 'var(--color-foreground-secondary)', margin: 0, maxWidth: '360px', lineHeight: 1.4 }}>
+                                AI suggested replies, sentiment analysis, voice transcription, and knowledge base search require a paid subscription.
+                              </p>
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                style={{ marginTop: '4px' }}
+                                onClick={() => handleOpenUpgrade('growth')}
+                              >
+                                <Icon name="zap" size={13} />
+                                <span>Upgrade to Growth (500k Tokens/mo)</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <div>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '6px' }}>
+                                  <div>
+                                    <span style={{ fontSize: '26px', fontWeight: 800, color: 'var(--color-foreground)' }}>
+                                      {totalTokens.toLocaleString()}
+                                    </span>
+                                    <span style={{ fontSize: '14px', color: 'var(--color-foreground-secondary)', marginLeft: '4px' }}>
+                                      / {monthlyLimit.toLocaleString()} Tokens
+                                    </span>
+                                  </div>
+                                  <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--color-primary)' }}>
+                                    {percentUsed}% Quota
+                                  </span>
+                                </div>
+
+                                {/* Progress Bar */}
+                                <div
+                                  style={{
+                                    width: '100%',
+                                    height: '10px',
+                                    backgroundColor: 'var(--color-surface-secondary)',
+                                    borderRadius: '9999px',
+                                    overflow: 'hidden',
+                                    border: '1px solid var(--color-border)',
+                                  }}
+                                >
+                                  <div
+                                    style={{
+                                      width: `${Math.min(100, Math.max(0, percentUsed))}%`,
+                                      height: '100%',
+                                      backgroundColor: 'var(--color-primary)',
+                                      transition: 'width 0.4s ease',
+                                      borderRadius: '9999px',
+                                    }}
+                                  />
+                                </div>
+                              </div>
+
+                              {/* 3 Metric Pills */}
+                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                                <div style={{ padding: '8px', background: 'var(--color-surface-secondary)', borderRadius: 'var(--radius-md)', textAlign: 'center' }}>
+                                  <div style={{ fontSize: '10px', color: 'var(--color-foreground-secondary)', textTransform: 'uppercase', fontWeight: 700 }}>
+                                    Tokens Consumed
+                                  </div>
+                                  <div style={{ fontSize: '14px', fontWeight: 800, marginTop: '2px', color: 'var(--color-foreground)' }}>
+                                    {totalTokens.toLocaleString()}
+                                  </div>
+                                </div>
+                                <div style={{ padding: '8px', background: 'var(--color-surface-secondary)', borderRadius: 'var(--radius-md)', textAlign: 'center' }}>
+                                  <div style={{ fontSize: '10px', color: 'var(--color-foreground-secondary)', textTransform: 'uppercase', fontWeight: 700 }}>
+                                    Tokens Remaining
+                                  </div>
+                                  <div style={{ fontSize: '14px', fontWeight: 800, marginTop: '2px', color: 'var(--color-success)' }}>
+                                    {remainingTokens.toLocaleString()}
+                                  </div>
+                                </div>
+                                <div style={{ padding: '8px', background: 'var(--color-surface-secondary)', borderRadius: 'var(--radius-md)', textAlign: 'center' }}>
+                                  <div style={{ fontSize: '10px', color: 'var(--color-foreground-secondary)', textTransform: 'uppercase', fontWeight: 700 }}>
+                                    Accrued Cost
+                                  </div>
+                                  <div style={{ fontSize: '14px', fontWeight: 800, marginTop: '2px', color: 'var(--color-primary)' }}>
+                                    ${estimatedCost.toFixed(4)}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Spend Cap / Upgrade Notice */}
+                              <div
+                                style={{
+                                  padding: '10px 12px',
+                                  borderRadius: 'var(--radius-md)',
+                                  backgroundColor: 'var(--color-surface-secondary)',
+                                  border: '1px solid var(--color-border)',
+                                  fontSize: '11px',
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                }}
+                              >
+                                <div>
+                                  <strong>Monthly Dollar Ceiling:</strong>{' '}
+                                  {spendCap > 0 ? `$${spendCap.toFixed(2)} USD Cap ($${estimatedCost.toFixed(2)} spent)` : 'No dollar cap configured'}
+                                </div>
+                                {activePlan === 'growth' && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-xs"
+                                    style={{ color: 'var(--color-primary)', fontWeight: 700, padding: 0 }}
+                                    onClick={() => handleOpenUpgrade('enterprise')}
+                                  >
+                                    Upgrade to 5M Tokens →
+                                  </button>
+                                )}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* ────────────────────────────────────────────────────────── */}
+                  {/* ROW 2: AI FEATURE-BY-FEATURE BREAKDOWN                      */}
+                  {/* ────────────────────────────────────────────────────────── */}
+                  <div className="section-card" style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div>
+                        <h3 className="section-title" style={{ fontSize: '15px', marginBottom: 0, fontWeight: 700 }}>
+                          AI Capabilities Token Breakdown
+                        </h3>
+                        <p className="text-secondary" style={{ fontSize: '11.5px', margin: '2px 0 0' }}>
+                          Distribution of tokens, request counts, and estimated cost across NotifyIQ AI features.
+                        </p>
+                      </div>
+                      <span className="badge badge-neutral" style={{ fontSize: '10px' }}>
+                        {aiUsage?.breakdownByFeature.length || 0} ACTIVE CAPABILITIES
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 'var(--space-3)' }}>
+                      {[
+                        { key: 'suggestions', name: 'Suggested Replies', icon: 'sparkles', desc: 'Chat quick responses' },
+                        { key: 'sentiment', name: 'Sentiment Analysis', icon: 'eye', desc: 'Tone & urgency scoring' },
+                        { key: 'rag', name: 'Knowledge Base (RAG)', icon: 'brain', desc: 'Vector search & FAQ lookup' },
+                        { key: 'lead_extraction', name: 'Lead Intelligence', icon: 'users', desc: 'Intent & contact extraction' },
+                        { key: 'transcription', name: 'Voice Transcription', icon: 'phone', desc: 'Audio speech-to-text' },
+                      ].map((feat) => {
+                        const item = aiUsage?.breakdownByFeature.find((b) => b.feature === feat.key);
+                        const tokens = item?.totalTokens ?? 0;
+                        const pct = item?.percentage ?? 0;
+                        const count = item?.count ?? 0;
+                        const cost = item?.estimatedCost ?? 0;
+
+                        return (
+                          <div
+                            key={feat.key}
+                            style={{
+                              border: '1px solid var(--color-border)',
+                              borderRadius: 'var(--radius-md)',
+                              padding: '12px',
+                              background: 'var(--color-surface)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '6px',
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <Icon name={feat.icon as any} size={14} style={{ color: 'var(--color-primary)' }} />
+                                <span style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--color-foreground)' }}>
+                                  {feat.name}
+                                </span>
+                              </div>
+                              <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--color-primary)' }}>
+                                {pct}%
+                              </span>
+                            </div>
+
+                            <div style={{ fontSize: '10px', color: 'var(--color-foreground-secondary)' }}>
+                              {feat.desc}
+                            </div>
+
+                            <div style={{ fontSize: '16px', fontWeight: 800, color: 'var(--color-foreground)', marginTop: '2px' }}>
+                              {tokens.toLocaleString()} <span style={{ fontSize: '10px', fontWeight: 500, color: 'var(--color-foreground-secondary)' }}>tokens</span>
+                            </div>
+
+                            <div style={{ width: '100%', height: '4px', backgroundColor: 'var(--color-surface-secondary)', borderRadius: '2px', overflow: 'hidden' }}>
+                              <div style={{ width: `${Math.min(100, Math.max(0, pct))}%`, height: '100%', backgroundColor: 'var(--color-primary)' }} />
+                            </div>
+
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10.5px', color: 'var(--color-foreground-secondary)', marginTop: '4px', paddingTop: '4px', borderTop: '1px dashed var(--color-border)' }}>
+                              <span>{count.toLocaleString()} calls</span>
+                              <span>${cost.toFixed(5)}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* ────────────────────────────────────────────────────────── */}
+                  {/* ROW 3: WHATSAPP CONVERSATIONAL TRAFFIC & DISPATCHES        */}
+                  {/* ────────────────────────────────────────────────────────── */}
+                  <div className="section-card" style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+                    <div>
+                      <h3 className="section-title" style={{ fontSize: '15px', marginBottom: 0, fontWeight: 700 }}>
+                        WhatsApp Conversational Traffic & Message Volume
+                      </h3>
+                      <p className="text-secondary" style={{ fontSize: '11.5px', margin: '2px 0 0' }}>
+                        Inbound customer traffic and outbound broadcasts dispatched during the current billing cycle.
+                      </p>
+                    </div>
+
+                    <div className="stat-grid" style={{ width: '100%' }}>
+                      <div className="stat-card stat-blue card-hover">
+                        <div className="stat-card-label">Outbound Dispatches</div>
+                        <div className="stat-card-value">
+                          {(usageMetrics?.messaging.totalOutbound ?? 0).toLocaleString()}
+                        </div>
+                        <div style={{ fontSize: '10px', color: 'var(--color-foreground-secondary)', marginTop: '4px' }}>
+                          Broadcasts & direct replies
+                        </div>
+                      </div>
+
+                      <div className="stat-card stat-green card-hover">
+                        <div className="stat-card-label">Inbound Messages</div>
+                        <div className="stat-card-value">
+                          {(usageMetrics?.messaging.totalInbound ?? 0).toLocaleString()}
+                        </div>
+                        <div style={{ fontSize: '10px', color: 'var(--color-foreground-secondary)', marginTop: '4px' }}>
+                          Customer replies received
+                        </div>
+                      </div>
+
+                      <div className="stat-card stat-purple card-hover">
+                        <div className="stat-card-label">Approved Template Messages</div>
+                        <div className="stat-card-value">
+                          {(usageMetrics?.messaging.templateMessages ?? 0).toLocaleString()}
+                        </div>
+                        <div style={{ fontSize: '10px', color: 'var(--color-foreground-secondary)', marginTop: '4px' }}>
+                          Marketing & utility notifications
+                        </div>
+                      </div>
+
+                      <div className="stat-card stat-orange card-hover">
+                        <div className="stat-card-label">Total Messages Processed</div>
+                        <div className="stat-card-value">
+                          {(usageMetrics?.messaging.totalMessages ?? 0).toLocaleString()}
+                        </div>
+                        <div style={{ fontSize: '10px', color: 'var(--color-foreground-secondary)', marginTop: '4px' }}>
+                          {usageMetrics?.wholesale.isAgency
+                            ? `Wholesale Spend: $${(usageMetrics?.wholesale.accruedCost ?? 0).toFixed(2)}`
+                            : 'Included in plan tier'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* ────────────────────────────────────────────────────────── */}
+                  {/* ROW 4: LIVE AI USAGE AUDIT LEDGER                          */}
+                  {/* ────────────────────────────────────────────────────────── */}
+                  <div className="section-card" style={{ width: '100%' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-3)' }}>
+                      <div>
+                        <h3 className="section-title" style={{ fontSize: '15px', marginBottom: 0, fontWeight: 700 }}>
+                          Live AI Consumption Audit Ledger
+                        </h3>
+                        <p className="text-secondary" style={{ fontSize: '11.5px', margin: '2px 0 0' }}>
+                          Real-time ledger of the latest 50 AI token consumption events for auditability and cost attribution.
+                        </p>
+                      </div>
+                      <span className="badge badge-neutral" style={{ fontSize: '10px' }}>
+                        {aiUsage?.recentEvents.length || 0} RECENT EVENTS
+                      </span>
+                    </div>
+
+                    {aiUsage && aiUsage.recentEvents.length > 0 ? (
+                      <div className="table-container" style={{ width: '100%', overflowX: 'auto', maxHeight: '420px' }}>
+                        <table className="table-styled" style={{ width: '100%' }}>
+                          <thead>
+                            <tr>
+                              <th>Timestamp</th>
+                              <th>Capability / Feature</th>
+                              <th>Model</th>
+                              <th style={{ textAlign: 'right' }}>Prompt Tokens</th>
+                              <th style={{ textAlign: 'right' }}>Completion</th>
+                              <th style={{ textAlign: 'right' }}>Total Tokens</th>
+                              <th style={{ textAlign: 'right' }}>Cost (USD)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {aiUsage.recentEvents.map((evt) => (
+                              <tr key={evt._id}>
+                                <td style={{ fontSize: '11px', whiteSpace: 'nowrap', color: 'var(--color-foreground-secondary)' }}>
+                                  {new Date(evt.createdAt).toLocaleString(undefined, {
+                                    month: 'short',
+                                    day: 'numeric',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </td>
+                                <td>
+                                  <span className="badge badge-primary" style={{ fontSize: '10px', textTransform: 'capitalize' }}>
+                                    {evt.feature.replace('_', ' ')}
+                                  </span>
+                                </td>
+                                <td>
+                                  <code style={{ fontSize: '10.5px', background: 'var(--color-surface-secondary)', padding: '2px 5px', borderRadius: '4px' }}>
+                                    {evt.model}
+                                  </code>
+                                </td>
+                                <td style={{ textAlign: 'right', fontSize: '11.5px', color: 'var(--color-foreground-secondary)' }}>
+                                  {(evt.promptTokens || 0).toLocaleString()}
+                                </td>
+                                <td style={{ textAlign: 'right', fontSize: '11.5px', color: 'var(--color-foreground-secondary)' }}>
+                                  {(evt.completionTokens || 0).toLocaleString()}
+                                </td>
+                                <td style={{ textAlign: 'right', fontSize: '12px', fontWeight: 800, color: 'var(--color-foreground)' }}>
+                                  {((evt.promptTokens || 0) + (evt.completionTokens || 0)).toLocaleString()}
+                                </td>
+                                <td style={{ textAlign: 'right', fontSize: '11.5px', color: 'var(--color-primary)', fontWeight: 600 }}>
+                                  ${(evt.estimatedCost || 0).toFixed(6)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <EmptyState
+                        icon="brain"
+                        title="No AI Usage Events Recorded"
+                        description="AI usage events will appear here in real-time as your workspace uses suggested replies, sentiment analysis, or voice transcription."
+                        minHeight="180px"
+                      />
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {/* Add Payment Method Modal */}
-      {showAddMethodModal && (
-        <div className="modal-overlay">
-          <div className="modal-card" style={{ maxWidth: '520px', width: '100%' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-4)' }}>
-              <div>
-                <h3 className="modal-title" style={{ marginBottom: '2px' }}>Add New Payment Method</h3>
-                <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', margin: 0 }}>
-                  Stored securely using industry standard tokenization.
-                </p>
-              </div>
-              <button className="btn-close" onClick={() => setShowAddMethodModal(false)} title="Close"><Icon name="close" size={14} /></button>
-            </div>
-
-            <div style={{ display: 'flex', gap: 'var(--space-2)', marginBottom: 'var(--space-5)' }}>
-              <button
-                type="button"
-                className={`btn btn-sm ${methodType === 'card' ? 'btn-primary' : 'btn-secondary'}`}
-                style={{ flex: 1 }}
-                onClick={() => setMethodType('card')}
-              >
-                <Icon name="coins" size={14} />
-                <span>Credit / Debit Card</span>
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${methodType === 'upi' ? 'btn-primary' : 'btn-secondary'}`}
-                style={{ flex: 1 }}
-                onClick={() => setMethodType('upi')}
-              >
-                <Icon name="shield" size={14} />
-                <span>UPI ID (India Instant Pay)</span>
-              </button>
-            </div>
-
-            <form onSubmit={handleAddPaymentMethod} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-              {methodType === 'card' ? (
-                <>
-                  <div className="form-group">
-                    <label className="form-label-styled">Cardholder Name</label>
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      placeholder="e.g. John Doe"
-                      value={cardHolder}
-                      onChange={(e) => setCardHolder(e.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <div className="form-group">
-                    <label className="form-label-styled">Card Number</label>
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      placeholder="4000 1234 5678 9010"
-                      maxLength={19}
-                      value={cardNumber}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/\D/g, '').replace(/(.{4})/g, '$1 ').trim();
-                        setCardNumber(val);
-                      }}
-                      required
-                    />
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' }}>
-                    <div className="form-group">
-                      <label className="form-label-styled">Expiry (MM/YY)</label>
-                      <input
-                        type="text"
-                        className="form-input-styled"
-                        placeholder="MM/YY"
-                        maxLength={5}
-                        value={cardExpiry}
-                        onChange={(e) => setCardExpiry(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label-styled">CVV / CVC</label>
-                      <input
-                        type="password"
-                        className="form-input-styled"
-                        placeholder="•••"
-                        maxLength={4}
-                        value={cardCvv}
-                        onChange={(e) => setCardCvv(e.target.value)}
-                        required
-                      />
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="form-group">
-                    <label className="form-label-styled">Account Holder / Business Name</label>
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      placeholder="e.g. Aadi Technologies"
-                      value={cardHolder}
-                      onChange={(e) => setCardHolder(e.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <div className="form-group">
-                    <label className="form-label-styled">Virtual Payment Address (UPI ID)</label>
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      placeholder="username@okhdfcbank or merchant@upi"
-                      value={upiIdInput}
-                      onChange={(e) => setUpiIdInput(e.target.value)}
-                      required
-                    />
-                    <span className="form-hint">Supports Google Pay, PhonePe, Paytm, and BHIM UPI handles.</span>
-                  </div>
-                </>
-              )}
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
-                <input
-                  type="checkbox"
-                  id="defaultPaymentCheckbox"
-                  checked={isDefaultNewMethod}
-                  onChange={(e) => setIsDefaultNewMethod(e.target.checked)}
-                />
-                <label htmlFor="defaultPaymentCheckbox" style={{ fontSize: 'var(--text-xs)', cursor: 'pointer', userSelect: 'none' }}>
-                  Set as default payment method for this workspace
-                </label>
-              </div>
-
-              <div className="modal-actions" style={{ marginTop: 'var(--space-3)' }}>
-                <button type="button" className="btn btn-secondary" onClick={() => setShowAddMethodModal(false)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={submittingMethod}>
-                  {submittingMethod ? 'Adding Method...' : 'Save Payment Method'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <AddPaymentMethodModal
+        isOpen={showAddMethodModal}
+        onClose={() => setShowAddMethodModal(false)}
+        onSuccess={(updatedMethods) => setPaymentMethods(updatedMethods)}
+        billingDetails={billingDetails}
+        defaultGateway={currency === 'INR' ? 'razorpay' : 'stripe'}
+      />
 
       {/* Itemized Tax Invoice View / Print Modal */}
       {showInvoiceModal && selectedInvoice && (
@@ -1178,6 +1734,10 @@ export default function BillingPage() {
         savedMethods={paymentMethods}
         billingDetails={billingDetails}
         initialGateway={checkoutGateway}
+        initialPlan={checkoutPlan}
+        initialStep={checkoutStep}
+        currentPlan={plan}
+        subscriptionStatus={subscriptionStatus}
       />
     </div>
   );

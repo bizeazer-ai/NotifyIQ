@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, ForbiddenException, NotFoundException, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, BadRequestException, ForbiddenException, NotFoundException, InternalServerErrorException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import crypto from 'crypto';
@@ -13,6 +13,7 @@ import { QueueService, QueueName } from '../queues/queue.service.js';
 import { decrypt } from '../lib/utils/encryption.js';
 import { SocketGateway } from '../socket/socket.gateway.js';
 import { env } from '@notifyiq/config';
+import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 
 export interface SendMessageDto {
   to: string; // Recipient phone number in E.164 format (e.g., "+919876543210")
@@ -46,6 +47,7 @@ export class MessagesService {
     @InjectModel(ErrorRetryLog.name) private readonly errorRetryLogModel: Model<ErrorRetryLogDocument>,
     private readonly socketGateway: SocketGateway,
     private readonly queueService: QueueService,
+    @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
   ) { }
 
   /**
@@ -854,6 +856,31 @@ export class MessagesService {
     });
 
     return conv;
+  }
+
+  async launchCampaign(workspaceId: string, payload: {
+    templateName: string;
+    contactIds: string[];
+    languageCode?: string;
+    templateParameters?: any[];
+  }): Promise<{ campaignId: string }> {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.BROADCASTING);
+    }
+    const campaignId = `camp_${Date.now()}`;
+    await this.queueService.addJob(
+      QueueName.CAMPAIGN,
+      'execute-campaign',
+      {
+        campaignId,
+        workspaceId,
+        templateName: payload.templateName,
+        contactIds: payload.contactIds,
+        languageCode: payload.languageCode || 'en',
+        templateParameters: payload.templateParameters,
+      }
+    );
+    return { campaignId };
   }
 
   async getCampaignStats(workspaceId: string): Promise<any> {

@@ -35,10 +35,12 @@ export interface IconProps {
     | 'user'
     | 'bot'
     | 'chevron-right'
+    | 'chevron-left'
     | 'more-vertical'
     | 'clock'
     | 'file-text'
     | 'arrow-right'
+    | 'arrow-left'
     | 'external-link'
     | 'sliders'
     | 'bell'
@@ -49,7 +51,9 @@ export interface IconProps {
     | 'play'
     | 'pause'
     | 'mail'
-    | 'menu';
+    | 'menu'
+    | 'credit-card'
+    | 'lock';
   size?: number;
   title?: string;
   className?: string;
@@ -140,6 +144,8 @@ export function Icon({ name, size = 18, className, style }: IconProps) {
     path = <path d="M12 2.25a.75.75 0 01.75.75v1.5h1.5A3.75 3.75 0 0118 8.25v7.5A3.75 3.75 0 0114.25 19.5h-4.5A3.75 3.75 0 016 15.75v-7.5A3.75 3.75 0 019.75 4.5h1.5V3a.75.75 0 01.75-.75zM9 10.5a.75.75 0 000 1.5h.008a.75.75 0 000-1.5H9zm6 0a.75.75 0 000 1.5h.008a.75.75 0 000-1.5H15zm-4.5 4.5a2.25 2.25 0 003 0" />;
   } else if (name === 'chevron-right') {
     path = <path d="M8.25 4.5l7.5 7.5-7.5 7.5" />;
+  } else if (name === 'chevron-left') {
+    path = <path d="M15.75 19.5L8.25 12l7.5-7.5" />;
   } else if (name === 'more-vertical') {
     path = <path d="M12 6.75a.75.75 0 100-1.5.75.75 0 000 1.5zm0 6a.75.75 0 100-1.5.75.75 0 000 1.5zm0 6a.75.75 0 100-1.5.75.75 0 000 1.5z" />;
   } else if (name === 'clock') {
@@ -148,6 +154,8 @@ export function Icon({ name, size = 18, className, style }: IconProps) {
     path = <path d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />;
   } else if (name === 'arrow-right') {
     path = <path d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />;
+  } else if (name === 'arrow-left') {
+    path = <path d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />;
   } else if (name === 'external-link') {
     path = <path d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />;
   } else if (name === 'sliders') {
@@ -189,6 +197,14 @@ export function Icon({ name, size = 18, className, style }: IconProps) {
         <rect x="6" y="4" width="4" height="16" fill="currentColor" stroke="none" />
         <rect x="14" y="4" width="4" height="16" fill="currentColor" stroke="none" />
       </>
+    );
+  } else if (name === 'credit-card') {
+    path = (
+      <path d="M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 0 0 2.25-2.25V6.75A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25v10.5A2.25 2.25 0 0 0 4.5 19.5Z" />
+    );
+  } else if (name === 'lock') {
+    path = (
+      <path d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
     );
   }
 

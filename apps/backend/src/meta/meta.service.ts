@@ -471,11 +471,15 @@ export class MetaService {
     if (dto.buttons && dto.buttons.length > 0) {
       components.push({
         type: 'BUTTONS',
-        buttons: dto.buttons.map((b) => ({
-          type: b.type,
-          text: b.text,
-          ...(b.value ? { url: b.value } : {}),
-        })),
+        buttons: dto.buttons.map((b) => {
+          const btn: any = { type: b.type, text: b.text };
+          if (b.type === 'URL') {
+            btn.url = b.url || b.value || '';
+          } else if (b.type === 'PHONE_NUMBER') {
+            btn.phone_number = b.phone_number || b.value || '';
+          }
+          return btn;
+        }),
       });
     }
 

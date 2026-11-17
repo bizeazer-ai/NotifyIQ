@@ -4,6 +4,7 @@ import { QueueService } from './queue.service.js';
 import { WebhookWorker } from './workers/webhook.worker.js';
 import { SentimentWorker } from './workers/sentiment.worker.js';
 import { CampaignWorker } from './workers/campaign.worker.js';
+import { AudioWorker } from './workers/audio.worker.js';
 import { AiModule } from '../ai/ai.module.js';
 import { DatabaseModule } from '../database/database.module.js';
 import { FlowsModule } from '../flows/flows.module.js';
@@ -25,6 +26,7 @@ import { ErrorRetryWorker } from './workers/error-retry.worker.js';
     WebhookWorker,
     SentimentWorker,
     CampaignWorker,
+    AudioWorker,
     ErrorRetryWorker,
     InboundMessageListener,
     MessageStatusListener,
@@ -33,6 +35,7 @@ import { ErrorRetryWorker } from './workers/error-retry.worker.js';
   ],
   exports: [
     QueueService,
+    AudioWorker,
     ErrorRetryWorker,
     InboundMessageListener,
     MessageStatusListener,

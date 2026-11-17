@@ -29,3 +29,29 @@ export interface InvoiceContract {
     notes?: string;
   };
 }
+
+export interface BillingAddress {
+  line1?: string;
+  line2?: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  country?: string;
+}
+
+export interface PaymentMethodContract {
+  id: string;
+  gateway: 'stripe' | 'razorpay' | 'local';
+  type: 'card' | 'upi' | 'bank_transfer';
+  brand?: string;
+  last4?: string;
+  expiryMonth?: string;
+  expiryYear?: string;
+  upiId?: string;
+  holderName?: string;
+  stripePaymentMethodId?: string;
+  razorpayTokenId?: string;
+  tokenStatus?: 'active' | 'initiated' | 'failed' | 'prefill_fallback';
+  isDefault: boolean;
+  createdAt?: string | Date;
+}

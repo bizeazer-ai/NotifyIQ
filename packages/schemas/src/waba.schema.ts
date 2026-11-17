@@ -16,10 +16,22 @@ export const CreateTemplateSchema = z.object({
   name: z.string(),
   category: z.enum(['MARKETING', 'UTILITY', 'AUTHENTICATION']),
   language: z.string().default('en'),
-  headerType: z.enum(['NONE', 'TEXT', 'IMAGE', 'DOCUMENT']).optional(),
+  headerType: z.enum(['NONE', 'TEXT', 'IMAGE', 'DOCUMENT', 'VIDEO']).optional(),
   headerText: z.string().optional(),
+  headerUrl: z.string().optional(),
   bodyText: z.string(),
   footerText: z.string().optional(),
+  buttons: z
+    .array(
+      z.object({
+        type: z.enum(['QUICK_REPLY', 'URL', 'PHONE_NUMBER']),
+        text: z.string(),
+        url: z.string().optional(),
+        value: z.string().optional(),
+        phone_number: z.string().optional(),
+      }),
+    )
+    .optional(),
 });
 
 export type CreateTemplateContract = z.infer<typeof CreateTemplateSchema>;

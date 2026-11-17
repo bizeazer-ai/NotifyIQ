@@ -7,12 +7,20 @@ export default defineConfig({
   envDir: path.resolve(import.meta.dirname, '../../'),
   plugins: [react()],
   server: {
-    allowedHosts: ["elaborate-tribune-geography.ngrok-free.dev"],
+    headers: {
+      'Permissions-Policy': 'unload=*',
+    },
+    allowedHosts: ["elaborate-tribune-geography.ngrok-free.dev","console.notifyiq.app"],
     proxy: {
       '/api': {
-        target: 'http://localhost:5000',
+        target: 'http://localhost:8000',
         changeOrigin: true,
       },
+    },
+  },
+  preview: {
+    headers: {
+      'Permissions-Policy': 'unload=*',
     },
   },
   resolve: {

@@ -1,8 +1,40 @@
-import { Controller, Get, Post, Patch, Delete, Param, Body, Headers, Req, HttpCode, HttpStatus, UnauthorizedException, BadRequestException, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Param,
+  Body,
+  Headers,
+  Req,
+  HttpCode,
+  HttpStatus,
+  UnauthorizedException,
+  BadRequestException,
+  UseGuards,
+} from '@nestjs/common';
 import crypto from 'crypto';
+import Stripe from 'stripe';
 import { env } from '@notifyiq/config';
 import { BillingService } from './billing.service.js';
-import { CheckoutDto, RazorpayOrderDto, ChargeDto, VerifyRazorpayDto, VerifyStripeDto, CancelSubscriptionDto } from './dto/index.js';
+import {
+  CheckoutDto,
+  RazorpayOrderDto,
+  ChargeDto,
+  VerifyRazorpayDto,
+  VerifyStripeDto,
+  CancelSubscriptionDto,
+  CreatePaymentIntentDto,
+  ConfirmPaymentIntentDto,
+  CreateSetupIntentDto,
+  ConfirmSetupIntentDto,
+  RazorpayTokenizeDto,
+  VerifyRazorpayTokenDto,
+  PrepareRazorpayPaymentDto,
+  UpdateBillingSettingsDto,
+  AddPaymentMethodDto,
+} from './dto/index.js';
 import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
 
@@ -13,7 +45,16 @@ interface RequestWithRawBody extends Request {
 
 @Controller('api/billing')
 export class BillingController {
-  constructor(private readonly billingService: BillingService) {}
+  constructor(private readonly billingService: BillingService) { }
+
+  @Get('plans')
+  async getPublicPlans() {
+    const plans = await this.billingService.getPublicPlans();
+    return {
+      message: 'Subscription plans retrieved successfully',
+      data: plans,
+    };
+  }
 
   @Post('stripe/checkout')
   @UseGuards(AuthGuard, WorkspaceGuard)
@@ -23,10 +64,125 @@ export class BillingController {
   ) {
     const workspaceId = req.workspaceId as string;
     const plan = dto?.plan || 'growth';
-    const session = await this.billingService.createStripeCheckoutSession(workspaceId, plan);
+    const session = dto?.billingDetails !== undefined
+      ? await this.billingService.createStripeCheckoutSession(workspaceId, plan, dto.billingDetails)
+      : await this.billingService.createStripeCheckoutSession(workspaceId, plan);
     return {
       message: 'Stripe Checkout Session initialized',
       data: session,
+    };
+  }
+
+  @Get('public-keys')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async getPublicKeys() {
+    return {
+      message: 'Gateway public keys retrieved successfully',
+      data: {
+        stripePublishableKey: env.STRIPE_PUBLISHABLE_KEY || '',
+        razorpayKeyId: env.RAZORPAY_KEY_ID || '',
+      },
+    };
+  }
+
+  @Post('stripe/setup-intent')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async createStripeSetupIntent(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: CreateSetupIntentDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const result = await this.billingService.createStripeSetupIntent(workspaceId, dto?.isDefault);
+    return {
+      message: 'Stripe SetupIntent initialized',
+      data: result,
+    };
+  }
+
+  @Post('stripe/confirm-setup-intent')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async confirmStripeSetupIntent(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: ConfirmSetupIntentDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const result = await this.billingService.confirmStripeSetupIntent(workspaceId, dto);
+    return {
+      message: result.message,
+      data: result,
+    };
+  }
+
+  @Post('razorpay/tokenize')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async tokenizeRazorpayMethod(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: RazorpayTokenizeDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const result = await this.billingService.tokenizeRazorpayMethod(workspaceId, dto);
+    return {
+      message: result.message,
+      data: result,
+    };
+  }
+
+  @Post('razorpay/tokenize-verify')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async verifyRazorpayTokenOrder(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: VerifyRazorpayTokenDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const result = await this.billingService.verifyRazorpayTokenOrder(workspaceId, dto);
+    return {
+      message: result.message,
+      data: result,
+    };
+  }
+
+  @Post('razorpay/prepare-payment')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async prepareRazorpayPayment(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: PrepareRazorpayPaymentDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const result = await this.billingService.prepareRazorpayPayment(workspaceId, dto);
+    return {
+      message: result.message,
+      data: result,
+    };
+  }
+
+  @Post('stripe/payment-intent')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async createStripePaymentIntent(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: CreatePaymentIntentDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const plan = dto?.plan || 'growth';
+    const result = dto?.billingDetails !== undefined
+      ? await this.billingService.createStripePaymentIntent(workspaceId, plan, dto?.paymentMethodId, dto.billingDetails)
+      : await this.billingService.createStripePaymentIntent(workspaceId, plan, dto?.paymentMethodId);
+    return {
+      message: 'Stripe PaymentIntent generated',
+      data: result,
+    };
+  }
+
+  @Post('stripe/confirm-payment')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async confirmStripePayment(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: ConfirmPaymentIntentDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const result = await this.billingService.confirmStripePaymentIntent(workspaceId, dto);
+    return {
+      message: result.message,
+      data: result,
     };
   }
 
@@ -115,16 +271,16 @@ export class BillingController {
     };
   }
 
-
   @Post('razorpay/webhook')
   @HttpCode(HttpStatus.OK)
   async razorpayWebhook(
     @Req() req: RequestWithRawBody,
     @Headers('x-razorpay-signature') signature: string,
+    @Headers('x-razorpay-event-id') headerEventId?: string,
   ) {
     const isMock = process.env.MOCK_SERVICES === 'true';
     if (!isMock) {
-      const webhookSecret = env.RAZORPAY_KEY_SECRET;
+      const webhookSecret = env.RAZORPAY_WEBHOOK_SECRET || env.RAZORPAY_KEY_SECRET;
       if (!webhookSecret) {
         throw new BadRequestException('Razorpay webhook secret is not configured');
       }
@@ -137,17 +293,20 @@ export class BillingController {
         throw new BadRequestException('Raw request body is required for verification');
       }
 
-      const hmac = crypto.createHmac('sha256', webhookSecret);
-      hmac.update(req.rawBody);
-      const expectedSignature = hmac.digest('hex');
+      const expectedSignature = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(req.rawBody)
+        .digest('hex');
 
-      if (expectedSignature !== signature) {
+      const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+      const actualBuf = Buffer.from(signature, 'utf8');
+      if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
         throw new UnauthorizedException('Invalid signature');
       }
     }
 
     const { event, payload } = req.body;
-    await this.billingService.handleRazorpayWebhook(event, payload);
+    await this.billingService.handleRazorpayWebhook(event, payload, headerEventId);
 
     return { success: true };
   }
@@ -159,6 +318,9 @@ export class BillingController {
     @Headers('stripe-signature') signature: string,
   ) {
     const isMock = process.env.MOCK_SERVICES === 'true';
+    let verifiedPayload = req.body;
+    // console.log("VerifiedPayload", req.body);
+    console.log("ISMOCK", isMock, "process.env.MOCK_SERVICES", process.env.MOCK_SERVICES, "env webhook", env.STRIPE_WEBHOOK_SECRET);
     if (!isMock) {
       const webhookSecret = env.STRIPE_WEBHOOK_SECRET;
       if (!webhookSecret) {
@@ -174,33 +336,20 @@ export class BillingController {
       }
 
       try {
-        const parts = signature.split(',');
-        const tPart = parts.find((p) => p.trim().startsWith('t='));
-        const v1Part = parts.find((p) => p.trim().startsWith('v1='));
-
-        if (!tPart || !v1Part) {
-          throw new UnauthorizedException('Invalid signature format');
-        }
-
-        const timestamp = tPart.split('=')[1];
-        const expectedSignature = v1Part.split('=')[1];
-
-        const signedPayload = `${timestamp}.${req.rawBody.toString('utf8')}`;
-
-        const hmac = crypto.createHmac('sha256', webhookSecret);
-        hmac.update(signedPayload);
-        const actualSignature = hmac.digest('hex');
-
-        if (actualSignature !== expectedSignature) {
-          throw new UnauthorizedException('Invalid signature');
-        }
+        const stripe = new Stripe(env.STRIPE_API_KEY || 'sk_test_webhook_verifier', {
+          apiVersion: '2025-01-27.acacia' as any,
+        });
+        verifiedPayload = stripe.webhooks.constructEvent(req.rawBody, signature, webhookSecret);
       } catch (err: any) {
-        throw new UnauthorizedException('Invalid signature verification');
+        console.error(err);
+        throw new UnauthorizedException(`Invalid signature verification: ${err.message}`);
       }
     }
 
-    const event = req.body?.type;
-    await this.billingService.handleStripeWebhook(event, req.body);
+    const event = verifiedPayload?.type;
+    console.log("RAW PAYLOAD: ", req.body);
+    console.log("VERIFIED PAYLOAD: ", verifiedPayload);
+    await this.billingService.handleStripeWebhook(event, verifiedPayload);
 
     return { success: true };
   }
@@ -213,6 +362,17 @@ export class BillingController {
     return {
       message: 'Wholesale agency usage stats retrieved successfully',
       data: usage,
+    };
+  }
+
+  @Get('usage-metrics')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async getUsageMetrics(@Req() req: AuthenticatedRequest) {
+    const workspaceId = req.workspaceId as string;
+    const metrics = await this.billingService.getWorkspaceUsageMetrics(workspaceId);
+    return {
+      message: 'Workspace usage metrics retrieved successfully',
+      data: metrics,
     };
   }
 
@@ -242,7 +402,7 @@ export class BillingController {
   @UseGuards(AuthGuard, WorkspaceGuard)
   async updateBillingSettings(
     @Req() req: AuthenticatedRequest,
-    @Body() dto: { currency?: string; billingDetails?: any },
+    @Body() dto: UpdateBillingSettingsDto,
   ) {
     const workspaceId = req.workspaceId as string;
     const updated = await this.billingService.updateBillingSettings(workspaceId, dto);
@@ -256,7 +416,7 @@ export class BillingController {
   @UseGuards(AuthGuard, WorkspaceGuard)
   async addPaymentMethod(
     @Req() req: AuthenticatedRequest,
-    @Body() dto: any,
+    @Body() dto: AddPaymentMethodDto,
   ) {
     const workspaceId = req.workspaceId as string;
     const methods = await this.billingService.addPaymentMethod(workspaceId, dto);

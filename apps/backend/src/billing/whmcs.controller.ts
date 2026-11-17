@@ -38,6 +38,8 @@ export class WhmcsController {
 
     // 1. Create Workspace
     const slug = dto.workspaceName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+    const now = new Date();
+    const periodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
     
     const workspace = await this.workspaceModel.create({
       name: dto.workspaceName,
@@ -45,6 +47,9 @@ export class WhmcsController {
       plan: dto.plan || 'growth', // default to Growth when provisioned by WHMCS
       currency: 'USD',
       active: true,
+      subscriptionStatus: 'active',
+      currentPeriodStart: now,
+      currentPeriodEnd: periodEnd,
       whitelabel: dto.parentAgencyId ? {
         parentAgencyId: dto.parentAgencyId,
       } : null,
@@ -56,9 +61,11 @@ export class WhmcsController {
 
     const user = (await this.userModel.create({
       workspaceId: workspace._id.toString(),
+      name: dto.adminName || emailLower.split('@')[0],
       email: emailLower,
       passwordHash: hashedPassword,
       role: 'admin',
+      isEmailVerified: true,
     })) as any;
 
     // 3. Append to Audit Log
@@ -83,7 +90,7 @@ export class WhmcsController {
         workspaceName: workspace.name,
         adminEmail: user.email,
         temporaryPassword: tempPassword,
-        loginUrl: `${env.UTHO_ENDPOINT ? 'https://' : 'http://localhost:5173/'}login`,
+        loginUrl: `${((env as any).CLIENT_URL || 'http://localhost:5173').replace(/\/+$/, '')}/login`,
       },
     };
   }
@@ -102,6 +109,7 @@ export class WhmcsController {
     }
 
     workspace.active = false;
+    workspace.subscriptionStatus = 'past_due';
     await workspace.save();
 
     await this.auditLogModel.create({
@@ -134,6 +142,7 @@ export class WhmcsController {
     }
 
     workspace.active = true;
+    workspace.subscriptionStatus = 'active';
     await workspace.save();
 
     await this.auditLogModel.create({

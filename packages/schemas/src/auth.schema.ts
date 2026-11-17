@@ -23,6 +23,7 @@ export type LoginPayload = z.infer<typeof LoginSchema>;
 export interface UserResponse {
   id: string;
   email: string;
+  name?: string;
   role: string;
   isEmailVerified?: boolean;
 }

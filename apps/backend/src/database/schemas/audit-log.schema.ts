@@ -8,6 +8,7 @@ export type AuditLogDocument = AuditLog & Document;
   capped: false 
 })
 export class AuditLog {
+  createdAt: Date;
   @Prop({ required: true, type: MongooseSchema.Types.ObjectId, ref: 'Workspace', index: true })
   workspaceId: MongooseSchema.Types.ObjectId | string;
 
@@ -29,7 +30,7 @@ export class AuditLog {
   @Prop({ type: String, trim: true, default: null })
   ipAddress: string | null;
 
-  @Prop({ type: MongooseSchema.Types.Map, of: MongooseSchema.Types.Mixed, default: {} })
+  @Prop({ type: Object, default: {} })
   details: Record<string, any>;
 }
 

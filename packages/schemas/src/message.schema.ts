@@ -56,6 +56,7 @@ export type CampaignLaunchPayload = z.infer<typeof CampaignLaunchSchema>;
 
 export interface CampaignStatsContract {
   totalSent: number;
+  sent?: number;
   delivered: number;
   read: number;
   failed: number;

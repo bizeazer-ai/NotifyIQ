@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { WorkspaceDocument } from '../../../database/schemas/workspace.schema.js';
@@ -13,6 +13,7 @@ import { FlowExecutionEngine } from '../../../flows/flow-execution.engine.js';
 import { MessagesService } from '../../../messages/messages.service.js';
 import { RagService } from '../../../ai/rag.service.js';
 import { LeadExtractionService } from '../../../contacts/lead-extraction.service.js';
+import { SubscriptionLockService, PlatformFeature } from '../../../common/services/subscription-lock.service.js';
 
 interface MessageDebounceBuffer {
   workspace: WorkspaceDocument;
@@ -57,6 +58,7 @@ export class InboundMessageListener {
     private readonly messagesService: MessagesService,
     private readonly ragService: RagService,
     private readonly leadExtractionService: LeadExtractionService,
+    @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
   ) {}
 
   /**
@@ -203,6 +205,7 @@ export class InboundMessageListener {
       await this.queueService.addJob(QueueName.AUDIO_PROCESSOR, 'transcribe-voice', {
         messageId: createdMsg._id.toString(),
         mediaId: msg.audio?.id,
+        workspaceId: workspaceId.toString(),
       });
     }
 
@@ -335,6 +338,15 @@ export class InboundMessageListener {
             sentiment,
             analyzedText: combinedBody.substring(0, 200),
           }).catch((err) => this.logger.error(`[InboundMessage] Dispatcher (sentiment) error: ${err.message}`));
+        }
+
+        const canAutoReply = this.subscriptionLockService
+          ? await this.subscriptionLockService.hasFeatureAccess(workspaceId, PlatformFeature.AUTO_REPLY)
+          : (workspace.plan !== 'free');
+
+        if (!canAutoReply) {
+          this.logger.log(`[InboundMessage] Free workspace ${workspaceId}: automatic flows and auto-replies locked.`);
+          return;
         }
 
         // ── B. Flow Engine ─────────────────────────────────────────

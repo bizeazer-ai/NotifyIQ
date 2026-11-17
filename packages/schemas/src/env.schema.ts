@@ -31,7 +31,10 @@ export const envSchema = z.object({
   // Billing
   RAZORPAY_KEY_ID: z.string().optional(),
   RAZORPAY_KEY_SECRET: z.string().optional(),
+  RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_API_KEY: z.string().optional(),
+  STRIPE_PUBLISHABLE_KEY: z.string().optional(),
+  STRIPE_PUBLISHABLE_LEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   
   // Object Storage

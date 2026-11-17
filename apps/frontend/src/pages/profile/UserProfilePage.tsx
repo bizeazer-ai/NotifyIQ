@@ -10,6 +10,8 @@ import { ErrorAlert } from '../../components/ui/ErrorAlert';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { toast, swal } from '../../lib/alerts';
 import { CheckoutModal } from '../../components/billing/CheckoutModal';
+import { AddPaymentMethodModal } from '../../components/billing/AddPaymentMethodModal';
+import type { BillingAddress, PaymentMethod } from '../../components/billing/types';
 
 interface UserProfileData {
   id: string;
@@ -26,32 +28,6 @@ interface UserProfileData {
     plan?: string;
     currency?: string;
   };
-}
-
-interface BillingAddress {
-  companyName: string;
-  taxId: string;
-  billingEmail: string;
-  phone: string;
-  addressLine1: string;
-  addressLine2: string;
-  city: string;
-  state: string;
-  postalCode: string;
-  country: string;
-}
-
-interface PaymentMethod {
-  id: string;
-  type: 'card' | 'upi' | 'bank_transfer';
-  brand?: string;
-  last4?: string;
-  expiryMonth?: string;
-  expiryYear?: string;
-  upiId?: string;
-  holderName?: string;
-  isDefault: boolean;
-  createdAt?: string;
 }
 
 export default function UserProfilePage() {
@@ -101,14 +77,6 @@ export default function UserProfilePage() {
   // Add Payment Modal State
   const [showAddMethodModal, setShowAddMethodModal] = useState(false);
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
-  const [methodType, setMethodType] = useState<'card' | 'upi'>('card');
-  const [cardHolder, setCardHolder] = useState('');
-  const [cardNumber, setCardNumber] = useState('');
-  const [cardExpiry, setCardExpiry] = useState('');
-  const [cardCvv, setCardCvv] = useState('');
-  const [upiIdInput, setUpiIdInput] = useState('');
-  const [isDefaultNewMethod, setIsDefaultNewMethod] = useState(false);
-  const [submittingMethod, setSubmittingMethod] = useState(false);
 
   // Notification Preferences State
   const [notifPreferences, setNotifPreferences] = useState({
@@ -292,69 +260,6 @@ export default function UserProfilePage() {
       toast.error(err?.message || 'Failed to save billing details');
     } finally {
       setSavingBilling(false);
-    }
-  };
-
-  const handleAddPaymentMethod = async (e: FormEvent) => {
-    e.preventDefault();
-    setSubmittingMethod(true);
-    try {
-      let payload: any = {
-        type: methodType,
-        isDefault: isDefaultNewMethod,
-      };
-
-      if (methodType === 'card') {
-        const cleanCard = cardNumber.replace(/\s+/g, '');
-        if (cleanCard.length < 12) {
-          toast.warning('Please enter a valid card number');
-          setSubmittingMethod(false);
-          return;
-        }
-        const last4 = cleanCard.slice(-4);
-        const [expMonth, expYear] = cardExpiry.split('/');
-        let brand = 'Visa';
-        if (cleanCard.startsWith('5')) brand = 'Mastercard';
-        else if (cleanCard.startsWith('3')) brand = 'Amex';
-        else if (cleanCard.startsWith('6')) brand = 'RuPay';
-
-        payload = {
-          ...payload,
-          brand,
-          last4,
-          expiryMonth: expMonth?.trim() || '12',
-          expiryYear: expYear?.trim() || '28',
-          holderName: cardHolder,
-        };
-      } else {
-        if (!upiIdInput || !upiIdInput.includes('@')) {
-          toast.warning('Please enter a valid UPI ID (e.g. name@okhdfcbank)');
-          setSubmittingMethod(false);
-          return;
-        }
-        payload = {
-          ...payload,
-          upiId: upiIdInput.trim(),
-          holderName: cardHolder || 'UPI VPA Account',
-        };
-      }
-
-      const res = await apiClient.post<{ data: PaymentMethod[] }>('/api/billing/payment-methods', payload);
-      if (res.data) {
-        setPaymentMethods(res.data);
-      }
-      toast.success('Payment method added successfully');
-      setShowAddMethodModal(false);
-      setCardHolder('');
-      setCardNumber('');
-      setCardExpiry('');
-      setCardCvv('');
-      setUpiIdInput('');
-      setIsDefaultNewMethod(false);
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to add payment method');
-    } finally {
-      setSubmittingMethod(false);
     }
   };
 
@@ -1069,69 +974,96 @@ export default function UserProfilePage() {
 
                 {paymentMethods.length > 0 ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-                    {paymentMethods.map((pm) => (
-                      <div
-                        key={pm.id}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          padding: 'var(--space-4)',
-                          borderRadius: 'var(--radius-lg)',
-                          border: pm.isDefault ? '1.5px solid var(--color-primary)' : '1px solid var(--color-border)',
-                          backgroundColor: 'var(--color-surface-secondary)',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-4)' }}>
-                          <div style={{
-                            width: '42px',
-                            height: '42px',
-                            borderRadius: 'var(--radius-md)',
-                            backgroundColor: pm.type === 'card' ? 'rgba(37, 99, 235, 0.1)' : 'rgba(16, 185, 129, 0.1)',
+                    {paymentMethods.map((pm) => {
+                      const gatewayLabel =
+                        pm.gateway === 'stripe' ? 'STRIPE' : pm.gateway === 'razorpay' ? 'RAZORPAY' : 'SAVED';
+                      return (
+                        <div
+                          key={pm.id}
+                          style={{
                             display: 'flex',
+                            justifyContent: 'space-between',
                             alignItems: 'center',
-                            justifyContent: 'center',
-                            color: pm.type === 'card' ? 'var(--color-primary)' : 'var(--color-success)',
-                          }}>
-                            <Icon name={pm.type === 'card' ? 'coins' : 'shield'} size={20} />
+                            padding: 'var(--space-4)',
+                            borderRadius: 'var(--radius-lg)',
+                            border: pm.isDefault ? '1.5px solid var(--color-primary)' : '1px solid var(--color-border)',
+                            backgroundColor: 'var(--color-surface-secondary)',
+                            gap: 'var(--space-3)',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-4)' }}>
+                            <div style={{
+                              width: '42px',
+                              height: '42px',
+                              borderRadius: 'var(--radius-md)',
+                              backgroundColor: pm.type === 'card' ? 'rgba(37, 99, 235, 0.1)' : 'rgba(16, 185, 129, 0.1)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              color: pm.type === 'card' ? 'var(--color-primary)' : 'var(--color-success)',
+                              flexShrink: 0,
+                            }}>
+                              <Icon name={pm.type === 'card' ? 'credit-card' : 'shield'} size={20} />
+                            </div>
+
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 700, fontSize: 'var(--text-sm)' }}>
+                                  {pm.type === 'card' ? `${pm.brand || 'Card'} •••• ${pm.last4}` : pm.upiId}
+                                </span>
+                                <span className="badge badge-neutral" style={{ fontSize: '9px', padding: '1px 6px' }}>
+                                  {gatewayLabel}
+                                </span>
+                                {pm.tokenStatus === 'active' && (
+                                  <span className="badge badge-success" style={{ fontSize: '9px', padding: '1px 6px' }}>
+                                    Verified Token
+                                  </span>
+                                )}
+                                {pm.tokenStatus === 'prefill_fallback' && (
+                                  <span className="badge badge-info" style={{ fontSize: '9px', padding: '1px 6px' }}>
+                                    Prefill Ready
+                                  </span>
+                                )}
+                                {pm.tokenStatus === 'failed' && (
+                                  <span className="badge badge-error" style={{ fontSize: '9px', padding: '1px 6px' }}>
+                                    Failed
+                                  </span>
+                                )}
+                                {pm.isDefault && (
+                                  <span className="badge badge-primary" style={{ fontSize: '10px' }}>DEFAULT</span>
+                                )}
+                              </div>
+                              <div className="text-secondary" style={{ fontSize: 'var(--text-xs)' }}>
+                                {pm.type === 'card'
+                                  ? `Expires ${pm.expiryMonth}/${pm.expiryYear} • ${pm.holderName || 'Cardholder'}`
+                                  : `Instant UPI Auto-Pay • ${pm.holderName || 'VPA'}`}
+                              </div>
+                            </div>
                           </div>
 
-                          <div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-                              <span style={{ fontWeight: 700, fontSize: 'var(--text-sm)' }}>
-                                {pm.type === 'card' ? `${pm.brand || 'Card'} •••• ${pm.last4}` : pm.upiId}
-                              </span>
-                              {pm.isDefault && (
-                                <span className="badge badge-primary" style={{ fontSize: '10px' }}>DEFAULT</span>
-                              )}
-                            </div>
-                            <div className="text-secondary" style={{ fontSize: 'var(--text-xs)' }}>
-                              {pm.type === 'card'
-                                ? `Expires ${pm.expiryMonth}/${pm.expiryYear} • ${pm.holderName || 'Cardholder'}`
-                                : `Instant UPI Auto-Pay • ${pm.holderName || 'VPA'}`}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-                          {!pm.isDefault && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                            {!pm.isDefault && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => handleSetDefaultPaymentMethod(pm.id)}
+                              >
+                                Make Default
+                              </button>
+                            )}
                             <button
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => handleSetDefaultPaymentMethod(pm.id)}
+                              type="button"
+                              className="btn btn-danger btn-sm btn-icon"
+                              onClick={() => handleDeletePaymentMethod(pm.id)}
+                              title="Delete Payment Method"
                             >
-                              Make Default
+                              <Icon name="trash" size={14} />
                             </button>
-                          )}
-                          <button
-                            className="btn btn-danger btn-sm btn-icon"
-                            onClick={() => handleDeletePaymentMethod(pm.id)}
-                            title="Delete Payment Method"
-                          >
-                            <Icon name="trash" size={14} />
-                          </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <EmptyState
@@ -1347,151 +1279,13 @@ export default function UserProfilePage() {
       )}
 
       {/* Add Payment Method Modal */}
-      {showAddMethodModal && (
-        <div className="modal-overlay">
-          <div className="modal-card" style={{ maxWidth: '520px', width: '100%' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-4)' }}>
-              <div>
-                <h3 className="modal-title" style={{ marginBottom: '2px' }}>Add New Payment Method</h3>
-                <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', margin: 0 }}>
-                  Stored securely using industry-standard PCI tokenization.
-                </p>
-              </div>
-              <button className="btn-close" onClick={() => setShowAddMethodModal(false)} title="Close"><Icon name="close" size={14} /></button>
-            </div>
-
-            <div style={{ display: 'flex', gap: 'var(--space-2)', marginBottom: 'var(--space-5)' }}>
-              <button
-                type="button"
-                className={`btn btn-sm ${methodType === 'card' ? 'btn-primary' : 'btn-secondary'}`}
-                style={{ flex: 1 }}
-                onClick={() => setMethodType('card')}
-              >
-                <Icon name="coins" size={14} />
-                <span>Credit / Debit Card</span>
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${methodType === 'upi' ? 'btn-primary' : 'btn-secondary'}`}
-                style={{ flex: 1 }}
-                onClick={() => setMethodType('upi')}
-              >
-                <Icon name="shield" size={14} />
-                <span>UPI ID (Instant Pay)</span>
-              </button>
-            </div>
-
-            <form onSubmit={handleAddPaymentMethod} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-              {methodType === 'card' ? (
-                <>
-                  <div className="form-group">
-                    <label className="form-label-styled">Cardholder Name</label>
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      placeholder="e.g. John Doe"
-                      value={cardHolder}
-                      onChange={(e) => setCardHolder(e.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <div className="form-group">
-                    <label className="form-label-styled">Card Number</label>
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      placeholder="4000 1234 5678 9010"
-                      maxLength={19}
-                      value={cardNumber}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/\D/g, '').replace(/(.{4})/g, '$1 ').trim();
-                        setCardNumber(val);
-                      }}
-                      required
-                    />
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' }}>
-                    <div className="form-group">
-                      <label className="form-label-styled">Expiry (MM/YY)</label>
-                      <input
-                        type="text"
-                        className="form-input-styled"
-                        placeholder="MM/YY"
-                        maxLength={5}
-                        value={cardExpiry}
-                        onChange={(e) => setCardExpiry(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label-styled">CVV / CVC</label>
-                      <input
-                        type="password"
-                        className="form-input-styled"
-                        placeholder="•••"
-                        maxLength={4}
-                        value={cardCvv}
-                        onChange={(e) => setCardCvv(e.target.value)}
-                        required
-                      />
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="form-group">
-                    <label className="form-label-styled">Account Holder / Business Name</label>
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      placeholder="e.g. Aadi Technologies"
-                      value={cardHolder}
-                      onChange={(e) => setCardHolder(e.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <div className="form-group">
-                    <label className="form-label-styled">Virtual Payment Address (UPI ID)</label>
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      placeholder="username@okhdfcbank or merchant@upi"
-                      value={upiIdInput}
-                      onChange={(e) => setUpiIdInput(e.target.value)}
-                      required
-                    />
-                    <span className="form-hint">Supports Google Pay, PhonePe, Paytm, and BHIM UPI handles.</span>
-                  </div>
-                </>
-              )}
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
-                <input
-                  type="checkbox"
-                  id="profileDefaultPaymentCheckbox"
-                  checked={isDefaultNewMethod}
-                  onChange={(e) => setIsDefaultNewMethod(e.target.checked)}
-                />
-                <label htmlFor="profileDefaultPaymentCheckbox" style={{ fontSize: 'var(--text-xs)', cursor: 'pointer', userSelect: 'none' }}>
-                  Set as default payment method for this workspace
-                </label>
-              </div>
-
-              <div className="modal-actions" style={{ marginTop: 'var(--space-3)' }}>
-                <button type="button" className="btn btn-secondary" onClick={() => setShowAddMethodModal(false)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={submittingMethod}>
-                  {submittingMethod ? 'Adding Method...' : 'Save Payment Method'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <AddPaymentMethodModal
+        isOpen={showAddMethodModal}
+        onClose={() => setShowAddMethodModal(false)}
+        onSuccess={(updatedMethods) => setPaymentMethods(updatedMethods)}
+        billingDetails={billingDetails}
+        defaultGateway={currency === 'INR' ? 'razorpay' : 'stripe'}
+      />
       {/* Checkout with Payment Method Modal */}
       <CheckoutModal
         isOpen={showCheckoutModal}

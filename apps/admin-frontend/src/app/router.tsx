@@ -9,6 +9,7 @@ import { WorkspaceDetailPage } from '../pages/workspaces/WorkspaceDetailPage';
 import { WabaHealthPage } from '../pages/workspaces/WabaHealthPage';
 import { AgencyTreePage } from '../pages/workspaces/AgencyTreePage';
 import { AdminBillingDashboardPage } from '../pages/billing/AdminBillingDashboardPage';
+import { SubscriptionPlansPage } from '../pages/billing/SubscriptionPlansPage';
 import { CouponsPage } from '../pages/billing/CouponsPage';
 import { RevenueAnalyticsPage } from '../pages/billing/RevenueAnalyticsPage';
 import { AiCostDashboardPage } from '../pages/ai/AiCostDashboardPage';
@@ -57,6 +58,7 @@ export const router = createBrowserRouter([
           { path: '/waba-health', element: <WabaHealthPage /> },
           { path: '/agency-tree', element: <AgencyTreePage /> },
           { path: '/billing', element: <AdminBillingDashboardPage /> },
+          { path: '/billing/plans', element: <SubscriptionPlansPage /> },
           { path: '/coupons', element: <CouponsPage /> },
           { path: '/revenue-analytics', element: <RevenueAnalyticsPage /> },
           { path: '/ai-ops', element: <AiCostDashboardPage /> },

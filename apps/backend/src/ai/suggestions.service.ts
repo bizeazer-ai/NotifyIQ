@@ -47,7 +47,11 @@ export class SuggestionsService {
 Output MUST be JSON format: {"suggestions": ["Suggestion 1", "Suggestion 2", "Suggestion 3"]}.`;
 
       const prompt = `Chat history:\n${historyContext}`;
-      const res = await this.geminiService.generateJson<{ suggestions: string[] }>(prompt, systemInstruction);
+      const res = await this.geminiService.generateJson<{ suggestions: string[] }>(
+        prompt,
+        systemInstruction,
+        { workspaceId, feature: 'suggestions' },
+      );
 
       if (res?.suggestions && Array.isArray(res.suggestions) && res.suggestions.length >= 3) {
         return res.suggestions.slice(0, 3);

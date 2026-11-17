@@ -1,4 +1,4 @@
-import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { QueueService, QueueName, UnifiedWorker } from '../queue.service.js';
@@ -11,6 +11,7 @@ import { Message, MessageDocument } from '../../database/schemas/message.schema.
 import { decrypt } from '../../lib/utils/encryption.js';
 import { SocketGateway } from '../../socket/socket.gateway.js';
 import { env } from '@notifyiq/config';
+import { SubscriptionLockService, PlatformFeature } from '../../common/services/subscription-lock.service.js';
 
 interface CampaignJobData {
   campaignId: string;
@@ -37,6 +38,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
     @InjectModel(Contact.name) private readonly contactModel: Model<ContactDocument>,
     @InjectModel(Conversation.name) private readonly conversationModel: Model<ConversationDocument>,
     @InjectModel(Message.name) private readonly messageModel: Model<MessageDocument>,
+    @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
   ) { }
 
   onModuleInit() {
@@ -45,6 +47,10 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
       async (job: any) => {
         const { campaignId, workspaceId, templateName, contactIds, languageCode, templateParameters } = job.data as CampaignJobData;
         console.log(`[CampaignWorker] Executing campaign ${campaignId} for ${contactIds.length} contacts...`);
+
+        if (this.subscriptionLockService) {
+          await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.BROADCASTING);
+        }
 
         // 1. Fetch Workspace & Decrypt WABA Access Token
         const workspace = await this.workspaceModel.findById(workspaceId);

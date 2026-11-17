@@ -7,6 +7,8 @@ import {
   addOptimisticMessage,
   toggleConversationAi,
   fetchOlderMessages,
+  updateConversationStatusAsync,
+  assignConversationStaff,
 } from '../../../store/slices/inboxSlice';
 import type { Message } from '../../../store/slices/inboxSlice';
 import { useTranslation } from '../../../i18n';
@@ -159,6 +161,39 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
       })
       .catch(() => setWabaTemplates([]));
   }, []);
+
+  const [members, setMembers] = useState<Array<{ _id: string; name: string; email: string; role: string }>>([]);
+
+  useEffect(() => {
+    apiClient
+      .get<{ data: Array<{ _id: string; name: string; email: string; role: string }> }>('/api/workspaces/members')
+      .then((res) => {
+        if (res.data) setMembers(res.data);
+      })
+      .catch(() => setMembers([]));
+  }, []);
+
+  const handleStatusChange = async (newStatus: 'open' | 'pending' | 'resolved') => {
+    if (!activeConv) return;
+    try {
+      await dispatch(updateConversationStatusAsync({ conversationId: activeConv._id, status: newStatus })).unwrap();
+      toast.success(`Conversation marked as ${newStatus}`);
+    } catch (err: any) {
+      toast.error(err || 'Failed to update conversation status');
+    }
+  };
+
+  const handleAssignStaff = async (staffId: string) => {
+    if (!activeConv) return;
+    const finalStaffId = staffId === '' ? null : staffId;
+    try {
+      await dispatch(assignConversationStaff({ conversationId: activeConv._id, staffId: finalStaffId })).unwrap();
+      const staffName = members.find((m) => m._id === staffId)?.name || 'Unassigned';
+      toast.success(finalStaffId ? `Assigned to ${staffName}` : 'Conversation unassigned');
+    } catch (err: any) {
+      toast.error(err || 'Failed to assign conversation');
+    }
+  };
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const prevScrollHeightRef = useRef<number>(0);
@@ -759,6 +794,35 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
         </div>
 
         <div className="header-actions" style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+          {/* Status Dropdown */}
+          <select
+            className="form-select"
+            value={activeConv.status || 'open'}
+            onChange={(e) => handleStatusChange(e.target.value as 'open' | 'pending' | 'resolved')}
+            style={{ width: 'auto', padding: '6px 10px', fontSize: '11.5px', borderRadius: 'var(--radius-md)' }}
+            title="Conversation Status"
+          >
+            <option value="open">🟢 Open</option>
+            <option value="pending">🟡 Pending</option>
+            <option value="resolved">⚪ Resolved</option>
+          </select>
+
+          {/* Staff Assignment Dropdown */}
+          <select
+            className="form-select"
+            value={activeConv.assignedTo || ''}
+            onChange={(e) => handleAssignStaff(e.target.value)}
+            style={{ width: 'auto', padding: '6px 10px', fontSize: '11.5px', borderRadius: 'var(--radius-md)' }}
+            title="Assign Staff"
+          >
+            <option value="">👤 Unassigned</option>
+            {members.map((m) => (
+              <option key={m._id} value={m._id}>
+                👤 {m.name} ({m.role})
+              </option>
+            ))}
+          </select>
+
           <select
             className="form-select"
             value={selectedTemplate}

@@ -7,6 +7,7 @@ import { SentimentService } from './sentiment.service.js';
 import { WhisperService } from './whisper.service.js';
 import { SuggestionsService } from './suggestions.service.js';
 import { RagService } from './rag.service.js';
+import { AiUsageService } from './ai-usage.service.js';
 import { AiController } from './ai.controller.js';
 import { MessagesModule } from '../messages/messages.module.js';
 import { WorkspacesModule } from '../workspaces/workspaces.module.js';
@@ -22,6 +23,7 @@ import { WorkspacesModule } from '../workspaces/workspaces.module.js';
     WhisperService,
     SuggestionsService,
     RagService,
+    AiUsageService,
   ],
   exports: [
     GeminiService,
@@ -31,6 +33,7 @@ import { WorkspacesModule } from '../workspaces/workspaces.module.js';
     WhisperService,
     SuggestionsService,
     RagService,
+    AiUsageService,
   ],
 })
 export class AiModule {}

@@ -11,6 +11,12 @@ async function bootstrap() {
   await connectToDatabase();
   const app = await NestFactory.create(AppModule);
 
+  // Set Permissions-Policy header to permit unload events for third-party payment gateways (Razorpay, Stripe)
+  app.use((req: any, res: any, next: any) => {
+    res.setHeader('Permissions-Policy', 'unload=*');
+    next();
+  });
+
   // Enable raw body buffer on request for webhook signature verification with a strict 2MB limit on JSON bodies
   app.use(
     express.json({

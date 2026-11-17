@@ -1,6 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import crypto from 'crypto';
 import { GeminiService } from './gemini.service.js';
 import { DocumentParserService } from './document-parser.service.js';
@@ -11,6 +11,7 @@ import { Contact, ContactDocument } from '../database/schemas/contact.schema.js'
 import { ExtractedLead, ExtractedLeadDocument } from '../database/schemas/extracted-lead.schema.js';
 import { WorkspacesService } from '../workspaces/workspaces.service.js';
 import { MessagesService } from '../messages/messages.service.js';
+import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 
 @Injectable()
 export class RagService {
@@ -23,6 +24,7 @@ export class RagService {
     private readonly workspaceService: WorkspacesService,
     private readonly documentParserService: DocumentParserService,
     private readonly chunkingService: ChunkingService,
+    @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
     @Optional() @InjectModel(Contact.name) private readonly contactModel?: Model<ContactDocument>,
     @Optional() @InjectModel(ExtractedLead.name) private readonly extractedLeadModel?: Model<ExtractedLeadDocument>,
   ) { }
@@ -37,6 +39,10 @@ export class RagService {
     fileName: string,
     fileType: string,
   ): Promise<{ docId: string; totalChunks: number; title: string }> {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.AI_FEATURES);
+    }
+
     const docId = `doc_${crypto.randomBytes(8).toString('hex')}`;
     const ext = (fileType || fileName.split('.').pop() || 'txt').toLowerCase();
 
@@ -52,7 +58,7 @@ export class RagService {
 
     // 3. Generate embeddings and store all chunks
     for (const chunk of chunks) {
-      const embedding = await this.geminiService.generateEmbedding(chunk.content);
+      const embedding = await this.geminiService.generateEmbedding(chunk.content, { workspaceId, feature: 'embedding' });
 
       await this.knowledgeModel.create({
         workspaceId,
@@ -76,8 +82,12 @@ export class RagService {
    * Uploads raw text string as a document
    */
   async uploadKnowledgeDoc(workspaceId: string, title: string, content: string): Promise<Knowledge> {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.AI_FEATURES);
+    }
+
     const docId = `doc_${crypto.randomBytes(8).toString('hex')}`;
-    const embedding = await this.geminiService.generateEmbedding(content);
+    const embedding = await this.geminiService.generateEmbedding(content, { workspaceId, feature: 'embedding' });
 
     return this.knowledgeModel.create({
       workspaceId,
@@ -104,6 +114,24 @@ export class RagService {
   }
 
   /**
+   * Deletes a knowledge document by ID or docId
+   */
+  async deleteKnowledgeDoc(workspaceId: string, id: string): Promise<boolean> {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.AI_FEATURES);
+    }
+    this.logger.log(`[RagService] Deleting knowledge document: ${id} in workspace: ${workspaceId}`);
+    let filter: any = { workspaceId };
+    if (Types.ObjectId.isValid(id)) {
+      filter.$or = [{ _id: id }, { docId: id }];
+    } else {
+      filter.docId = id;
+    }
+    const res = await this.knowledgeModel.deleteMany(filter);
+    return (res.deletedCount || 0) > 0;
+  }
+
+  /**
    * Queries knowledge base via MongoDB Atlas Vector Search with Cosine Similarity Fallback Engine
    */
   async queryKnowledgeBase(
@@ -111,6 +139,9 @@ export class RagService {
     query: string,
     conversationId?: string,
   ): Promise<{ answer: string; sources: string[]; confidenceScore: number, userDetails?:Record<string,string>}> {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.AI_FEATURES);
+    }
     this.logger.log(`[RagService] Querying knowledge base for: "${query}" in workspace: ${workspaceId}`);
     const autoReplySettings = await this.workspaceService.getAutoReplySettings(workspaceId);
 
@@ -160,7 +191,7 @@ export class RagService {
     }
 
 
-    const queryEmbedding = await this.geminiService.generateEmbedding(query);
+    const queryEmbedding = await this.geminiService.generateEmbedding(query, { workspaceId, feature: 'rag' });
     let contextDocs: Knowledge[] = [];
     let topConfidenceScore = 0.85;
 
@@ -191,7 +222,7 @@ export class RagService {
 
     if (contextDocs.length === 0) {
       const fullPrompt = `${historyContextText ? historyContextText + '\n\n' : ''}User Question: ${query}`;
-      const answer = await this.geminiService.generateCompletion(autoReplySettings.systemPrompt, fullPrompt);
+      const answer = await this.geminiService.generateCompletion(autoReplySettings.systemPrompt, fullPrompt, { workspaceId, feature: 'reply' });
       return {
         answer: answer || "I couldn't find any relevant documents in the workspace knowledge base to answer your question.",
         sources: [],
@@ -250,7 +281,7 @@ If you can detect any customer details (name, lead category, budget, or specific
 If no lead details are detected, return a normal concise reply.`;
 
       const prompt = `${historyContextText ? historyContextText + '\n\n' : ''}Knowledge Base Context:\n${contextText}\n\nUser Question / Latest Message:\n${query}`;
-      answer = await this.geminiService.generateCompletion(prompt, systemInstruction);
+      answer = await this.geminiService.generateCompletion(prompt, systemInstruction, { workspaceId, feature: 'reply' });
 
       // Parse structured JSON if returned
       try {

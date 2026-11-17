@@ -11,6 +11,10 @@ export class ProvisionWorkspaceDto {
 
   @IsString()
   @IsOptional()
+  adminName?: string;
+
+  @IsString()
+  @IsOptional()
   plan?: string;
 
   @IsString()

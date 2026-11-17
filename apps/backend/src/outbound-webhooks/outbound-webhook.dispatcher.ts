@@ -1,9 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import crypto from 'crypto';
 import { OutboundWebhook, OutboundWebhookDocument, OutboundWebhookEventType } from '../database/schemas/outbound-webhook.schema.js';
 import { decrypt } from '../lib/utils/encryption.js';
+import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 
 export interface WebhookEventEnvelope {
   event: OutboundWebhookEventType;
@@ -23,6 +24,7 @@ export class OutboundWebhookDispatcher {
   constructor(
     @InjectModel(OutboundWebhook.name)
     private readonly webhookModel: Model<OutboundWebhookDocument>,
+    @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
   ) { }
 
   /**
@@ -35,6 +37,19 @@ export class OutboundWebhookDispatcher {
     event: OutboundWebhookEventType,
     data: Record<string, any>,
   ): Promise<void> {
+    if (this.subscriptionLockService) {
+      const allowed = await this.subscriptionLockService.hasFeatureAccess(
+        workspaceId,
+        PlatformFeature.OUTBOUND_WEBHOOKS,
+      );
+      if (!allowed) {
+        this.logger.debug(
+          `[Dispatcher] Skipping outbound webhook dispatch for workspace ${workspaceId}: Outbound webhooks locked for plan`,
+        );
+        return;
+      }
+    }
+
     // Find all active endpoints for this workspace subscribed to this event or '*'
     const endpoints = await this.webhookModel.find({
       workspaceId,

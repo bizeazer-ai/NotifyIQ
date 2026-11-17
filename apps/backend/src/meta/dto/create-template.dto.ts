@@ -13,6 +13,14 @@ export class TemplateButtonDto {
   @IsString()
   @IsOptional()
   value?: string;
+
+  @IsString()
+  @IsOptional()
+  url?: string;
+
+  @IsString()
+  @IsOptional()
+  phone_number?: string;
 }
 
 export class CreateTemplateDto {

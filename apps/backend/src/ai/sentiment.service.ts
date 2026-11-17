@@ -23,12 +23,19 @@ export class SentimentService {
     // 1. Sanitize & Truncate user input (Prompt Injection Shielding)
     const sanitizedText = text.replace(/<[^>]*>/g, '').substring(0, 1000);
 
+    const message = await this.messageModel.findById(messageId);
+    const workspaceId = message?.workspaceId?.toString();
+
     try {
       const systemInstruction = `You are a sentiment classification AI. Classify the sentiment of a WhatsApp customer message strictly into one of: positive, neutral, negative, urgent.
 Return JSON format: {"sentiment": "positive"|"neutral"|"negative"|"urgent"}.`;
 
       const prompt = `Classify this customer message:\n"<user_message>${sanitizedText}</user_message>"`;
-      const res = await this.geminiService.generateJson<{ sentiment: string }>(prompt, systemInstruction);
+      const res = await this.geminiService.generateJson<{ sentiment: string }>(
+        prompt,
+        systemInstruction,
+        workspaceId ? { workspaceId, feature: 'sentiment' } : undefined,
+      );
 
       if (res?.sentiment && ['positive', 'neutral', 'negative', 'urgent'].includes(res.sentiment.toLowerCase())) {
         sentiment = res.sentiment.toLowerCase() as any;
@@ -41,7 +48,6 @@ Return JSON format: {"sentiment": "positive"|"neutral"|"negative"|"urgent"}.`;
     }
 
     // 2. Fetch and Update Conversation thread with latest sentiment status
-    const message = await this.messageModel.findById(messageId);
     if (message) {
       const conversation = await this.conversationModel.findById(message.conversationId);
       if (conversation) {
@@ -106,7 +112,11 @@ Return JSON format: {"userSummary": "...", "sentiment": "positive"|"neutral"|"ne
 
       const prompt = `Existing User Summary:\n${existingSummary || 'None'}\n\nRecent Chat History:\n${historyFormatted || 'No prior history'}\n\nCurrent Customer Message:\n"${sanitizedCurrent}"`;
 
-      const res = await this.geminiService.generateJson<{ userSummary?: string; sentiment?: string }>(prompt, systemInstruction);
+      const res = await this.geminiService.generateJson<{ userSummary?: string; sentiment?: string }>(
+        prompt,
+        systemInstruction,
+        { workspaceId, feature: 'sentiment' },
+      );
 
       if (res?.sentiment && ['positive', 'neutral', 'negative', 'urgent'].includes(res.sentiment.toLowerCase())) {
         sentiment = res.sentiment.toLowerCase() as any;
