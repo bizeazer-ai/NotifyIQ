@@ -31,8 +31,8 @@
   --color-red-50:  #FEF2F2;
 
   /* ── Semantic Layer ────────────────────────────────── */
-  --admin-font-sans: 'Inter', system-ui, -apple-system, sans-serif;
-  --admin-font-heading: 'Plus Jakarta Sans', var(--admin-font-sans);
+  --admin-font-sans: 'Source Sans 3', 'Inter', system-ui, -apple-system, sans-serif;
+  --admin-font-heading: 'Source Sans 3', 'Plus Jakarta Sans', var(--admin-font-sans);
 
   --admin-bg: var(--color-slate-100);
   --admin-content-bg: #F8FAFC;

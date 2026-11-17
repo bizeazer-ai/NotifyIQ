@@ -49,7 +49,7 @@ function getCardElementOptions(): StripeCardElementOptions {
       base: {
         fontSize: '14px',
         color: fgColor,
-        fontFamily: 'Plus Jakarta Sans, Inter, system-ui, sans-serif',
+        fontFamily: "'Source Sans 3', 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif",
         fontSmoothing: 'antialiased',
         '::placeholder': {
           color: placeholderColor,
