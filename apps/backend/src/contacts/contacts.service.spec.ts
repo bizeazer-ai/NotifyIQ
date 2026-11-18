@@ -26,6 +26,7 @@ describe('ContactsService', () => {
     findOne: jest.fn(),
     create: jest.fn(),
     deleteOne: jest.fn(),
+    bulkWrite: jest.fn(),
   };
 
   const mockAuditLogModel = {
@@ -89,15 +90,24 @@ describe('ContactsService', () => {
   });
 
   describe('bulkImportCsv', () => {
-    it('should parse CSV content and import valid rows', async () => {
-      mockContactModel.findOne.mockResolvedValue(null);
-      mockContactModel.create.mockResolvedValue(mockContact);
+    it('should parse CSV content and import valid rows via batched bulkWrite', async () => {
+      mockContactModel.bulkWrite.mockResolvedValue({ upsertedCount: 2, matchedCount: 0 });
 
-      const csvContent = 'Name,Phone,Tag\nAlice,+1234567890,Lead\nBob,+1987654321,VIP';
+      const csvContent = 'Name,Phone,Tag\n"Alice Smith",+1234567890,"Lead;VIP"\n"Bob, Jr.",+1987654321,VIP';
       const result = await service.bulkImportCsv('ws_123', csvContent);
 
       expect(result.createdCount).toBe(2);
       expect(result.skippedCount).toBe(0);
+      expect(mockContactModel.bulkWrite).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({
+            updateOne: expect.objectContaining({
+              filter: expect.objectContaining({ workspaceId: 'ws_123', phone: '+1234567890' }),
+            }),
+          }),
+        ]),
+        { ordered: false },
+      );
       expect(mockAuditLogModel.create).toHaveBeenCalledWith(
         expect.objectContaining({
           workspaceId: 'ws_123',

@@ -137,6 +137,7 @@ export class AudioWorker implements OnModuleInit, OnModuleDestroy {
       // Meta Graph API step 1: Retrieve media download URL
       const metaRes = await fetch(`https://graph.facebook.com/v21.0/${mediaId}`, {
         headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(10000),
       });
 
       if (!metaRes.ok) {
@@ -151,6 +152,7 @@ export class AudioWorker implements OnModuleInit, OnModuleDestroy {
       // Meta Graph API step 2: Download raw audio binary
       const audioRes = await fetch(metaData.url, {
         headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(10000),
       });
 
       if (!audioRes.ok) {

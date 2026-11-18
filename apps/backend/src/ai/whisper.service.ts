@@ -34,6 +34,7 @@ export class WhisperService {
             Authorization: `Bearer ${env.OPENAI_API_KEY || ''}`,
           },
           body: formData,
+          signal: AbortSignal.timeout(10000),
         });
 
         const data = await response.json() as any;

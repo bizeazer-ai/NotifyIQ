@@ -12,5 +12,9 @@ export class CreatePaymentIntentDto {
   @IsObject()
   @IsOptional()
   billingDetails?: Record<string, any>;
+
+  @IsString()
+  @IsOptional()
+  couponCode?: string;
 }
 

@@ -51,6 +51,14 @@ export class MessagesService {
   ) { }
 
   /**
+   * Internal fetch wrapper ensuring strict 10s AbortSignal timeout on all Meta Graph API calls
+   */
+  private async metaFetch(url: string | URL, init: RequestInit = {}): Promise<Response> {
+    const signal = init.signal || AbortSignal.timeout(10000);
+    return fetch(url, { ...init, signal });
+  }
+
+  /**
    * Helper: Resolves the actual WhatsApp Cloud API Phone Number ID.
    * Prevents using WABA / Business Account IDs (such as 1084973887457304) which Meta rejects for /media and /messages.
    */
@@ -71,7 +79,7 @@ export class MessagesService {
       const token = decryptedToken || env.META_ACCESS_TOKEN;
       if (token) {
         try {
-          const phoneRes = await fetch(
+          const phoneRes = await this.metaFetch(
             `https://graph.facebook.com/v20.0/${targetWabaId}/phone_numbers`,
             {
               headers: { Authorization: `Bearer ${token}` },
@@ -216,7 +224,7 @@ export class MessagesService {
         console.log(`[MessagesService] Sending outbound message to Meta Cloud API for phone: ${phone} via PhoneID: ${phoneNumberId}`);
         const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
 
-        const response = await fetch(metaUrl, {
+        const response = await this.metaFetch(metaUrl, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${decryptedToken}`,
@@ -371,7 +379,7 @@ export class MessagesService {
         form.append('file', streamBlob, filename);
         form.append('type', mimeType);
 
-        const response = await fetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/media`, {
+        const response = await this.metaFetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/media`, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${decryptedToken}`,
@@ -404,7 +412,7 @@ export class MessagesService {
 
           let metaUrl: string | undefined;
           try {
-            const detailRes = await fetch(`https://graph.facebook.com/v20.0/${mediaId}`, {
+            const detailRes = await this.metaFetch(`https://graph.facebook.com/v20.0/${mediaId}`, {
               headers: { Authorization: `Bearer ${decryptedToken}` },
             });
             const detailData = (await detailRes.json()) as any;
@@ -522,7 +530,7 @@ export class MessagesService {
               form.append('file', streamBlob, dto.filename || filename);
               form.append('type', mimeType);
 
-              const uploadRes = await fetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/media`, {
+              const uploadRes = await this.metaFetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/media`, {
                 method: 'POST',
                 headers: { Authorization: `Bearer ${decryptedToken}` },
                 body: form,
@@ -551,7 +559,7 @@ export class MessagesService {
           mediaPayload.filename = dto.filename;
         }
 
-        const response = await fetch(metaUrl, {
+        const response = await this.metaFetch(metaUrl, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${decryptedToken}`,
@@ -622,7 +630,7 @@ export class MessagesService {
     if (!isMock && businessAccountId) {
       try {
         const tplLookupUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/message_templates?name=${dto.templateName}`;
-        const tplRes = await fetch(tplLookupUrl, {
+        const tplRes = await this.metaFetch(tplLookupUrl, {
           headers: { Authorization: `Bearer ${decryptedToken}` },
         });
         const tplData = (await tplRes.json()) as any;
@@ -655,7 +663,7 @@ export class MessagesService {
           templatePayload.components = dto.components;
         }
 
-        const response = await fetch(metaUrl, {
+        const response = await this.metaFetch(metaUrl, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${decryptedToken}`,

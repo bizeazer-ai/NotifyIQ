@@ -180,5 +180,66 @@ describe('AuthService', () => {
         service.login({ email: 'unverified@example.com', password: 'password123' }),
       ).rejects.toThrow(ForbiddenException);
     });
+
+    it('should authenticate user with workspaceId for multi-tenant isolation', async () => {
+      jest.spyOn(bcrypt, 'compare').mockImplementation(() => Promise.resolve(true as never));
+
+      mockUserModel.findOne.mockResolvedValue({
+        _id: 'user_multi',
+        email: 'user@tenant.com',
+        passwordHash: 'hashed',
+        role: 'admin',
+        isEmailVerified: true,
+        workspaceId: 'ws_target',
+      });
+
+      mockWorkspaceModel.findById.mockResolvedValue({
+        _id: 'ws_target',
+        name: 'Target Workspace',
+        slug: 'target-ws',
+      });
+
+      const res = await service.login({
+        email: 'user@tenant.com',
+        password: 'password123',
+        workspaceId: 'ws_target',
+      });
+
+      expect(mockUserModel.findOne).toHaveBeenCalledWith({
+        email: 'user@tenant.com',
+        workspaceId: 'ws_target',
+      });
+      expect(res.workspace.id).toBe('ws_target');
+    });
+
+    it('should prompt workspace selection when multiple workspaces share credentials', async () => {
+      jest.spyOn(bcrypt, 'compare').mockImplementation(() => Promise.resolve(true as never));
+
+      mockUserModel.find = jest.fn().mockResolvedValue([
+        { _id: 'u1', email: 'multi@corp.com', passwordHash: 'hashed', workspaceId: 'ws1' },
+        { _id: 'u2', email: 'multi@corp.com', passwordHash: 'hashed', workspaceId: 'ws2' },
+      ]);
+
+      mockWorkspaceModel.find = jest.fn().mockResolvedValue([
+        { _id: 'ws1', name: 'WS 1', slug: 'ws-1' },
+        { _id: 'ws2', name: 'WS 2', slug: 'ws-2' },
+      ]);
+
+      await expect(
+        service.login({ email: 'multi@corp.com', password: 'password123' }),
+      ).rejects.toThrow(ConflictException);
+    });
+  });
+
+  describe('onModuleInit security checks', () => {
+    it('should throw if JWT_SECRET is unset', () => {
+      const { env } = require('@notifyiq/config');
+      const original = env.JWT_SECRET;
+      env.JWT_SECRET = '';
+
+      expect(() => service.onModuleInit()).toThrow('CRITICAL SECURITY ERROR');
+
+      env.JWT_SECRET = original;
+    });
   });
 });

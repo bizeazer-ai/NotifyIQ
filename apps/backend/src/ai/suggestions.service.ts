@@ -16,12 +16,18 @@ export class SuggestionsService {
   ) {}
 
   /**
-   * Generates 3 smart contextual suggested replies for a conversation thread using Gemini API
+   * Generates or retrieves cached smart contextual suggested replies for a conversation thread
    */
-  async generateSuggestions(workspaceId: string, conversationId: string): Promise<string[]> {
+  async generateSuggestions(workspaceId: string, conversationId: string, forceRefresh = false): Promise<string[]> {
     const conversation = await this.conversationModel.findOne({ _id: conversationId, workspaceId });
     if (!conversation) {
       throw new NotFoundException('Conversation not found in this workspace');
+    }
+
+    // Return cached suggestions if available and forceRefresh is not requested
+    if (!forceRefresh && conversation.cachedSuggestions && conversation.cachedSuggestions.length > 0) {
+      this.logger.log(`[SuggestionsService] Returning ${conversation.cachedSuggestions.length} cached suggestions for ${conversationId}`);
+      return conversation.cachedSuggestions;
     }
 
     const messages = await this.messageModel
@@ -37,6 +43,7 @@ export class SuggestionsService {
 
     const lastMessage = messages[messages.length - 1]!;
     const lastText = lastMessage.body || '';
+    let suggestions: string[] = [];
 
     try {
       const historyContext = messages
@@ -54,13 +61,25 @@ Output MUST be JSON format: {"suggestions": ["Suggestion 1", "Suggestion 2", "Su
       );
 
       if (res?.suggestions && Array.isArray(res.suggestions) && res.suggestions.length >= 3) {
-        return res.suggestions.slice(0, 3);
+        suggestions = res.suggestions.slice(0, 3);
       }
     } catch (err: any) {
       this.logger.warn(`[SuggestionsService] Gemini suggestions generation failed, using keyword fallback: ${err.message}`);
     }
 
-    return this.getKeywordSuggestions(lastText);
+    if (suggestions.length === 0) {
+      suggestions = this.getKeywordSuggestions(lastText);
+    }
+
+    // Cache the suggestions on the conversation entity to avoid redundant LLM invocations
+    try {
+      conversation.cachedSuggestions = suggestions;
+      await conversation.save();
+    } catch (saveErr: any) {
+      this.logger.warn(`[SuggestionsService] Failed to cache suggestions on conversation ${conversationId}: ${saveErr.message}`);
+    }
+
+    return suggestions;
   }
 
   private getKeywordSuggestions(text: string): string[] {
@@ -75,7 +94,7 @@ Output MUST be JSON format: {"suggestions": ["Suggestion 1", "Suggestion 2", "Su
     if (/\b(agency|price|pricing|cost|whitelabel|whmcs|wholesale|sub-account|reseller)\b/.test(cleanText)) {
       return [
         'Yes, we support whitelabel CNAME domains and custom branding.',
-        'Our agency plans offer a wholesale rate of $0.002 per message. Can I send you details?',
+        'Our plans offer competitive tiered pricing with volume allowances. Can I share the details?',
         'Let me set up an agency parent account for you to test custom branding settings.',
       ];
     }

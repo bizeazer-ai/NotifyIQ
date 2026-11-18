@@ -309,6 +309,7 @@ export class MessagesController {
       // 2. Fetch direct lookaside URL from Meta Graph API
       const metaRes = await fetch(`https://graph.facebook.com/v20.0/${mediaId}`, {
         headers: { Authorization: `Bearer ${env.META_ACCESS_TOKEN}` },
+        signal: AbortSignal.timeout(10000),
       });
       const data = (await metaRes.json()) as any;
 
@@ -316,6 +317,7 @@ export class MessagesController {
         // 3. Stream media binary directly from Meta's lookaside storage to the client
         const streamRes = await fetch(data.url, {
           headers: { Authorization: `Bearer ${env.META_ACCESS_TOKEN}` },
+          signal: AbortSignal.timeout(10000),
         });
 
         const contentType = streamRes.headers.get('content-type') || data.mime_type || 'application/octet-stream';

@@ -34,6 +34,7 @@ import {
   PrepareRazorpayPaymentDto,
   UpdateBillingSettingsDto,
   AddPaymentMethodDto,
+  ValidateCouponDto,
 } from './dto/index.js';
 import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
@@ -82,6 +83,19 @@ export class BillingController {
         stripePublishableKey: env.STRIPE_PUBLISHABLE_KEY || '',
         razorpayKeyId: env.RAZORPAY_KEY_ID || '',
       },
+    };
+  }
+
+  @Post('coupons/validate')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async validateCoupon(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: ValidateCouponDto,
+  ) {
+    const result = await this.billingService.validateCoupon(dto.code, dto.plan, dto.currency);
+    return {
+      message: result.message || 'Coupon validated successfully',
+      data: result,
     };
   }
 
@@ -163,9 +177,13 @@ export class BillingController {
   ) {
     const workspaceId = req.workspaceId as string;
     const plan = dto?.plan || 'growth';
-    const result = dto?.billingDetails !== undefined
-      ? await this.billingService.createStripePaymentIntent(workspaceId, plan, dto?.paymentMethodId, dto.billingDetails)
-      : await this.billingService.createStripePaymentIntent(workspaceId, plan, dto?.paymentMethodId);
+    const result = await this.billingService.createStripePaymentIntent(
+      workspaceId,
+      plan,
+      dto?.paymentMethodId,
+      dto?.billingDetails,
+      dto?.couponCode,
+    );
     return {
       message: 'Stripe PaymentIntent generated',
       data: result,

@@ -5,7 +5,7 @@ import { QueueService, QueueName, UnifiedWorker } from '../queue.service.js';
 import { ErrorRetryLog, ErrorRetryLogDocument } from '../../database/schemas/error-retry-log.schema.js';
 import { Workspace, WorkspaceDocument } from '../../database/schemas/workspace.schema.js';
 import { Message, MessageDocument } from '../../database/schemas/message.schema.js';
-import { env } from '@notifyiq/config';
+import { decrypt } from '../../lib/utils/encryption.js';
 
 @Injectable()
 export class ErrorRetryWorker implements OnModuleInit, OnModuleDestroy {
@@ -37,16 +37,38 @@ export class ErrorRetryWorker implements OnModuleInit, OnModuleDestroy {
         await log.save();
 
         try {
-          let { phoneNumberId, to, type, body, template } = log.payload;
-          if (!phoneNumberId || phoneNumberId === '1084973887457304') {
-            phoneNumberId = '1379849195205126';
-          }
           const workspace = await this.workspaceModel.findById(log.workspaceId);
           if (!workspace) {
             throw new Error(`Workspace ${log.workspaceId} not found`);
           }
 
-          const token = env.META_ACCESS_TOKEN;
+          if (!workspace.waba || !workspace.waba.accessToken) {
+            throw new Error(`Workspace ${log.workspaceId} WABA credentials are missing`);
+          }
+
+          let token = '';
+          try {
+            if (workspace.waba.accessToken.includes(':')) {
+              token = decrypt(workspace.waba.accessToken);
+            } else {
+              token = workspace.waba.accessToken;
+            }
+          } catch (err: any) {
+            throw new Error(`Failed to decrypt WABA access token for workspace ${log.workspaceId}: ${err.message}`);
+          }
+
+          if (!token) {
+            throw new Error(`Workspace ${log.workspaceId} decrypted WABA access token is empty or invalid`);
+          }
+
+          let { phoneNumberId, to, type, body, template } = log.payload;
+          if (!phoneNumberId) {
+            phoneNumberId = workspace.waba.phoneNumberId;
+          }
+          if (!phoneNumberId) {
+            throw new Error(`Workspace ${log.workspaceId} WABA phone number ID is missing`);
+          }
+
           const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
 
           const requestBody: any = {

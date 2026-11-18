@@ -27,6 +27,14 @@ export class Conversation {
   @Prop({ type: Boolean, default: false })
   isHumanTakeover: boolean;
 
+  /** Flag indicating conversation requires human intervention */
+  @Prop({ type: Boolean, default: false, index: true })
+  needsHumanIntervention: boolean;
+
+  /** Cached AI suggested replies to avoid redundant LLM invocations */
+  @Prop({ type: [String], default: [] })
+  cachedSuggestions: string[];
+
   /** Assigned staff member */
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', default: null })
   assignedTo: MongooseSchema.Types.ObjectId | string | null;

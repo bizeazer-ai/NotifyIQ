@@ -72,12 +72,25 @@ describe('WebhookController', () => {
   });
 
   describe('handleWebhook (POST)', () => {
-    it('should enqueue the payload and return success', async () => {
+    it('should enqueue the payload with deterministic jobId derived from wamid and return success', async () => {
       // Run with Mocked Services to bypass HMAC signature check in test
       process.env.MOCK_SERVICES = 'true';
 
       const mockReq = {
-        body: { entry: [{ id: '123' }] },
+        body: {
+          entry: [
+            {
+              id: '123',
+              changes: [
+                {
+                  value: {
+                    messages: [{ id: 'wamid.HBgL123456789' }],
+                  },
+                },
+              ],
+            },
+          ],
+        },
       } as any;
 
       const result = await controller.handleWebhook(mockReq, 'sig');
@@ -86,6 +99,25 @@ describe('WebhookController', () => {
         QueueName.WEBHOOK_PROCESSOR,
         'process-meta-event',
         mockReq.body,
+        'meta_msg_wamid.HBgL123456789',
+      );
+      expect(result).toEqual({ success: true });
+    });
+
+    it('should fallback to hash-based deterministic jobId if payload has no wamid', async () => {
+      process.env.MOCK_SERVICES = 'true';
+
+      const mockReq = {
+        body: { entry: [{ id: 'generic_event' }] },
+      } as any;
+
+      const result = await controller.handleWebhook(mockReq, 'sig');
+
+      expect(queueService.addJob).toHaveBeenCalledWith(
+        QueueName.WEBHOOK_PROCESSOR,
+        'process-meta-event',
+        mockReq.body,
+        expect.stringMatching(/^meta_event_/),
       );
       expect(result).toEqual({ success: true });
     });

@@ -1,5 +1,6 @@
 import {
   Injectable,
+  OnModuleInit,
   ConflictException,
   UnauthorizedException,
   BadRequestException,
@@ -28,7 +29,7 @@ import {
 } from './dto/index.js';
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
   private readonly logger = new Logger(AuthService.name);
 
   constructor(
@@ -37,6 +38,14 @@ export class AuthService {
     @InjectModel(AuditLog.name) private readonly auditLogModel: Model<AuditLogDocument>,
     private readonly emailService: EmailService,
   ) {}
+
+  onModuleInit() {
+    if (!env.JWT_SECRET || env.JWT_SECRET.trim() === '') {
+      throw new Error(
+        'CRITICAL SECURITY ERROR: JWT_SECRET environment variable is missing or empty. Application boot halted.',
+      );
+    }
+  }
 
   async register(
     dto: RegisterPayload,
@@ -119,12 +128,9 @@ export class AuthService {
       throw new BadRequestException('Verification token is required');
     }
 
-    // Match exact token or matching prefix (for short codes)
+    // Match exact token (strict match prevents regex injection vulnerabilities)
     const user = await this.userModel.findOne({
-      $or: [
-        { emailVerificationToken: trimmedToken },
-        { emailVerificationToken: new RegExp(`^${trimmedToken}`, 'i') },
-      ],
+      emailVerificationToken: trimmedToken,
       emailVerificationExpires: { $gt: new Date() },
     });
 
@@ -149,7 +155,7 @@ export class AuthService {
         role: user.role,
         email: user.email,
       },
-      env.JWT_SECRET || 'fallback-secret-key-notifyiq',
+      env.JWT_SECRET,
       { expiresIn: '7d' },
     );
 
@@ -264,12 +270,58 @@ export class AuthService {
     };
   }
 
-  async login(dto: LoginPayload): Promise<{ token: string; user: any; workspace: any }> {
+  async login(
+    dto: LoginPayload & { workspaceId?: string; workspaceSlug?: string },
+  ): Promise<{ token: string; user: any; workspace: any }> {
     const emailLower = dto.email.toLowerCase().trim();
     const rawPassword = dto.password || dto.passwordLegacy || '';
 
-    // 1. Find User by Email
-    const user = await this.userModel.findOne({ email: emailLower });
+    // 1. Find User by Email (workspace-aware to prevent multi-tenant login collisions)
+    let user: UserDocument | null = null;
+
+    if (dto.workspaceId) {
+      user = await this.userModel.findOne({ email: emailLower, workspaceId: dto.workspaceId });
+    } else if (dto.workspaceSlug) {
+      const ws = await this.workspaceModel.findOne({ slug: dto.workspaceSlug.toLowerCase().trim() });
+      if (ws) {
+        user = await this.userModel.findOne({ email: emailLower, workspaceId: ws._id.toString() });
+      }
+    } else {
+      // Find all matching accounts for this email across workspaces
+      const candidates = (await (this.userModel as any).find?.({ email: emailLower })) || [];
+      if (candidates.length === 1) {
+        user = candidates[0];
+      } else if (candidates.length > 1) {
+        // Evaluate passwords to resolve intended workspace account
+        const matchingUsers: UserDocument[] = [];
+        for (const candidate of candidates) {
+          const isMatch = await bcrypt.compare(rawPassword, candidate.passwordHash);
+          if (isMatch) {
+            matchingUsers.push(candidate);
+          }
+        }
+
+        if (matchingUsers.length === 1) {
+          user = matchingUsers[0];
+        } else if (matchingUsers.length > 1) {
+          // Multiple workspaces share this email & password - prompt workspace selection
+          const workspaceIds = matchingUsers.map((u) => String(u.workspaceId));
+          const workspaces = await this.workspaceModel.find({
+            _id: { $in: workspaceIds } as any,
+          });
+          throw new ConflictException({
+            statusCode: 409,
+            error: 'MultipleWorkspacesFound',
+            message: 'Multiple workspaces associated with this email. Please specify workspaceId or workspaceSlug.',
+            workspaces: workspaces.map((w) => ({ id: w._id.toString(), name: w.name, slug: w.slug })),
+          });
+        }
+      } else {
+        // Fallback for mock/test single query if find is not mocked or returns empty
+        user = await this.userModel.findOne({ email: emailLower });
+      }
+    }
+
     if (!user) {
       throw new UnauthorizedException('Invalid email or password');
     }
@@ -305,7 +357,7 @@ export class AuthService {
         role: user.role,
         email: user.email,
       },
-      env.JWT_SECRET || 'fallback-secret-key-notifyiq',
+      env.JWT_SECRET,
       { expiresIn: '7d' },
     );
 

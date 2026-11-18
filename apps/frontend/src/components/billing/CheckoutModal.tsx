@@ -138,6 +138,17 @@ function CheckoutModalForm({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Coupon Engine State
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<{
+    code: string;
+    discountType: 'percentage' | 'fixed';
+    discountAmount: number;
+    currency: string;
+  } | null>(null);
+  const [validatingCoupon, setValidatingCoupon] = useState(false);
+  const [couponError, setCouponError] = useState<string | null>(null);
+
   // Load live plans from database
   useEffect(() => {
     let active = true;
@@ -223,8 +234,59 @@ function CheckoutModalForm({
   const currencySymbol = isRazorpay ? '₹' : '$';
   const currencyCode = isRazorpay ? 'INR' : 'USD';
   const basePrice = isRazorpay ? selectedPlanData.priceMonthlyInr : selectedPlanData.priceMonthlyUsd;
-  const gstAmount = isRazorpay ? Math.round(basePrice * 0.18) : 0;
-  const totalPrice = basePrice + gstAmount;
+
+  let discountAmount = 0;
+  if (appliedCoupon) {
+    if (appliedCoupon.discountType === 'percentage') {
+      discountAmount = Math.round(((basePrice * appliedCoupon.discountAmount) / 100) * 100) / 100;
+    } else {
+      discountAmount = Math.round(appliedCoupon.discountAmount * 100) / 100;
+    }
+    discountAmount = Math.min(basePrice, discountAmount);
+  }
+
+  const taxableBase = Math.max(0, Math.round((basePrice - discountAmount) * 100) / 100);
+  const gstAmount = isRazorpay ? Math.round(taxableBase * 0.18 * 100) / 100 : 0;
+  const totalPrice = Math.round((taxableBase + gstAmount) * 100) / 100;
+
+  const handleApplyCoupon = async () => {
+    if (!couponInput.trim()) return;
+    setCouponError(null);
+    setValidatingCoupon(true);
+    try {
+      const res = await apiClient.post<{
+        data: {
+          valid: boolean;
+          code: string;
+          discountType: 'percentage' | 'fixed';
+          discountAmount: number;
+          currency: string;
+        };
+      }>('/api/billing/coupons/validate', {
+        code: couponInput.trim().toUpperCase(),
+        plan: selectedPlanId,
+        currency: currencyCode,
+      });
+
+      if (res.data?.valid) {
+        setAppliedCoupon(res.data);
+        toast.success(`Coupon "${res.data.code}" applied!`);
+      }
+    } catch (err: any) {
+      setAppliedCoupon(null);
+      const msg = err.response?.data?.message || err.message || 'Invalid coupon code';
+      setCouponError(msg);
+      toast.error(msg);
+    } finally {
+      setValidatingCoupon(false);
+    }
+  };
+
+  const handleRemoveCoupon = () => {
+    setAppliedCoupon(null);
+    setCouponInput('');
+    setCouponError(null);
+  };
 
   const selectedSavedMethod = compatibleSavedMethods.find((m) => m.id === selectedMethodId);
 
@@ -294,6 +356,7 @@ function CheckoutModalForm({
           plan: selectedPlanId,
           paymentMethodId: paymentOption === 'saved' ? selectedSavedMethod?.stripePaymentMethodId : undefined,
           billingDetails: billingForm,
+          couponCode: appliedCoupon?.code,
         });
 
         const { clientSecret, paymentIntentId, status: intentStatus } = intentRes.data;
@@ -461,6 +524,7 @@ function CheckoutModalForm({
           plan: selectedPlanId,
           paymentMethodId: paymentOption === 'saved' ? selectedMethodId : undefined,
           billingDetails: billingForm,
+          couponCode: appliedCoupon?.code,
         },
       );
 
@@ -1324,6 +1388,73 @@ function CheckoutModalForm({
                 )}
               </div>
 
+              {/* ── Coupon & Promo Code Section ──────────────────────── */}
+              <div
+                style={{
+                  padding: '10px 14px',
+                  borderRadius: 'var(--radius-md)',
+                  backgroundColor: 'var(--color-surface-secondary)',
+                  border: '1px solid var(--color-border)',
+                }}
+              >
+                <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--color-foreground-secondary)', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span>🏷️ Have a promo coupon?</span>
+                </div>
+                {appliedCoupon ? (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '6px 10px',
+                      backgroundColor: 'rgba(34, 197, 94, 0.1)',
+                      border: '1px solid rgba(34, 197, 94, 0.3)',
+                      borderRadius: 'var(--radius-sm)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontWeight: 700, color: '#16a34a', fontSize: '12px', fontFamily: 'monospace' }}>
+                        {appliedCoupon.code}
+                      </span>
+                      <span style={{ fontSize: '11px', color: '#16a34a' }}>
+                        ({appliedCoupon.discountType === 'percentage' ? `${appliedCoupon.discountAmount}% off` : `${currencySymbol}${appliedCoupon.discountAmount} off`})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRemoveCoupon}
+                      style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', fontWeight: 600 }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <input
+                      type="text"
+                      placeholder="e.g. SAVE10"
+                      value={couponInput}
+                      onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                      className="input-styled"
+                      style={{ flex: 1, fontSize: '11px', padding: '5px 8px', textTransform: 'uppercase', fontFamily: 'monospace' }}
+                      disabled={validatingCoupon || submitting}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyCoupon}
+                      disabled={validatingCoupon || submitting || !couponInput.trim()}
+                      className="btn btn-secondary btn-sm"
+                      style={{ fontSize: '11px', padding: '4px 12px' }}
+                    >
+                      {validatingCoupon ? 'Checking...' : 'Apply'}
+                    </button>
+                  </div>
+                )}
+                {couponError && (
+                  <div style={{ fontSize: '11px', color: '#ef4444', marginTop: '6px' }}>{couponError}</div>
+                )}
+              </div>
+
               {/* ── Summary & Total Bar ──────────────────────────── */}
               <div
                 style={{
@@ -1341,7 +1472,9 @@ function CheckoutModalForm({
                     Total Payable ({selectedPlanData.name} • {gateway === 'stripe' ? 'Stripe USD' : 'Razorpay INR'}):
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)' }}>
-                    Base: {currencySymbol}{basePrice.toLocaleString()} {isRazorpay && `+ 18% GST (${currencySymbol}${gstAmount})`}
+                    Base: {currencySymbol}{basePrice.toLocaleString()}
+                    {discountAmount > 0 && ` - Coupon (${appliedCoupon?.code}): ${currencySymbol}${discountAmount.toLocaleString()}`}
+                    {isRazorpay && ` + 18% GST (${currencySymbol}${gstAmount.toLocaleString()})`}
                   </div>
                 </div>
                 <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--color-primary)' }}>

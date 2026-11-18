@@ -279,51 +279,52 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
     }
   };
 
-  // Query AI suggested template responses
+  // Reset suggestions when switching conversations to eliminate token waste
   useEffect(() => {
-    if (!activeConvId) return;
+    setSuggestions([]);
+    setLoadingSuggestions(false);
+  }, [activeConvId]);
 
-    const fetchSuggestions = async () => {
-      setLoadingSuggestions(true);
-      try {
-        const response = await apiClient.get<{ data: { suggestions: string[] } }>(
-          `/api/ai/suggestions/${activeConvId}`
-        );
-        if (response.data?.suggestions) {
-          setSuggestions(response.data.suggestions);
-        }
-      } catch {
-        const staticReplies: Record<string, string[]> = {
-          positive: [
-            'Thank you for your feedback! Let us know if you need anything else.',
-            'Glad it went smoothly! Let us know if you need custom limits.',
-            'We appreciate the support!',
-          ],
-          urgent: [
-            'Apologies, checking the transaction logs now.',
-            'Could you share the transaction ID if you have it?',
-            'Let me initiate a manual verification of this charge right away.',
-          ],
-          negative: [
-            'I will escalate this immediately to the engineering team.',
-            'Could you share the details so we can investigate?',
-            'Updating configurations today to resolve this.',
-          ],
-          neutral: [
-            'Yes, the whitelabel agency plan details are at docs.notifyiq.app.',
-            'I can set up a custom agency sub-workspace for you today.',
-            'Sure, let me share the pricing structure.',
-          ],
-        };
-        const sentiment = activeConv?.sentiment || 'neutral';
-        setSuggestions(staticReplies[sentiment] || ['How can I help you today?']);
-      } finally {
-        setLoadingSuggestions(false);
+  // On-demand AI suggestion generator
+  const handleFetchSuggestions = async (force = false) => {
+    if (!activeConvId || loadingSuggestions) return;
+    setLoadingSuggestions(true);
+    try {
+      const response = await apiClient.get<{ data: { suggestions: string[] } }>(
+        `/api/ai/suggestions/${activeConvId}${force ? '?refresh=true' : ''}`
+      );
+      if (response.data?.suggestions && response.data.suggestions.length > 0) {
+        setSuggestions(response.data.suggestions);
       }
-    };
-
-    fetchSuggestions();
-  }, [activeConvId, activeConv?.sentiment]);
+    } catch {
+      const staticReplies: Record<string, string[]> = {
+        positive: [
+          'Thank you for your feedback! Let us know if you need anything else.',
+          'Glad it went smoothly! Let us know if you need custom limits.',
+          'We appreciate the support!',
+        ],
+        urgent: [
+          'Apologies, checking the transaction logs now.',
+          'Could you share the transaction ID if you have it?',
+          'Let me initiate a manual verification of this charge right away.',
+        ],
+        negative: [
+          'I will escalate this immediately to the engineering team.',
+          'Could you share the details so we can investigate?',
+          'Updating configurations today to resolve this.',
+        ],
+        neutral: [
+          'Yes, the whitelabel agency plan details are at docs.notifyiq.app.',
+          'I can set up a custom agency sub-workspace for you today.',
+          'Sure, let me share the pricing structure.',
+        ],
+      };
+      const sentiment = activeConv?.sentiment || 'neutral';
+      setSuggestions(staticReplies[sentiment] || ['How can I help you today?']);
+    } finally {
+      setLoadingSuggestions(false);
+    }
+  };
 
   const handleSend = (textToSend?: string) => {
     const text = textToSend || inputText;
@@ -1128,7 +1129,7 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
         )}
       </div>
 
-      {/* AI Suggestions Bar */}
+      {/* AI Suggestions Bar (On-Demand) */}
       <div
         className="suggestions-bar"
         style={{
@@ -1141,17 +1142,47 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
           overflowX: 'auto',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 700, color: 'var(--color-foreground-secondary)', flexShrink: 0 }}>
-          <span>SUGGESTED REPLIES:</span>
-        </div>
+        <button
+          onClick={() => handleFetchSuggestions(suggestions.length > 0)}
+          disabled={loadingSuggestions}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '4px 10px',
+            borderRadius: '9999px',
+            fontSize: '11px',
+            fontWeight: 600,
+            background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.15), rgba(168, 85, 247, 0.15))',
+            color: 'var(--color-primary, #6366f1)',
+            border: '1px solid rgba(99, 102, 241, 0.3)',
+            cursor: loadingSuggestions ? 'wait' : 'pointer',
+            flexShrink: 0,
+            transition: 'all 0.15s ease',
+          }}
+          title="Generate AI reply suggestions on-demand"
+        >
+          <span>✨</span>
+          <span>{loadingSuggestions ? 'Generating...' : suggestions.length > 0 ? 'Regenerate' : 'AI Suggest'}</span>
+        </button>
+
         {loadingSuggestions ? (
-          <span style={{ fontSize: '12px', color: 'var(--color-foreground-muted)' }}>Generating replies...</span>
+          <span style={{ fontSize: '12px', color: 'var(--color-foreground-muted)' }}>Analyzing conversation context...</span>
+        ) : suggestions.length > 0 ? (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 700, color: 'var(--color-foreground-secondary)', flexShrink: 0 }}>
+              <span>SUGGESTIONS:</span>
+            </div>
+            {suggestions.map((reply, idx) => (
+              <button key={idx} className="filter-pill" onClick={() => handleSend(reply)} style={{ whiteSpace: 'nowrap', fontSize: '11px' }}>
+                {reply}
+              </button>
+            ))}
+          </>
         ) : (
-          suggestions.map((reply, idx) => (
-            <button key={idx} className="filter-pill" onClick={() => handleSend(reply)} style={{ whiteSpace: 'nowrap', fontSize: '11px' }}>
-              {reply}
-            </button>
-          ))
+          <span style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>
+            Click ✨ AI Suggest to generate smart replies without consuming tokens automatically.
+          </span>
         )}
       </div>
 

@@ -14,6 +14,7 @@ import { MessagesService } from '../../../messages/messages.service.js';
 import { RagService } from '../../../ai/rag.service.js';
 import { LeadExtractionService } from '../../../contacts/lead-extraction.service.js';
 import { SubscriptionLockService, PlatformFeature } from '../../../common/services/subscription-lock.service.js';
+import { RedisService } from '../../../common/services/redis.service.js';
 
 interface MessageDebounceBuffer {
   workspace: WorkspaceDocument;
@@ -59,6 +60,7 @@ export class InboundMessageListener {
     private readonly ragService: RagService,
     private readonly leadExtractionService: LeadExtractionService,
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
+    @Optional() private readonly redisService?: RedisService,
   ) {}
 
   /**
@@ -87,48 +89,55 @@ export class InboundMessageListener {
     const phone = rawPhone.startsWith('+') ? rawPhone : `+${rawPhone}`;
     const workspaceId = workspace._id.toString();
 
-    // ── 1. Upsert Contact ────────────────────────────────────────────
-    let contact = await this.contactModel.findOne({ workspaceId, phone });
-    if (!contact) {
-      contact = await this.contactModel.create({
-        workspaceId,
-        phone,
-        name: contactName,
-        consentGiven: true,
-      });
-    }
+    // ── 1. Upsert Contact (Atomic to eliminate race conditions) ─────
+    const contact = await this.contactModel.findOneAndUpdate(
+      { workspaceId, phone },
+      {
+        $setOnInsert: {
+          workspaceId,
+          phone,
+          name: contactName,
+          consentGiven: true,
+        },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    );
 
-    if (contact.deletionRequestedAt) {
-      this.logger.log(`[InboundMessage] Contact ${phone} requested deletion. Skipping.`);
+    if (!contact || contact.deletionRequestedAt) {
+      this.logger.log(`[InboundMessage] Contact ${phone} requested deletion or unavailable. Skipping.`);
       return;
     }
 
-    // ── 2. Upsert Conversation ───────────────────────────────────────
-    let conversation = await this.conversationModel.findOne({
-      workspaceId,
-      contactId: contact._id.toString(),
-      phoneNumberId,
-    });
-
+    // ── 2. Upsert Conversation (Atomic to prevent duplicate threads) ─
     const now = new Date();
     const windowExpiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
-    if (!conversation) {
-      conversation = await this.conversationModel.create({
+    const conversation = await this.conversationModel.findOneAndUpdate(
+      {
         workspaceId,
         contactId: contact._id.toString(),
         phoneNumberId,
-        lastMessageAt: now,
-        lastInboundAt: now,
-        windowExpiresAt,
-        sentiment: 'neutral',
-        status: 'open',
-      });
-    } else {
-      conversation.lastMessageAt = now;
-      conversation.lastInboundAt = now;
-      conversation.windowExpiresAt = windowExpiresAt;
-      await conversation.save();
+      },
+      {
+        $set: {
+          lastMessageAt: now,
+          lastInboundAt: now,
+          windowExpiresAt,
+        },
+        $setOnInsert: {
+          workspaceId,
+          contactId: contact._id.toString(),
+          phoneNumberId,
+          sentiment: 'neutral',
+          status: 'open',
+        },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    );
+
+    if (!conversation) {
+      this.logger.error(`[InboundMessage] Failed to atomically resolve conversation for contact ${phone}`);
+      return;
     }
 
     // ── 3. Upsert Message (idempotent) ───────────────────────────────
@@ -287,16 +296,53 @@ export class InboundMessageListener {
   /**
    * Buffers rapid messages per conversation and triggers flow/sentiment
    * ONCE for the aggregated text after the debounce window.
+   * Utilizes distributed Redis list + timestamp versioning across pods, with graceful local fallback.
    */
-  private bufferAndExecute(
+  private async bufferAndExecute(
     workspace: WorkspaceDocument,
     conversation: ConversationDocument,
     contact: ContactDocument,
     messageBody: string,
-  ): void {
+  ): Promise<void> {
     const convId = conversation._id.toString();
-    let buffer = this.debounceBuffers.get(convId);
 
+    if (this.redisService) {
+      try {
+        const redis = this.redisService.getClient();
+        const listKey = `debounce:msgs:${convId}`;
+        const versionKey = `debounce:ver:${convId}`;
+        const version = `${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+
+        await redis.rpush(listKey, messageBody);
+        await redis.expire(listKey, 60);
+        await redis.set(versionKey, version, 'EX', 30);
+
+        setTimeout(async () => {
+          try {
+            const currentVersion = await redis.get(versionKey);
+            if (currentVersion !== version) {
+              return; // Newer message arrived within debounce window on this or peer pod
+            }
+
+            const messages = await redis.lrange(listKey, 0, -1);
+            await redis.del(listKey);
+            await redis.del(versionKey);
+
+            if (!messages || messages.length === 0) return;
+            const combinedBody = messages.join('\n');
+            await this.executeDebouncedActions(workspace, conversation, contact, combinedBody);
+          } catch (err: any) {
+            this.logger.error(`[InboundMessage] Distributed Redis debounce execution error for ${convId}: ${err.message}`);
+          }
+        }, this.DEBOUNCE_MS);
+        return;
+      } catch (err: any) {
+        this.logger.warn(`[InboundMessage] Redis debounce buffer error: ${err.message}, falling back to local timer`);
+      }
+    }
+
+    // In-memory fallback
+    let buffer = this.debounceBuffers.get(convId);
     if (buffer) {
       clearTimeout(buffer.timer);
       buffer.messages.push(messageBody);
@@ -317,83 +363,95 @@ export class InboundMessageListener {
       if (!current || current.messages.length === 0) return;
 
       const combinedBody = current.messages.join('\n');
-      const workspaceId = workspace._id.toString();
-      this.logger.log(`[InboundMessage] Debounce fired for ${convId}: "${combinedBody.substring(0, 80)}"`);
+      await this.executeDebouncedActions(workspace, conversation, contact, combinedBody);
+    }, this.DEBOUNCE_MS);
+  }
 
-      try {
-        // ── A. Sentiment Analysis ──────────────────────────────────
-        let sentiment: string = conversation.sentiment || 'neutral';
-        if (workspace.aiSettings?.sentimentAnalysisEnabled !== false) {
-          sentiment = await this.sentimentService.analyzeConversationSentiment(
-            workspaceId,
-            convId,
-            combinedBody,
-          );
-          this.logger.log(`[InboundMessage] Sentiment for ${convId}: ${sentiment}`);
+  private async executeDebouncedActions(
+    workspace: WorkspaceDocument,
+    conversation: ConversationDocument,
+    contact: ContactDocument,
+    combinedBody: string,
+  ): Promise<void> {
+    const convId = conversation._id.toString();
+    const workspaceId = workspace._id.toString();
+    this.logger.log(`[InboundMessage] Debounce fired for ${convId}: "${combinedBody.substring(0, 80)}"`);
 
-          // Dispatch: sentiment.analyzed
-          this.dispatcher.dispatchEvent(workspaceId, 'sentiment.analyzed', {
-            conversationId: convId,
-            contactId: contact._id.toString(),
-            sentiment,
-            analyzedText: combinedBody.substring(0, 200),
-          }).catch((err) => this.logger.error(`[InboundMessage] Dispatcher (sentiment) error: ${err.message}`));
-        }
-
-        const canAutoReply = this.subscriptionLockService
-          ? await this.subscriptionLockService.hasFeatureAccess(workspaceId, PlatformFeature.AUTO_REPLY)
-          : (workspace.plan !== 'free');
-
-        if (!canAutoReply) {
-          this.logger.log(`[InboundMessage] Free workspace ${workspaceId}: automatic flows and auto-replies locked.`);
-          return;
-        }
-
-        // ── B. Flow Engine ─────────────────────────────────────────
-        const flowResult = await this.flowExecutionEngine.executeFlowForInboundMessage(
+    try {
+      // ── A. Sentiment Analysis & Unified Token Consolidation ────────
+      let sentiment: string = conversation.sentiment || 'neutral';
+      if (workspace.aiSettings?.sentimentAnalysisEnabled !== false) {
+        sentiment = await this.sentimentService.analyzeConversationSentiment(
           workspaceId,
-          conversation,
-          contact,
+          convId,
           combinedBody,
-          sentiment,
         );
+        this.logger.log(`[InboundMessage] Sentiment for ${convId}: ${sentiment}`);
 
-        if (flowResult.executed) {
-          this.logger.log(`[InboundMessage] Flow "${flowResult.flowName}" executed. Actions: ${flowResult.actionsTaken?.join(', ')}`);
+        // Dispatch: sentiment.analyzed
+        this.dispatcher.dispatchEvent(workspaceId, 'sentiment.analyzed', {
+          conversationId: convId,
+          contactId: contact._id.toString(),
+          sentiment,
+          analyzedText: combinedBody.substring(0, 200),
+        }).catch((err) => this.logger.error(`[InboundMessage] Dispatcher (sentiment) error: ${err.message}`));
+      }
 
-          // Dispatch: flow.executed
-          this.dispatcher.dispatchEvent(workspaceId, 'flow.executed', {
+      const canAutoReply = this.subscriptionLockService
+        ? await this.subscriptionLockService.hasFeatureAccess(workspaceId, PlatformFeature.AUTO_REPLY)
+        : (workspace.plan !== 'free');
+
+      if (!canAutoReply) {
+        this.logger.log(`[InboundMessage] Free workspace ${workspaceId}: automatic flows and auto-replies locked.`);
+        return;
+      }
+
+      // ── B. Flow Engine ─────────────────────────────────────────
+      const flowResult = await this.flowExecutionEngine.executeFlowForInboundMessage(
+        workspaceId,
+        conversation,
+        contact,
+        combinedBody,
+        sentiment,
+      );
+
+      if (flowResult.executed) {
+        this.logger.log(`[InboundMessage] Flow "${flowResult.flowName}" executed. Actions: ${flowResult.actionsTaken?.join(', ')}`);
+
+        // Dispatch: flow.executed
+        this.dispatcher.dispatchEvent(workspaceId, 'flow.executed', {
+          flowId: flowResult.flowId,
+          flowName: flowResult.flowName,
+          actionsTaken: flowResult.actionsTaken,
+          contact: {
+            id: contact._id.toString(),
+            phone: contact.phone,
+            name: contact.name,
+          },
+          conversationId: convId,
+        }).catch((err) => this.logger.error(`[InboundMessage] Dispatcher (flow) error: ${err.message}`));
+
+        // Dispatch: human.handover if flow included human_handoff action
+        const hadHumanHandoff = flowResult.actionsTaken?.some((a) => a.startsWith('human_handoff'));
+        if (hadHumanHandoff) {
+          conversation.needsHumanIntervention = true;
+          await conversation.save().catch(() => {});
+          this.dispatcher.dispatchEvent(workspaceId, 'human.handover', {
+            reason: 'flow_escalation',
+            triggeredBy: 'flow_engine',
             flowId: flowResult.flowId,
             flowName: flowResult.flowName,
-            actionsTaken: flowResult.actionsTaken,
-            contact: {
-              id: contact._id.toString(),
-              phone: contact.phone,
-              name: contact.name,
-            },
-            conversationId: convId,
-          }).catch((err) => this.logger.error(`[InboundMessage] Dispatcher (flow) error: ${err.message}`));
-
-          // Dispatch: human.handover if flow included human_handoff action
-          const hadHumanHandoff = flowResult.actionsTaken?.some((a) => a.startsWith('human_handoff'));
-          if (hadHumanHandoff) {
-            this.dispatcher.dispatchEvent(workspaceId, 'human.handover', {
-              reason: 'flow_escalation',
-              triggeredBy: 'flow_engine',
-              flowId: flowResult.flowId,
-              flowName: flowResult.flowName,
-              contact: { id: contact._id.toString(), phone: contact.phone, name: contact.name },
-              conversation: { id: convId, sentiment: conversation.sentiment },
-            }).catch((err) => this.logger.error(`[InboundMessage] Dispatcher (human.handover) error: ${err.message}`));
-          }
-        } else if (workspace.autoReplySettings?.enabled) {
-          // ── C. AI Auto-reply fallback ──────────────────────────
-          await this.runAutoReply(workspace, conversation, contact, combinedBody);
+            contact: { id: contact._id.toString(), phone: contact.phone, name: contact.name },
+            conversation: { id: convId, sentiment: conversation.sentiment },
+          }).catch((err) => this.logger.error(`[InboundMessage] Dispatcher (human.handover) error: ${err.message}`));
         }
-      } catch (err: any) {
-        this.logger.error(`[InboundMessage] Debounce execution error for ${convId}: ${err.message}`);
+      } else if (workspace.autoReplySettings?.enabled) {
+        // ── C. AI Auto-reply fallback ──────────────────────────
+        await this.runAutoReply(workspace, conversation, contact, combinedBody);
       }
-    }, this.DEBOUNCE_MS);
+    } catch (err: any) {
+      this.logger.error(`[InboundMessage] Debounce execution error for ${convId}: ${err.message}`);
+    }
   }
 
   async runAutoReply(
@@ -412,19 +470,43 @@ export class InboundMessageListener {
       return;
     }
 
-    // 1. Anti-Spam Rate Limiter (Loop Prevention)
-    const now = Date.now();
-    const contactKey = `${workspaceId}:${contact.phone}`;
-    let tracker = this.contactReplyTracker.get(contactKey);
+    // 1. Anti-Spam Rate Limiter (Loop Prevention) via Distributed Redis
+    const spamKey = `antispam:${workspaceId}:${contact.phone}`;
+    let isRateLimited = false;
 
-    if (!tracker || now > tracker.resetAt) {
-      tracker = { count: 0, resetAt: now + this.SPAM_WINDOW_MS };
-      this.contactReplyTracker.set(contactKey, tracker);
+    if (this.redisService) {
+      try {
+        const redis = this.redisService.getClient();
+        const currentCount = await redis.incr(spamKey);
+        if (currentCount === 1) {
+          await redis.expire(spamKey, Math.floor(this.SPAM_WINDOW_MS / 1000));
+        }
+        if (currentCount > this.MAX_REPLIES_PER_WINDOW) {
+          isRateLimited = true;
+        }
+      } catch (err: any) {
+        this.logger.warn(`[InboundMessage] Redis anti-spam check error: ${err.message}`);
+      }
+    } else {
+      const now = Date.now();
+      const contactKey = `${workspaceId}:${contact.phone}`;
+      let tracker = this.contactReplyTracker.get(contactKey);
+
+      if (!tracker || now > tracker.resetAt) {
+        tracker = { count: 0, resetAt: now + this.SPAM_WINDOW_MS };
+        this.contactReplyTracker.set(contactKey, tracker);
+      }
+      tracker.count++;
+
+      if (tracker.count > this.MAX_REPLIES_PER_WINDOW) {
+        isRateLimited = true;
+      }
     }
 
-    if (tracker.count >= this.MAX_REPLIES_PER_WINDOW) {
+    if (isRateLimited) {
       this.logger.warn(`[InboundMessage] Anti-spam triggered for ${contact.phone} (>5 replies in 5m). Halting AI auto-reply.`);
       conversation.isHumanTakeover = true;
+      conversation.needsHumanIntervention = true;
       await conversation.save();
 
       this.socketGateway.emitToWorkspace(workspaceId, 'escalation.alert', {
@@ -474,7 +556,6 @@ export class InboundMessageListener {
             to: contact.phone,
             body: settings.outOfHoursMessage,
           });
-          tracker.count++;
           return;
         }
       } catch (err: any) {
@@ -506,7 +587,6 @@ export class InboundMessageListener {
     }
 
     if (ragResult.answer && (ragResult.confidenceScore === undefined || ragResult.confidenceScore >= threshold)) {
-      tracker.count++;
       this.logger.log(`[InboundMessage] AI auto-reply triggered. Confidence: ${ragResult.confidenceScore}`);
 
       await this.messagesService.sendTextMessage(workspaceId, {

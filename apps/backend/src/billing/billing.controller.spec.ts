@@ -99,7 +99,13 @@ describe('BillingController', () => {
       const req = { workspaceId: 'ws_123' } as any;
       const res = await controller.createStripePaymentIntent(req, { plan: 'growth' });
 
-      expect(mockBillingService.createStripePaymentIntent).toHaveBeenCalledWith('ws_123', 'growth', undefined);
+      expect(mockBillingService.createStripePaymentIntent).toHaveBeenCalledWith(
+        'ws_123',
+        'growth',
+        undefined,
+        undefined,
+        undefined,
+      );
       expect(res.data).toEqual(mockIntent);
     });
   });

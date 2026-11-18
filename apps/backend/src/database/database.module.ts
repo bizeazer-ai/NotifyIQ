@@ -20,6 +20,7 @@ import { ExtractedLead, ExtractedLeadSchema } from './schemas/extracted-lead.sch
 import { ErrorRetryLog, ErrorRetryLogSchema } from './schemas/error-retry-log.schema.js';
 import { OutboundWebhook, OutboundWebhookSchema } from './schemas/outbound-webhook.schema.js';
 import { SubscriptionPlan, SubscriptionPlanSchema } from './schemas/subscription-plan.schema.js';
+import { Invoice, InvoiceSchema, InvoiceCounter, InvoiceCounterSchema } from './schemas/invoice.schema.js';
 
 @Module({
   imports: [
@@ -43,6 +44,8 @@ import { SubscriptionPlan, SubscriptionPlanSchema } from './schemas/subscription
       { name: ErrorRetryLog.name, schema: ErrorRetryLogSchema },
       { name: OutboundWebhook.name, schema: OutboundWebhookSchema },
       { name: SubscriptionPlan.name, schema: SubscriptionPlanSchema },
+      { name: Invoice.name, schema: InvoiceSchema },
+      { name: InvoiceCounter.name, schema: InvoiceCounterSchema },
     ]),
   ],
   exports: [MongooseModule],

@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Query, Headers, Req, Res, HttpCode, HttpStatus, UnauthorizedException, BadRequestException, InternalServerErrorException } from '@nestjs/common';
 import type { Response } from 'express';
+import crypto from 'crypto';
 import { env } from '@notifyiq/config';
 import { verifyMetaSignature } from '../lib/utils/metaSignature.js';
 import { QueueService, QueueName } from '../queues/queue.service.js';
@@ -7,6 +8,46 @@ import { QueueService, QueueName } from '../queues/queue.service.js';
 interface RequestWithRawBody extends Request {
   rawBody?: Buffer;
   body: any;
+}
+
+export function extractMetaJobId(body: any): string | undefined {
+  try {
+    const entry = body?.entry?.[0];
+    const change = entry?.changes?.[0];
+    const val = change?.value;
+
+    // Inbound message wamid
+    const msgId = val?.messages?.[0]?.id;
+    if (msgId) {
+      return `meta_msg_${msgId}`;
+    }
+
+    // Message status update (sent, delivered, read, failed)
+    const status = val?.statuses?.[0];
+    if (status?.id) {
+      const statusKey = status.status || 'unknown';
+      const timestamp = status.timestamp || '';
+      return `meta_status_${status.id}_${statusKey}_${timestamp}`;
+    }
+
+    // Message template status update
+    if (change?.field === 'message_template_status_update') {
+      const tplId = val?.message_template_id || val?.id;
+      const evt = val?.event || '';
+      if (tplId) {
+        return `meta_tpl_${tplId}_${evt}`;
+      }
+    }
+
+    // Fallback: SHA-256 hash of payload ensures deterministic deduplication during Meta retry storms
+    if (body) {
+      const hash = crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex').substring(0, 32);
+      return `meta_event_${hash}`;
+    }
+  } catch {
+    // If extraction fails, fallback to undefined
+  }
+  return undefined;
 }
 
 @Controller('api/waba/webhook')
@@ -64,12 +105,14 @@ export class WebhookController {
       console.log('[WebhookController] Running in mock/dev mode. Skipping webhook signature verification.');
     }
 
-    // Delegate payload asynchronously to BullMQ
+    // Delegate payload asynchronously to BullMQ with deterministic jobId to prevent retry storms
+    const deterministicJobId = extractMetaJobId(req.body);
     try {
       await this.queueService.addJob(
         QueueName.WEBHOOK_PROCESSOR,
         'process-meta-event',
         req.body,
+        deterministicJobId,
       );
     } catch (err: any) {
       console.error('[WebhookController] Failed to enqueue webhook job:', err);

@@ -85,6 +85,7 @@ Return JSON format: {"sentiment": "positive"|"neutral"|"negative"|"urgent"}.`;
   ): Promise<'positive' | 'neutral' | 'negative' | 'urgent'> {
     let sentiment: 'positive' | 'neutral' | 'negative' | 'urgent' = 'neutral';
     let userSummary: string | null = null;
+    let suggestions: string[] = [];
 
     const conversation = await this.conversationModel.findById(conversationId);
     const existingSummary = conversation?.summary || '';
@@ -104,15 +105,17 @@ Return JSON format: {"sentiment": "positive"|"neutral"|"negative"|"urgent"}.`;
 
       const sanitizedCurrent = currentMessageText.replace(/<[^>]*>/g, '').substring(0, 1000);
 
+      // Unified single prompt consolidating sentiment, conversation summary, and suggested replies
       const systemInstruction = `You are a customer conversation intelligence AI.
 Analyze the customer's chat history and current message.
 1) Generate a concise 2-3 sentence summary of the customer's overall intent, background, ongoing questions/issues ("userSummary").
 2) Classify their overall sentiment strictly into one of: positive, neutral, negative, urgent ("sentiment").
-Return JSON format: {"userSummary": "...", "sentiment": "positive"|"neutral"|"negative"|"urgent"}.`;
+3) Suggest exactly 3 short, professional, and helpful replies that a support agent can send to the customer ("suggestions").
+Return JSON format: {"userSummary": "...", "sentiment": "positive"|"neutral"|"negative"|"urgent", "suggestions": ["Suggestion 1", "Suggestion 2", "Suggestion 3"]}.`;
 
       const prompt = `Existing User Summary:\n${existingSummary || 'None'}\n\nRecent Chat History:\n${historyFormatted || 'No prior history'}\n\nCurrent Customer Message:\n"${sanitizedCurrent}"`;
 
-      const res = await this.geminiService.generateJson<{ userSummary?: string; sentiment?: string }>(
+      const res = await this.geminiService.generateJson<{ userSummary?: string; sentiment?: string; suggestions?: string[] }>(
         prompt,
         systemInstruction,
         { workspaceId, feature: 'sentiment' },
@@ -127,20 +130,27 @@ Return JSON format: {"userSummary": "...", "sentiment": "positive"|"neutral"|"ne
       if (res?.userSummary) {
         userSummary = res.userSummary.trim();
       }
+
+      if (res?.suggestions && Array.isArray(res.suggestions) && res.suggestions.length > 0) {
+        suggestions = res.suggestions.slice(0, 3);
+      }
     } catch (err: any) {
-      this.logger.warn(`[SentimentService] History-based sentiment analysis failed, falling back: ${err.message}`);
+      this.logger.warn(`[SentimentService] Unified sentiment, summary & suggestions analysis failed, falling back: ${err.message}`);
       sentiment = this.fallbackKeywordSentiment(currentMessageText);
     }
 
-    // 2. Update Conversation record in database with new sentiment and user summary
+    // 2. Update Conversation record in database with new sentiment, user summary, and cached suggestions
     if (conversation) {
       conversation.sentiment = sentiment;
       if (userSummary) {
         conversation.summary = userSummary;
       }
-      await conversation.save();
+      if (suggestions.length > 0) {
+        conversation.cachedSuggestions = suggestions;
+      }
 
       if (sentiment === 'negative' || sentiment === 'urgent') {
+        conversation.needsHumanIntervention = true;
         this.logger.warn(`[SentimentService] Escalation triggered! Sentiment: ${sentiment} for workspace: ${workspaceId}`);
         this.socketGateway.emitToWorkspace(workspaceId, 'escalation.alert', {
           conversationId,
@@ -149,6 +159,8 @@ Return JSON format: {"userSummary": "...", "sentiment": "positive"|"neutral"|"ne
           timestamp: new Date(),
         });
       }
+
+      await conversation.save();
     }
 
     return sentiment;

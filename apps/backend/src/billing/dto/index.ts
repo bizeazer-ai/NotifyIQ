@@ -15,3 +15,4 @@ export * from './verify-razorpay-token.dto.js';
 export * from './prepare-razorpay-payment.dto.js';
 export * from './update-billing-settings.dto.js';
 export * from './add-payment-method.dto.js';
+export * from './validate-coupon.dto.js';

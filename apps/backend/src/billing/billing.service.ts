@@ -10,6 +10,8 @@ import { AuditLog, AuditLogDocument } from '../database/schemas/audit-log.schema
 import { Conversation, ConversationDocument } from '../database/schemas/conversation.schema.js';
 import { Message, MessageDocument } from '../database/schemas/message.schema.js';
 import { SubscriptionPlan, SubscriptionPlanDocument } from '../database/schemas/subscription-plan.schema.js';
+import { Coupon, CouponDocument } from '../database/schemas/coupon.schema.js';
+import { Invoice, InvoiceDocument, InvoiceCounter, InvoiceCounterDocument } from '../database/schemas/invoice.schema.js';
 
 export const PLAN_TIER_RANK: Record<string, number> = {
   free: 0,
@@ -28,6 +30,9 @@ export class BillingService {
     @InjectModel(Conversation.name) private readonly conversationModel: Model<ConversationDocument>,
     @InjectModel(Message.name) private readonly messageModel: Model<MessageDocument>,
     @Optional() @InjectModel(SubscriptionPlan.name) private readonly planModel?: Model<SubscriptionPlanDocument>,
+    @Optional() @InjectModel(Coupon.name) private readonly couponModel?: Model<CouponDocument>,
+    @Optional() @InjectModel(Invoice.name) private readonly invoiceModel?: Model<InvoiceDocument>,
+    @Optional() @InjectModel(InvoiceCounter.name) private readonly invoiceCounterModel?: Model<InvoiceCounterDocument>,
   ) {}
 
   async getPublicPlans(): Promise<SubscriptionPlanDocument[]> {
@@ -91,6 +96,109 @@ export class BillingService {
         `Cannot downgrade an active ${workspace.plan.toUpperCase()} subscription. Your current tier is active until ${expDate}. To switch tiers, please wait for expiration or contact support.`,
       );
     }
+  }
+
+  /**
+   * Validates coupon code, status, expiration, redemption limits, and statutory currency matching
+   */
+  async validateCoupon(
+    code: string,
+    plan?: string,
+    currency?: string,
+  ): Promise<{
+    valid: boolean;
+    code: string;
+    discountType: 'percentage' | 'fixed';
+    discountAmount: number;
+    currency: string;
+    message?: string;
+  }> {
+    if (!this.couponModel) {
+      throw new BadRequestException('Coupon validation engine is currently unavailable.');
+    }
+
+    const cleanCode = (code || '').trim().toUpperCase();
+    if (!cleanCode) {
+      throw new BadRequestException('Coupon code is required.');
+    }
+
+    const coupon = await this.couponModel.findOne({ code: cleanCode });
+    if (!coupon) {
+      throw new BadRequestException(`Coupon code "${cleanCode}" is invalid.`);
+    }
+
+    if (!coupon.isActive) {
+      throw new BadRequestException(`Coupon code "${cleanCode}" is disabled.`);
+    }
+
+    if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) {
+      throw new BadRequestException(`Coupon code "${cleanCode}" has expired.`);
+    }
+
+    if (coupon.redemptionCount >= coupon.maxRedemptions) {
+      throw new BadRequestException(`Coupon code "${cleanCode}" has reached its maximum redemptions limit.`);
+    }
+
+    if (coupon.discountType === 'percentage') {
+      if (coupon.discountAmount <= 0 || coupon.discountAmount > 100) {
+        throw new BadRequestException('Invalid coupon discount percentage configuration.');
+      }
+    } else if (coupon.discountType === 'fixed') {
+      if (currency && coupon.currency.toUpperCase() !== currency.toUpperCase()) {
+        throw new BadRequestException(
+          `Coupon "${cleanCode}" is in ${coupon.currency}, which cannot be applied to ${currency.toUpperCase()} checkout.`,
+        );
+      }
+    }
+
+    return {
+      valid: true,
+      code: coupon.code,
+      discountType: coupon.discountType as 'percentage' | 'fixed',
+      discountAmount: coupon.discountAmount,
+      currency: coupon.currency,
+      message:
+        coupon.discountType === 'percentage'
+          ? `Coupon ${coupon.code} applied: ${coupon.discountAmount}% off`
+          : `Coupon ${coupon.code} applied: ${coupon.currency} ${coupon.discountAmount} off`,
+    };
+  }
+
+  /**
+   * Atomically increments coupon redemption count enforcing max redemptions and expiry constraints.
+   */
+  async redeemCoupon(
+    code: string,
+    paymentReference: string,
+  ): Promise<{ success: boolean; coupon: CouponDocument | null }> {
+    if (!this.couponModel) return { success: false, coupon: null };
+    const cleanCode = (code || '').trim().toUpperCase();
+    if (!cleanCode) return { success: false, coupon: null };
+
+    const coupon = await this.couponModel.findOneAndUpdate(
+      {
+        code: cleanCode,
+        isActive: true,
+        $expr: { $lt: ['$redemptionCount', '$maxRedemptions'] },
+        $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
+      },
+      {
+        $inc: { redemptionCount: 1 },
+      },
+      { new: true },
+    );
+
+    if (!coupon) {
+      this.logger.warn(
+        `[BillingService] Coupon redemption failed or exhausted: ${cleanCode} for payment reference: ${paymentReference}`,
+      );
+      return { success: false, coupon: null };
+    }
+
+    this.logger.log(
+      `[BillingService] Coupon ${cleanCode} redeemed successfully (${coupon.redemptionCount}/${coupon.maxRedemptions}) for payment ${paymentReference}`,
+    );
+    return { success: true, coupon };
   }
 
   /**
@@ -1001,16 +1109,19 @@ export class BillingService {
    */
   async prepareRazorpayPayment(
     workspaceId: string,
-    dto: { plan?: string; paymentMethodId?: string; methodType?: 'card' | 'upi'; billingDetails?: Record<string, any> },
+    dto: { plan?: string; paymentMethodId?: string; methodType?: 'card' | 'upi'; billingDetails?: Record<string, any>; couponCode?: string },
   ): Promise<{
     orderId: string;
     amount: number;
     baseAmount: number;
+    discountAmount: number;
+    taxableBase: number;
     gstAmount: number;
     currency: string;
     keyId: string;
     customerId: string;
     plan: string;
+    couponCode?: string;
     selectedMethod: any;
     razorpayTokenId: string | null;
     prefillCard: null;
@@ -1039,9 +1150,26 @@ export class BillingService {
 
     const pricing = await this.getPlanPricing(plan);
     const baseAmount = pricing.priceMonthlyInr;
-    const gstAmount = Math.round(baseAmount * 0.18);
-    const totalAmountInr = baseAmount + gstAmount;
-    const totalAmountPaise = totalAmountInr * 100;
+
+    // GST Statutory Rule: Apply coupon discount first, then compute 18% GST on taxable base
+    let discountAmount = 0;
+    let appliedCouponCode: string | undefined = undefined;
+    if (dto.couponCode) {
+      const couponValidation = await this.validateCoupon(dto.couponCode, plan, 'INR');
+      if (couponValidation.discountType === 'percentage') {
+        discountAmount = Math.round(((baseAmount * couponValidation.discountAmount) / 100) * 100) / 100;
+      } else {
+        discountAmount = Math.round(couponValidation.discountAmount * 100) / 100;
+      }
+      discountAmount = Math.min(baseAmount, discountAmount);
+      appliedCouponCode = couponValidation.code;
+    }
+
+    const taxableBase = Math.max(0, Math.round((baseAmount - discountAmount) * 100) / 100);
+    // Section 170 CGST Act: Tax amount rounded off to nearest whole rupee
+    const gstAmount = Math.round(taxableBase * 0.18);
+    const totalAmountInr = taxableBase + gstAmount;
+    const totalAmountPaise = Math.round(totalAmountInr * 100);
 
     let selectedMethodRaw: any = null;
     if (dto.paymentMethodId) {
@@ -1069,6 +1197,9 @@ export class BillingService {
           notes: {
             workspaceId,
             plan,
+            couponCode: appliedCouponCode || '',
+            discountAmount: discountAmount.toString(),
+            taxableBase: taxableBase.toString(),
             hsn: '998314',
             gstRate: '18%',
             purpose: 'subscription_payment',
@@ -1099,11 +1230,14 @@ export class BillingService {
       orderId,
       amount: totalAmountPaise,
       baseAmount,
+      discountAmount,
+      taxableBase,
       gstAmount,
       currency: 'INR',
       keyId: keyId || 'rzp_test_mockkey123',
       customerId,
       plan,
+      couponCode: appliedCouponCode,
       selectedMethod: this.sanitizePaymentMethod(selectedMethodRaw),
       razorpayTokenId: selectedMethodRaw?.razorpayTokenId || null,
       prefillCard: null,
@@ -1130,6 +1264,7 @@ export class BillingService {
     plan: string = 'growth',
     paymentMethodId?: string,
     billingDetails?: Record<string, any>,
+    couponCode?: string,
   ): Promise<{
     clientSecret: string;
     paymentIntentId: string;
@@ -1140,6 +1275,8 @@ export class BillingService {
     status?: string;
     customerId?: string;
     paymentMethodId?: string | null;
+    couponCode?: string;
+    discountAmount?: number;
   }> {
     const workspace = await this.workspaceModel.findById(workspaceId);
     if (!workspace) throw new NotFoundException('Workspace not found');
@@ -1157,7 +1294,23 @@ export class BillingService {
     const apiKey = env.STRIPE_API_KEY;
     const isMock = process.env.MOCK_SERVICES === 'true' || !apiKey;
     const pricing = await this.getPlanPricing(plan);
-    const priceAmount = (pricing.priceMonthlyUsd || 49) * 100; // in cents
+    const baseAmountUsd = pricing.priceMonthlyUsd || 49;
+
+    let discountAmountUsd = 0;
+    let appliedCouponCode: string | undefined = undefined;
+    if (couponCode) {
+      const couponValidation = await this.validateCoupon(couponCode, plan, 'USD');
+      if (couponValidation.discountType === 'percentage') {
+        discountAmountUsd = Math.round(((baseAmountUsd * couponValidation.discountAmount) / 100) * 100) / 100;
+      } else {
+        discountAmountUsd = Math.round(couponValidation.discountAmount * 100) / 100;
+      }
+      discountAmountUsd = Math.min(baseAmountUsd, discountAmountUsd);
+      appliedCouponCode = couponValidation.code;
+    }
+
+    const taxableBaseUsd = Math.max(0, Math.round((baseAmountUsd - discountAmountUsd) * 100) / 100);
+    const priceAmount = Math.round(taxableBaseUsd * 100); // in cents
 
     if (isMock) {
       return {
@@ -1170,6 +1323,8 @@ export class BillingService {
         plan,
         customerId: workspace.stripeCustomerId || 'cus_mock_123',
         paymentMethodId: null,
+        couponCode: appliedCouponCode,
+        discountAmount: discountAmountUsd,
       };
     }
 
@@ -1194,6 +1349,9 @@ export class BillingService {
         metadata: {
           workspaceId,
           plan,
+          couponCode: appliedCouponCode || '',
+          discountAmount: discountAmountUsd.toFixed(2),
+          taxableBase: taxableBaseUsd.toFixed(2),
           companyName: workspace.billingDetails?.companyName || workspace.name || '',
           billingEmail: workspace.billingDetails?.billingEmail || '',
           taxId: workspace.billingDetails?.taxId || '',
@@ -1230,6 +1388,177 @@ export class BillingService {
   }
 
   /**
+   * Generates a consecutive sequential invoice number (e.g. INV-2026-00001)
+   * complying with statutory Indian GST Rule 46 via atomic MongoDB increment.
+   */
+  async generateSequentialInvoiceNumber(year: number = new Date().getFullYear()): Promise<string> {
+    if (this.invoiceCounterModel) {
+      try {
+        const counter = await this.invoiceCounterModel.findOneAndUpdate(
+          { year },
+          { $inc: { seq: 1 } },
+          { upsert: true, new: true, setDefaultsOnInsert: true },
+        );
+        const sequencePadded = String(counter.seq).padStart(5, '0');
+        return `INV-${year}-${sequencePadded}`;
+      } catch (err: any) {
+        this.logger.error(`[BillingService] Sequential invoice number generation failed: ${err.message}`);
+      }
+    }
+    return `INV-${year}-${String(Date.now() % 100000).padStart(5, '0')}`;
+  }
+
+  /**
+   * Creates and persists a dedicated Invoice entity complying with GST Rule 46
+   */
+  async createDedicatedInvoice(params: {
+    workspaceId: string;
+    workspace: WorkspaceDocument;
+    plan: string;
+    billingPeriodStart: Date;
+    billingPeriodEnd: Date;
+    currency: string;
+    baseAmount: number;
+    discountAmount?: number;
+    taxableAmount?: number;
+    gstRate?: string;
+    cgstAmount?: number;
+    sgstAmount?: number;
+    igstAmount?: number;
+    totalAmount: number;
+    paymentGateway: 'stripe' | 'razorpay' | 'local';
+    paymentId: string;
+    orderId?: string | null;
+    status?: 'paid' | 'refunded';
+    couponCode?: string | null;
+    paymentMethodUsed?: string;
+    notes?: string;
+  }): Promise<{ invoiceNumber: string; invoice: any }> {
+    const existingInvoice = this.invoiceModel
+      ? await this.invoiceModel.findOne({ paymentId: params.paymentId })
+      : null;
+
+    if (existingInvoice) {
+      return { invoiceNumber: existingInvoice.invoiceNumber, invoice: existingInvoice };
+    }
+
+    const year = params.billingPeriodStart ? new Date(params.billingPeriodStart).getFullYear() : new Date().getFullYear();
+    const invoiceNumber = await this.generateSequentialInvoiceNumber(year);
+
+    const discountAmount = params.discountAmount || 0;
+    const taxableAmount = params.taxableAmount ?? Math.max(0, params.baseAmount - discountAmount);
+    const isIndia = (params.currency === 'INR') || (params.workspace.billingDetails?.country?.toLowerCase() === 'india');
+    const gstRate = params.gstRate || (isIndia ? '18%' : '0%');
+
+    let cgstAmount = params.cgstAmount || 0;
+    let sgstAmount = params.sgstAmount || 0;
+    let igstAmount = params.igstAmount || 0;
+
+    if (isIndia && gstRate === '18%' && !cgstAmount && !sgstAmount && !igstAmount) {
+      const calculatedGst = Math.round(taxableAmount * 0.18);
+      const buyerState = (params.workspace.billingDetails?.state || '').toLowerCase();
+      if (buyerState.includes('haryana')) {
+        cgstAmount = Math.round(calculatedGst / 2);
+        sgstAmount = calculatedGst - cgstAmount;
+      } else {
+        igstAmount = calculatedGst;
+      }
+    }
+
+    const sellerDetails = {
+      legalName: 'Aadi IT Services LLP',
+      tradeName: 'NotifyIQ',
+      gstin: '07AAAAA0000A1Z5',
+      pan: 'AAAAA0000A',
+      hsnCode: '998314',
+      addressLine1: 'Tower B, Cyber City, Sector 24',
+      city: 'Gurugram',
+      state: 'Haryana',
+      postalCode: '122002',
+      country: 'India',
+      supportEmail: 'billing@aadiitservices.com',
+    };
+
+    const buyerDetails = {
+      companyName: params.workspace.billingDetails?.companyName || params.workspace.name || '',
+      taxId: params.workspace.billingDetails?.taxId || 'URP (Unregistered Person)',
+      billingEmail: params.workspace.billingDetails?.billingEmail || '',
+      phone: params.workspace.billingDetails?.phone || '',
+      addressLine1: params.workspace.billingDetails?.addressLine1 || '',
+      city: params.workspace.billingDetails?.city || '',
+      state: params.workspace.billingDetails?.state || '',
+      postalCode: params.workspace.billingDetails?.postalCode || '',
+      country: params.workspace.billingDetails?.country || 'India',
+    };
+
+    const details = {
+      invoiceNumber,
+      paymentGateway: params.paymentGateway === 'stripe' ? 'Stripe' : params.paymentGateway === 'razorpay' ? 'Razorpay' : 'Local',
+      paymentMethodUsed: params.paymentMethodUsed || 'Direct Gateway',
+      transactionId: params.paymentId,
+      amount: params.totalAmount,
+      totalAmount: params.totalAmount,
+      baseAmount: params.baseAmount,
+      discountAmount,
+      taxableAmount,
+      gstAmount: cgstAmount + sgstAmount + igstAmount,
+      currency: params.currency,
+      gstApplied: gstRate === '18%' ? '18% GST (HSN 998314)' : '0% (Export of Services)',
+      plan: params.plan,
+      notes: params.notes || `${params.plan.toUpperCase()} Subscription Payment`,
+      paidAt: params.billingPeriodStart,
+      status: 'PAID',
+    };
+
+    let invoiceDoc: any = null;
+    if (this.invoiceModel) {
+      try {
+        invoiceDoc = await this.invoiceModel.create({
+          workspaceId: params.workspaceId,
+          invoiceNumber,
+          plan: params.plan,
+          billingPeriodStart: params.billingPeriodStart,
+          billingPeriodEnd: params.billingPeriodEnd,
+          currency: params.currency,
+          baseAmount: params.baseAmount,
+          discountAmount,
+          taxableAmount,
+          gstRate,
+          cgstAmount,
+          sgstAmount,
+          igstAmount,
+          totalAmount: params.totalAmount,
+          paymentGateway: params.paymentGateway,
+          paymentId: params.paymentId,
+          orderId: params.orderId || null,
+          status: params.status || 'paid',
+          sellerDetails,
+          buyerDetails,
+          couponCode: params.couponCode || null,
+          notes: params.notes || '',
+          details,
+        });
+      } catch (err: any) {
+        this.logger.error(`[BillingService] Failed saving dedicated Invoice entity: ${err.message}`);
+      }
+    }
+
+    try {
+      await this.auditLogModel.create({
+        workspaceId: params.workspaceId,
+        action: 'billing.payment_succeeded',
+        resource: 'Workspace',
+        resourceId: params.workspaceId,
+        details,
+      });
+    } catch (auditErr: any) {
+      this.logger.warn(`[BillingService] Audit log creation warning: ${auditErr.message}`);
+    }
+
+    return { invoiceNumber, invoice: invoiceDoc || details };
+  }
+
+  /**
    * Confirm Stripe PaymentIntent in-app and activate workspace plan with renewal/proration extension logic
    */
   async confirmStripePaymentIntent(
@@ -1257,6 +1586,8 @@ export class BillingService {
     let currency = 'USD';
     let stripePaymentMethodLabel = 'Stripe In-App Payment';
     let pmToUpsert: any = null;
+    let appliedCouponCode: string | null = null;
+    let discountAmount = 0;
 
     if (!isMock) {
       try {
@@ -1313,6 +1644,12 @@ export class BillingService {
         plan = pi.metadata?.plan || dto.plan || 'growth';
         currency = pi.currency?.toUpperCase() || 'USD';
         amount = pi.amount ? pi.amount / 100 : plan === 'enterprise' ? 199 : 49;
+        appliedCouponCode = pi.metadata?.couponCode || null;
+        discountAmount = Number(pi.metadata?.discountAmount || 0);
+
+        if (appliedCouponCode) {
+          await this.redeemCoupon(appliedCouponCode, dto.paymentIntentId);
+        }
 
         const pm = pi.payment_method as any;
         if (pm?.card && dto.savePaymentMethod !== false) {
@@ -1378,46 +1715,29 @@ export class BillingService {
       );
     }
 
-    const existingInvoice = await this.auditLogModel.findOne({
+    const { invoiceNumber } = await this.createDedicatedInvoice({
       workspaceId: workspace._id.toString(),
-      action: 'billing.payment_succeeded',
-      'details.transactionId': dto.paymentIntentId,
+      workspace,
+      plan,
+      billingPeriodStart: periodStart,
+      billingPeriodEnd: periodEnd,
+      currency,
+      baseAmount: amount + discountAmount,
+      discountAmount,
+      taxableAmount: amount,
+      gstRate: '0%',
+      totalAmount: amount,
+      paymentGateway: 'stripe',
+      paymentId: dto.paymentIntentId,
+      status: 'paid',
+      couponCode: appliedCouponCode,
+      paymentMethodUsed: stripePaymentMethodLabel,
+      notes: isUpgrade
+        ? `Stripe in-app payment: ${plan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
+        : isExtension
+          ? `Stripe in-app payment: ${plan.toUpperCase()} Renewal (+30 days extension)`
+          : `In-app payment confirmed via Stripe PaymentIntent for ${plan.toUpperCase()} plan`,
     });
-
-    const invoiceNumber =
-      existingInvoice?.details?.invoiceNumber ||
-      `INV-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
-
-    if (!existingInvoice) {
-      await this.auditLogModel.create({
-        workspaceId: workspace._id.toString(),
-        action: 'billing.payment_succeeded',
-        resource: 'Workspace',
-        resourceId: workspace._id.toString(),
-        details: {
-          transactionId: dto.paymentIntentId,
-          invoiceNumber,
-          paymentGateway: 'Stripe',
-          paymentMethodUsed: stripePaymentMethodLabel,
-          plan,
-          baseAmount: amount,
-          gstAmount: 0,
-          totalAmount: amount,
-          currency,
-          gstApplied: '0% (Export of Services)',
-          status: 'PAID',
-          paidAt: periodStart,
-          isUpgrade,
-          isExtension,
-          bonusDays,
-          notes: isUpgrade
-            ? `Stripe in-app payment: ${plan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
-            : isExtension
-              ? `Stripe in-app payment: ${plan.toUpperCase()} Renewal (+30 days extension)`
-              : `In-app payment confirmed via Stripe PaymentIntent for ${plan.toUpperCase()} plan`,
-        },
-      });
-    }
 
     return {
       success: true,
@@ -1843,35 +2163,26 @@ export class BillingService {
         if (subscriptionEntity?.id) workspace.razorpaySubscriptionId = subscriptionEntity.id;
         await workspace.save();
 
-        await this.auditLogModel.create({
+        await this.createDedicatedInvoice({
           workspaceId,
-          action: 'billing.payment_succeeded',
-          resource: 'Workspace',
-          resourceId: workspaceId,
-          details: {
-            eventId,
-            transactionId: txnId,
-            invoiceNumber: `INV-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`,
-            paymentGateway: 'Razorpay',
-            event,
-            plan: workspace.plan,
-            baseAmount: rzpBase,
-            gstAmount: rzpGst,
-            amount: razorpayAmount,
-            totalAmount: razorpayAmount,
-            currency: 'INR',
-            gstApplied: '18% GST HSN 998314',
-            status: 'PAID',
-            paidAt: periodStart,
-            isUpgrade,
-            isExtension,
-            bonusDays,
-            notes: isUpgrade
-              ? `Razorpay webhook: ${targetPlan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
-              : isExtension
-                ? `Razorpay webhook: ${targetPlan.toUpperCase()} Renewal (+30 days extension)`
-                : 'Invoice generated via Razorpay Webhook',
-          },
+          workspace,
+          plan: targetPlan,
+          billingPeriodStart: periodStart,
+          billingPeriodEnd: periodEnd,
+          currency: 'INR',
+          baseAmount: rzpBase,
+          taxableAmount: rzpBase,
+          gstRate: '18%',
+          totalAmount: razorpayAmount,
+          paymentGateway: 'razorpay',
+          paymentId: txnId,
+          orderId: paymentEntity?.order_id || null,
+          status: 'paid',
+          notes: isUpgrade
+            ? `Razorpay webhook: ${targetPlan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
+            : isExtension
+              ? `Razorpay webhook: ${targetPlan.toUpperCase()} Renewal (+30 days extension)`
+              : 'Invoice generated via Razorpay Webhook',
         });
         break;
       }
@@ -2235,42 +2546,27 @@ export class BillingService {
         if (customerId) workspace.stripeCustomerId = customerId;
         await workspace.save();
 
-        const alreadyLoggedTxn = await this.auditLogModel.findOne({
+        await this.createDedicatedInvoice({
           workspaceId,
-          action: 'billing.payment_succeeded',
-          'details.transactionId': txnId,
+          workspace,
+          plan: targetPlan,
+          billingPeriodStart: periodStart,
+          billingPeriodEnd: periodEnd,
+          currency: workspace.currency || 'USD',
+          baseAmount: stripeAmount,
+          taxableAmount: stripeAmount,
+          gstRate: '0%',
+          totalAmount: stripeAmount,
+          paymentGateway: 'stripe',
+          paymentId: txnId,
+          orderId: eventId,
+          status: 'paid',
+          notes: isUpgrade
+            ? `Stripe webhook: ${targetPlan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
+            : isExtension
+              ? `Stripe webhook: ${targetPlan.toUpperCase()} Renewal (+30 days extension)`
+              : 'Payment captured via Stripe PaymentIntent Webhook',
         });
-        if (!alreadyLoggedTxn) {
-          await this.auditLogModel.create({
-            workspaceId,
-            action: 'billing.payment_succeeded',
-            resource: 'Workspace',
-            resourceId: workspaceId,
-            details: {
-              eventId,
-              transactionId: txnId,
-              invoiceNumber: `INV-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`,
-              paymentGateway: 'Stripe',
-              event,
-              plan: workspace.plan,
-              currency: workspace.currency,
-              baseAmount: stripeAmount,
-              gstAmount: 0,
-              amount: stripeAmount,
-              totalAmount: stripeAmount,
-              status: 'PAID',
-              paidAt: periodStart,
-              isUpgrade,
-              isExtension,
-              bonusDays,
-              notes: isUpgrade
-                ? `Stripe webhook: ${targetPlan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
-                : isExtension
-                  ? `Stripe webhook: ${targetPlan.toUpperCase()} Renewal (+30 days extension)`
-                  : 'Payment captured via Stripe PaymentIntent Webhook',
-            },
-          });
-        }
         break;
       }
 
@@ -2278,11 +2574,6 @@ export class BillingService {
       case 'customer.subscription.created':
       case 'invoice.payment_succeeded': {
         const txnId = dataObject.payment_intent || dataObject.id || eventId;
-        const alreadyLoggedTxn = await this.auditLogModel.findOne({
-          workspaceId,
-          action: 'billing.payment_succeeded',
-          'details.transactionId': txnId,
-        });
 
         const rawStripeAmount = dataObject.amount_paid || dataObject.amount_total;
         const stripeAmount = rawStripeAmount ? rawStripeAmount / 100 : 49;
@@ -2306,37 +2597,27 @@ export class BillingService {
         }
         await workspace.save();
 
-        if (!alreadyLoggedTxn) {
-          await this.auditLogModel.create({
-            workspaceId,
-            action: 'billing.payment_succeeded',
-            resource: 'Workspace',
-            resourceId: workspaceId,
-            details: {
-              eventId,
-              transactionId: dataObject.id || eventId,
-              invoiceNumber: `INV-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`,
-              paymentGateway: 'Stripe',
-              event,
-              plan: workspace.plan,
-              currency: workspace.currency,
-              baseAmount: stripeAmount,
-              gstAmount: 0,
-              amount: stripeAmount,
-              totalAmount: stripeAmount,
-              status: 'PAID',
-              paidAt: periodStart,
-              isUpgrade,
-              isExtension,
-              bonusDays,
-              notes: isUpgrade
-                ? `Stripe webhook: ${targetPlan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
-                : isExtension
-                  ? `Stripe webhook: ${targetPlan.toUpperCase()} Renewal (+30 days extension)`
-                  : 'Invoice generated via Stripe Webhook',
-            },
-          });
-        }
+        await this.createDedicatedInvoice({
+          workspaceId,
+          workspace,
+          plan: targetPlan,
+          billingPeriodStart: periodStart,
+          billingPeriodEnd: periodEnd,
+          currency: workspace.currency || 'USD',
+          baseAmount: stripeAmount,
+          taxableAmount: stripeAmount,
+          gstRate: '0%',
+          totalAmount: stripeAmount,
+          paymentGateway: 'stripe',
+          paymentId: txnId,
+          orderId: dataObject.id || eventId,
+          status: 'paid',
+          notes: isUpgrade
+            ? `Stripe webhook: ${targetPlan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
+            : isExtension
+              ? `Stripe webhook: ${targetPlan.toUpperCase()} Renewal (+30 days extension)`
+              : 'Invoice generated via Stripe Webhook',
+        });
         break;
       }
 
@@ -2573,7 +2854,19 @@ export class BillingService {
     };
   }
 
-  async getInvoices(workspaceId: string): Promise<AuditLog[]> {
+  async getInvoices(workspaceId: string): Promise<any[]> {
+    if (this.invoiceModel) {
+      const invoices = await this.invoiceModel
+        .find({ workspaceId })
+        .sort({ createdAt: -1 })
+        .lean()
+        .exec();
+
+      if (invoices && invoices.length > 0) {
+        return invoices;
+      }
+    }
+
     return this.auditLogModel
       .find({
         workspaceId,
@@ -2896,7 +3189,6 @@ export class BillingService {
             });
 
             if (paymentIntent.status === 'succeeded') {
-              const invoiceNumber = `INV-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
               const { periodStart, periodEnd, isUpgrade, isExtension, bonusDays } =
                 await this.calculateSubscriptionPeriod(workspaceId, plan);
 
@@ -2909,33 +3201,26 @@ export class BillingService {
               workspace.cancelAtPeriodEnd = false;
               await workspace.save();
 
-              await this.auditLogModel.create({
+              const { invoiceNumber } = await this.createDedicatedInvoice({
                 workspaceId: workspace._id.toString(),
-                action: 'billing.payment_succeeded',
-                resource: 'Workspace',
-                resourceId: workspace._id.toString(),
-                details: {
-                  transactionId: paymentIntent.id,
-                  invoiceNumber,
-                  paymentGateway: 'Stripe',
-                  paymentMethodUsed: `${selectedMethod.brand || 'Card'} •••• ${selectedMethod.last4 || '4242'}`,
-                  plan,
-                  baseAmount: totalAmount,
-                  gstAmount: 0,
-                  totalAmount,
-                  currency: 'USD',
-                  gstApplied: '0% (Export of Services)',
-                  status: 'PAID',
-                  paidAt: periodStart,
-                  isUpgrade,
-                  isExtension,
-                  bonusDays,
-                  notes: isUpgrade
-                    ? `Stripe direct charge: ${plan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
-                    : isExtension
-                      ? `Stripe direct charge: ${plan.toUpperCase()} Renewal (+30 days extension)`
-                      : `Charged via Stripe with tokenized card ${selectedMethod.last4}`,
-                },
+                workspace,
+                plan,
+                billingPeriodStart: periodStart,
+                billingPeriodEnd: periodEnd,
+                currency: 'USD',
+                baseAmount: totalAmount,
+                taxableAmount: totalAmount,
+                gstRate: '0%',
+                totalAmount,
+                paymentGateway: 'stripe',
+                paymentId: paymentIntent.id,
+                status: 'paid',
+                paymentMethodUsed: `${selectedMethod.brand || 'Card'} •••• ${selectedMethod.last4 || '4242'}`,
+                notes: isUpgrade
+                  ? `Stripe direct charge: ${plan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
+                  : isExtension
+                    ? `Stripe direct charge: ${plan.toUpperCase()} Renewal (+30 days extension)`
+                    : `Charged via Stripe with tokenized card ${selectedMethod.last4}`,
               });
 
               return {
@@ -2973,8 +3258,6 @@ export class BillingService {
 
     // 3. Fallback for Mock Testing
     const transactionId = `${gateway === 'razorpay' ? 'pay_rzp_' : 'ch_str_'}${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const invoiceNumber = `INV-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
-
     const { periodStart, periodEnd, isUpgrade, isExtension, bonusDays } =
       await this.calculateSubscriptionPeriod(workspaceId, plan);
 
@@ -2990,33 +3273,27 @@ export class BillingService {
       ? `UPI (${selectedMethod.upiId})`
       : `${selectedMethod?.brand || 'Card'} •••• ${selectedMethod?.last4 || '4242'}`;
 
-    await this.auditLogModel.create({
+    const isIndia = currency === 'INR';
+    const { invoiceNumber } = await this.createDedicatedInvoice({
       workspaceId: workspace._id.toString(),
-      action: 'billing.payment_succeeded',
-      resource: 'Workspace',
-      resourceId: workspace._id.toString(),
-      details: {
-        transactionId,
-        invoiceNumber,
-        paymentGateway: gateway === 'razorpay' ? 'Razorpay' : 'Stripe',
-        paymentMethodUsed: paymentMethodLabel,
-        plan,
-        baseAmount,
-        gstAmount,
-        totalAmount,
-        currency,
-        gstApplied: gateway === 'razorpay' ? '18% GST (HSN 998314)' : '0% (Export of Services)',
-        status: 'PAID',
-        paidAt: periodStart,
-        isUpgrade,
-        isExtension,
-        bonusDays,
-        notes: isUpgrade
-          ? `${plan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
-          : isExtension
-            ? `${plan.toUpperCase()} Renewal (+30 days extension)`
-            : `Subscription charged via ${gateway.toUpperCase()} (Mock)`,
-      },
+      workspace,
+      plan,
+      billingPeriodStart: periodStart,
+      billingPeriodEnd: periodEnd,
+      currency,
+      baseAmount,
+      taxableAmount: baseAmount,
+      gstRate: isIndia ? '18%' : '0%',
+      totalAmount,
+      paymentGateway: gateway === 'stripe' ? 'stripe' : 'razorpay',
+      paymentId: transactionId,
+      status: 'paid',
+      paymentMethodUsed: paymentMethodLabel,
+      notes: isUpgrade
+        ? `${plan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
+        : isExtension
+          ? `${plan.toUpperCase()} Renewal (+30 days extension)`
+          : `Subscription charged via ${gateway.toUpperCase()} (Mock)`,
     });
 
     return {
@@ -3117,14 +3394,22 @@ export class BillingService {
     const plan = dto.plan || 'growth';
     const pricing = await this.getPlanPricing(plan);
     const baseAmount = pricing.priceMonthlyInr;
-    const gstAmount = Math.round(baseAmount * 0.18);
-    const totalAmount = baseAmount + gstAmount;
-    const expectedPaise = totalAmount * 100;
+
+    const couponCode = paymentDetails?.notes?.couponCode || '';
+    const discountAmount = Number(paymentDetails?.notes?.discountAmount) || 0;
+    const taxableBase = Math.max(0, Math.round((baseAmount - discountAmount) * 100) / 100);
+    const gstAmount = Math.round(taxableBase * 0.18 * 100) / 100;
+    const totalAmount = Math.round((taxableBase + gstAmount) * 100) / 100;
+    const expectedPaise = Math.round(totalAmount * 100);
 
     if (!isMock && paymentDetails && paymentDetails.amount !== expectedPaise) {
       throw new BadRequestException(
         `Payment amount mismatch. Expected ₹${totalAmount} (${expectedPaise} paise) for ${plan} plan, but received ${paymentDetails.amount} paise.`,
       );
+    }
+
+    if (!isMock && couponCode) {
+      await this.redeemCoupon(couponCode, dto.razorpay_payment_id);
     }
 
     const { periodStart, periodEnd, isUpgrade, isExtension, bonusDays, message: periodMsg } =
@@ -3192,47 +3477,30 @@ export class BillingService {
       );
     }
 
-    const existingInvoice = await this.auditLogModel.findOne({
+    const { invoiceNumber } = await this.createDedicatedInvoice({
       workspaceId: workspace._id.toString(),
-      action: 'billing.payment_succeeded',
-      'details.transactionId': dto.razorpay_payment_id,
+      workspace,
+      plan,
+      billingPeriodStart: periodStart,
+      billingPeriodEnd: periodEnd,
+      currency: 'INR',
+      baseAmount,
+      discountAmount,
+      taxableAmount: taxableBase,
+      gstRate: '18%',
+      totalAmount,
+      paymentGateway: 'razorpay',
+      paymentId: dto.razorpay_payment_id,
+      orderId: dto.razorpay_order_id,
+      status: 'paid',
+      couponCode: couponCode || null,
+      paymentMethodUsed: paymentMethodLabel,
+      notes: isUpgrade
+        ? `Razorpay verified payment: ${plan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
+        : isExtension
+          ? `Razorpay verified payment: ${plan.toUpperCase()} Renewal (+30 days extension)`
+          : `Razorpay verified payment captured for ${plan.toUpperCase()} plan`,
     });
-
-    const invoiceNumber =
-      existingInvoice?.details?.invoiceNumber ||
-      `INV-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
-
-    if (!existingInvoice) {
-      await this.auditLogModel.create({
-        workspaceId: workspace._id.toString(),
-        action: 'billing.payment_succeeded',
-        resource: 'Workspace',
-        resourceId: workspace._id.toString(),
-        details: {
-          transactionId: dto.razorpay_payment_id,
-          orderId: dto.razorpay_order_id,
-          invoiceNumber,
-          paymentGateway: 'Razorpay',
-          paymentMethodUsed: paymentMethodLabel,
-          plan,
-          baseAmount,
-          gstAmount,
-          totalAmount,
-          currency: 'INR',
-          gstApplied: '18% GST (HSN 998314)',
-          status: 'PAID',
-          paidAt: periodStart,
-          isUpgrade,
-          isExtension,
-          bonusDays,
-          notes: isUpgrade
-            ? `Razorpay verified payment: ${plan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
-            : isExtension
-              ? `Razorpay verified payment: ${plan.toUpperCase()} Renewal (+30 days extension)`
-              : `Razorpay verified payment captured for ${plan.toUpperCase()} plan`,
-        },
-      });
-    }
 
     return {
       success: true,
@@ -3358,46 +3626,28 @@ export class BillingService {
       );
     }
 
-    const existingInvoice = await this.auditLogModel.findOne({
+    const { invoiceNumber } = await this.createDedicatedInvoice({
       workspaceId: workspace._id.toString(),
-      action: 'billing.payment_succeeded',
-      'details.transactionId': sessionId,
+      workspace,
+      plan,
+      billingPeriodStart: periodStart,
+      billingPeriodEnd: periodEnd,
+      currency,
+      baseAmount: amount,
+      taxableAmount: amount,
+      gstRate: '0%',
+      totalAmount: amount,
+      paymentGateway: 'stripe',
+      paymentId: sessionId,
+      orderId: sessionId,
+      status: 'paid',
+      paymentMethodUsed: stripePaymentMethodLabel,
+      notes: isUpgrade
+        ? `Stripe verified session: ${plan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
+        : isExtension
+          ? `Stripe verified session: ${plan.toUpperCase()} Renewal (+30 days extension)`
+          : `Stripe verified checkout session for ${plan.toUpperCase()} plan`,
     });
-
-    const invoiceNumber =
-      existingInvoice?.details?.invoiceNumber ||
-      `INV-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
-
-    if (!existingInvoice) {
-      await this.auditLogModel.create({
-        workspaceId: workspace._id.toString(),
-        action: 'billing.payment_succeeded',
-        resource: 'Workspace',
-        resourceId: workspace._id.toString(),
-        details: {
-          transactionId: sessionId,
-          invoiceNumber,
-          paymentGateway: 'Stripe',
-          paymentMethodUsed: stripePaymentMethodLabel,
-          plan,
-          baseAmount: amount,
-          gstAmount: 0,
-          totalAmount: amount,
-          currency,
-          gstApplied: '0% (Export of Services)',
-          status: 'PAID',
-          paidAt: periodStart,
-          isUpgrade,
-          isExtension,
-          bonusDays,
-          notes: isUpgrade
-            ? `Stripe verified session: ${plan.toUpperCase()} Upgrade (+${bonusDays} bonus days from remaining period)`
-            : isExtension
-              ? `Stripe verified session: ${plan.toUpperCase()} Renewal (+30 days extension)`
-              : `Stripe verified checkout session for ${plan.toUpperCase()} plan`,
-        },
-      });
-    }
 
     return {
       success: true,
@@ -3483,6 +3733,85 @@ export class BillingService {
   async getInvoiceById(workspaceId: string, invoiceId: string): Promise<any> {
     const workspace = await this.workspaceModel.findById(workspaceId);
     if (!workspace) throw new NotFoundException('Workspace not found');
+
+    // 1. Try finding in dedicated Invoice model
+    if (this.invoiceModel) {
+      const isObjectId = /^[0-9a-fA-F]{24}$/.test(invoiceId);
+      const invoiceQuery: any = { workspaceId };
+      if (isObjectId) {
+        invoiceQuery.$or = [
+          { _id: invoiceId },
+          { invoiceNumber: invoiceId },
+          { paymentId: invoiceId },
+        ];
+      } else {
+        invoiceQuery.$or = [
+          { invoiceNumber: invoiceId },
+          { paymentId: invoiceId },
+        ];
+      }
+
+      const inv = await this.invoiceModel.findOne(invoiceQuery).lean().exec();
+      if (inv) {
+        const baseAmount = inv.baseAmount || Math.round(inv.totalAmount / 1.18);
+        const gstAmount = inv.totalAmount - baseAmount;
+        return {
+          invoiceNumber: inv.invoiceNumber,
+          date: (inv as any).createdAt,
+          paidAt: inv.billingPeriodStart || (inv as any).createdAt,
+          status: (inv.status || 'PAID').toUpperCase(),
+          paymentGateway: inv.paymentGateway === 'stripe' ? 'Stripe' : 'Razorpay',
+          paymentMethodUsed: (inv as any).details?.paymentMethodUsed || 'Direct Gateway',
+          transactionId: inv.paymentId,
+          plan: inv.plan,
+          currency: inv.currency,
+          baseAmount,
+          discountAmount: inv.discountAmount || 0,
+          taxableAmount: inv.taxableAmount || baseAmount,
+          gstAmount,
+          totalAmount: inv.totalAmount,
+          gstRate: inv.gstRate || (inv.currency === 'INR' ? '18%' : '0%'),
+          cgstAmount: inv.cgstAmount || 0,
+          sgstAmount: inv.sgstAmount || 0,
+          igstAmount: inv.igstAmount || 0,
+          hsnSacCode: '998314',
+          seller: inv.sellerDetails || {
+            legalName: 'Aadi IT Services LLP',
+            brandName: 'NotifyIQ',
+            website: 'https://www.aadiitservices.com',
+            description: 'NotifyIQ is a product of Aadi IT Services LLP. Trademark Registration is under process.',
+            gstin: '07AAAAA0000A1Z5',
+            hsnCode: '998314',
+            address: 'Tower B, Cyber City, Sector 24, Gurugram, Haryana 122002, India',
+            supportEmail: 'billing@aadiitservices.com',
+          },
+          buyer: {
+            workspaceName: workspace.name,
+            companyName: inv.buyerDetails?.companyName || workspace.billingDetails?.companyName || workspace.name,
+            taxId: inv.buyerDetails?.taxId || workspace.billingDetails?.taxId || 'URP (Unregistered Person)',
+            billingEmail: inv.buyerDetails?.billingEmail || workspace.billingDetails?.billingEmail || '',
+            phone: inv.buyerDetails?.phone || workspace.billingDetails?.phone || '',
+            address: inv.buyerDetails?.addressLine1 || `${workspace.billingDetails?.addressLine1 || ''} ${workspace.billingDetails?.addressLine2 || ''}`.trim() || 'Not Provided',
+            city: inv.buyerDetails?.city || workspace.billingDetails?.city || '',
+            state: inv.buyerDetails?.state || workspace.billingDetails?.state || '',
+            postalCode: inv.buyerDetails?.postalCode || workspace.billingDetails?.postalCode || '',
+            country: inv.buyerDetails?.country || workspace.billingDetails?.country || 'India',
+          },
+          lineItems: [
+            {
+              description: `NotifyIQ ${inv.plan.toUpperCase()} Subscription Plan (Monthly)`,
+              hsnSac: '998314',
+              quantity: 1,
+              unitPrice: baseAmount,
+              taxAmount: gstAmount,
+              total: inv.totalAmount,
+            },
+          ],
+        };
+      }
+    }
+
+    // 2. Fallback to historical AuditLog records
 
     const isObjectId = /^[0-9a-fA-F]{24}$/.test(invoiceId);
     const query: any = { workspaceId };

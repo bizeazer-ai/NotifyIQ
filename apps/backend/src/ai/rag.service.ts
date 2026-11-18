@@ -221,10 +221,16 @@ export class RagService {
     }
 
     if (contextDocs.length === 0) {
-      const fullPrompt = `${historyContextText ? historyContextText + '\n\n' : ''}User Question: ${query}`;
-      const answer = await this.geminiService.generateCompletion(autoReplySettings.systemPrompt, fullPrompt, { workspaceId, feature: 'reply' });
+      this.logger.warn(`[RagService] No relevant knowledge documents passed similarity threshold for query: "${query}"`);
+      if (conversationId) {
+        await this.conversationModel.findByIdAndUpdate(conversationId, {
+          isHumanTakeover: true,
+          needsHumanIntervention: true,
+          status: 'open',
+        }).catch((err: any) => this.logger.warn(`[RagService] Could not escalate conversation ${conversationId}: ${err.message}`));
+      }
       return {
-        answer: answer || "I couldn't find any relevant documents in the workspace knowledge base to answer your question.",
+        answer: "I apologize, but I do not have verified information in our knowledge base to answer your question accurately. I have routed your inquiry to our support team, and an agent will follow up with you shortly.",
         sources: [],
         confidenceScore: 0.0,
       };
@@ -298,7 +304,19 @@ If no lead details are detected, return a normal concise reply.`;
       } catch (_) {}
     } catch (err: any) {
       this.logger.error(`[RagService] Gemini completion failed: ${err.message}`);
-      answer = this.generateMockAnswer(query, contextDocs);
+      if (conversationId) {
+        await this.conversationModel.findByIdAndUpdate(conversationId, {
+          isHumanTakeover: true,
+          needsHumanIntervention: true,
+          status: 'open',
+        }).catch((e: any) => this.logger.warn(`[RagService] Could not escalate conversation ${conversationId}: ${e.message}`));
+      }
+      return {
+        answer: "I apologize, but I am unable to process your request with verified accuracy right now. I have escalated this conversation to our support team for personal assistance.",
+        sources: [],
+        confidenceScore: 0.0,
+        userDetails,
+      };
     }
 
     return {
@@ -312,22 +330,41 @@ If no lead details are detected, return a normal concise reply.`;
 
   /**
    * Exact Mathematical Cosine Similarity Search Engine (Dot Product / Magnitude)
+   * Evaluates all knowledge chunks with embeddings in the workspace against a similarity threshold.
    */
   private async cosineSimilaritySearch(workspaceId: string, queryEmbedding: number[]): Promise<{ docs: Knowledge[]; topScore: number }> {
-    const allDocs = await this.knowledgeModel.find({ workspaceId }).limit(100);
+    const SIMILARITY_THRESHOLD = 0.60;
+    const allDocs = await this.knowledgeModel
+      .find({
+        workspaceId,
+        embedding: { $exists: true, $type: 'array', $ne: [] },
+      })
+      .select('docId title fileType chunkIndex content embedding')
+      .lean()
+      .exec();
+
     if (allDocs.length === 0) return { docs: [], topScore: 0 };
 
-    const scoredDocs = allDocs.map((doc) => {
-      const score = this.calculateCosineSimilarity(queryEmbedding, doc.embedding || []);
-      return { doc, score };
-    });
+    const scoredDocs: { doc: Knowledge; score: number }[] = [];
+
+    for (const doc of allDocs) {
+      if (!doc.embedding || doc.embedding.length === 0) continue;
+      const score = this.calculateCosineSimilarity(queryEmbedding, doc.embedding);
+      if (score >= SIMILARITY_THRESHOLD) {
+        scoredDocs.push({ doc: doc as unknown as Knowledge, score });
+      }
+    }
+
+    if (scoredDocs.length === 0) {
+      return { docs: [], topScore: 0 };
+    }
 
     scoredDocs.sort((a, b) => b.score - a.score);
     const topScored = scoredDocs.slice(0, 4);
 
     return {
       docs: topScored.map((item) => item.doc),
-      topScore: topScored[0]?.score || 0.5,
+      topScore: topScored[0]?.score || 0,
     };
   }
 
@@ -347,12 +384,5 @@ If no lead details are detected, return a normal concise reply.`;
 
     if (normA === 0 || normB === 0) return 0;
     return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
-  }
-
-  private generateMockAnswer(query: string, docs: Knowledge[]): string {
-    if (/price|pricing|cost/i.test(query)) {
-      return `Based on our pricing records, we charge a flat wholesale rate of $0.002 per message for agency accounts. All invoices are billed in USD or EUR depending on your region.`;
-    }
-    return `Based on the document "${docs[0]?.title}": "${docs[0]?.content.substring(0, 150)}..."`;
   }
 }

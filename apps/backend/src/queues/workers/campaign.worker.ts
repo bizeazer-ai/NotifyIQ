@@ -10,7 +10,6 @@ import { Conversation, ConversationDocument } from '../../database/schemas/conve
 import { Message, MessageDocument } from '../../database/schemas/message.schema.js';
 import { decrypt } from '../../lib/utils/encryption.js';
 import { SocketGateway } from '../../socket/socket.gateway.js';
-import { env } from '@notifyiq/config';
 import { SubscriptionLockService, PlatformFeature } from '../../common/services/subscription-lock.service.js';
 
 interface CampaignJobData {
@@ -58,20 +57,26 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
           throw new Error(`Workspace ${workspaceId} WABA credentials are missing`);
         }
 
-        // const decryptedToken = decrypt(workspace.waba.accessToken);
-        const decryptedToken = env.META_ACCESS_TOKEN;
-        let phoneNumberId = workspace.waba.phoneNumberId;
-        const businessAccountId = workspace.waba.businessAccountId;
-        if (!phoneNumberId || phoneNumberId === businessAccountId || phoneNumberId === '1084973887457304') {
-          phoneNumberId = '1379849195205126';
-          if (workspace.waba) {
-            workspace.waba.phoneNumberId = phoneNumberId;
-            workspace.save().catch(() => {});
+        let decryptedToken = '';
+        try {
+          if (workspace.waba.accessToken.includes(':')) {
+            decryptedToken = decrypt(workspace.waba.accessToken);
+          } else {
+            decryptedToken = workspace.waba.accessToken;
           }
+        } catch (err: any) {
+          throw new Error(`Failed to decrypt WABA access token for workspace ${workspaceId}: ${err.message}`);
         }
+
+        if (!decryptedToken) {
+          throw new Error(`Workspace ${workspaceId} decrypted WABA access token is empty or invalid`);
+        }
+
+        const phoneNumberId = workspace.waba.phoneNumberId;
         if (!phoneNumberId) {
           throw new Error(`Workspace ${workspaceId} WABA phone number ID is missing`);
         }
+        const businessAccountId = workspace.waba.businessAccountId;
         const isMock = process.env.MOCK_SERVICES === 'true';
 
         // 1b. Resolve template's original registered language and components from Meta

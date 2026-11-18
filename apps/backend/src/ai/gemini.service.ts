@@ -63,6 +63,7 @@ export class GeminiService {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ contents }),
+        signal: AbortSignal.timeout(10000),
       });
 
       const data = (await response.json()) as any;
@@ -148,6 +149,7 @@ export class GeminiService {
             responseMimeType: 'application/json',
           },
         }),
+        signal: AbortSignal.timeout(10000),
       });
 
       const data = (await response.json()) as any;
@@ -222,6 +224,7 @@ export class GeminiService {
             parts: [{ text }],
           },
         }),
+        signal: AbortSignal.timeout(10000),
       });
 
       const data = (await response.json()) as any;

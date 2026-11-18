@@ -139,11 +139,9 @@ export class ContactsController {
   @UseGuards(AuthGuard, WorkspaceGuard)
   async exportCsv(@Req() req: AuthenticatedRequest, @Res() res: Response) {
     const workspaceId = req.workspaceId as string;
-    const csvData = await this.contactsService.exportContactsCsv(workspaceId);
-
-    res.setHeader('Content-Type', 'text/csv');
-    res.setHeader('Content-Disposition', 'attachment; filename=contacts_export.csv');
-    return res.send(csvData);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="contacts_export.csv"');
+    await this.contactsService.streamContactsCsv(workspaceId, res);
   }
 
   @Delete(':id')

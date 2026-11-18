@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Delete, Body, Param, UseGuards, Req, NotFoundException } from '@nestjs/common';
+import { Controller, Get, Post, Delete, Body, Param, Query, UseGuards, Req, NotFoundException } from '@nestjs/common';
 import { SuggestionsService } from './suggestions.service.js';
 import { RagService } from './rag.service.js';
 import { AiUsageService } from './ai-usage.service.js';
@@ -20,9 +20,11 @@ export class AiController {
   async getSuggestions(
     @Req() req: AuthenticatedRequest,
     @Param('conversationId') conversationId: string,
+    @Query('refresh') refresh?: string,
   ) {
     const workspaceId = req.workspaceId as string;
-    const suggestions = await this.suggestionsService.generateSuggestions(workspaceId, conversationId);
+    const forceRefresh = refresh === 'true' || refresh === '1';
+    const suggestions = await this.suggestionsService.generateSuggestions(workspaceId, conversationId, forceRefresh);
     return {
       message: 'AI suggested replies generated successfully',
       data: {

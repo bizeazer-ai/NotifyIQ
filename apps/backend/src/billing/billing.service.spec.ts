@@ -1176,4 +1176,276 @@ describe('BillingService', () => {
       expect(diffDays).toBe(30);
     });
   });
+
+  describe('Ticket A4: Dedicated Invoice Entity & Sequential Numbering (GST Rule 46)', () => {
+    it('should generate consecutive sequential invoice numbers atomically (INV-YYYY-XXXXX)', async () => {
+      const mockCounterModel: any = {
+        findOneAndUpdate: jest
+          .fn()
+          .mockResolvedValueOnce({ year: 2026, seq: 1 })
+          .mockResolvedValueOnce({ year: 2026, seq: 2 })
+          .mockResolvedValueOnce({ year: 2026, seq: 142 }),
+      };
+
+      (service as any).invoiceCounterModel = mockCounterModel;
+
+      const inv1 = await service.generateSequentialInvoiceNumber(2026);
+      const inv2 = await service.generateSequentialInvoiceNumber(2026);
+      const inv142 = await service.generateSequentialInvoiceNumber(2026);
+
+      expect(inv1).toBe('INV-2026-00001');
+      expect(inv2).toBe('INV-2026-00002');
+      expect(inv142).toBe('INV-2026-00142');
+      expect(mockCounterModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { year: 2026 },
+        { $inc: { seq: 1 } },
+        { upsert: true, new: true, setDefaultsOnInsert: true },
+      );
+    });
+
+    it('should persist dedicated Invoice document with full statutory GST details', async () => {
+      const mockCounterModel: any = {
+        findOneAndUpdate: jest.fn().mockResolvedValue({ year: 2026, seq: 5 }),
+      };
+      const mockInvoiceModel: any = {
+        findOne: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockImplementation((doc) => Promise.resolve({ ...doc, _id: 'inv_doc_123' })),
+      };
+
+      (service as any).invoiceCounterModel = mockCounterModel;
+      (service as any).invoiceModel = mockInvoiceModel;
+
+      const wsDoc: any = {
+        _id: 'ws_haryana',
+        name: 'Haryana Client',
+        billingDetails: {
+          companyName: 'Haryana Logistics Pvt Ltd',
+          taxId: '06AAAAA0000A1Z5',
+          state: 'Haryana',
+          country: 'India',
+        },
+      };
+
+      const result = await service.createDedicatedInvoice({
+        workspaceId: 'ws_haryana',
+        workspace: wsDoc,
+        plan: 'growth',
+        billingPeriodStart: new Date('2026-01-01'),
+        billingPeriodEnd: new Date('2026-01-31'),
+        currency: 'INR',
+        baseAmount: 3999,
+        totalAmount: 4719,
+        paymentGateway: 'razorpay',
+        paymentId: 'pay_rzp_123456',
+      });
+
+      expect(result.invoiceNumber).toBe('INV-2026-00005');
+      expect(mockInvoiceModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: 'ws_haryana',
+          invoiceNumber: 'INV-2026-00005',
+          plan: 'growth',
+          currency: 'INR',
+          baseAmount: 3999,
+          totalAmount: 4719,
+          gstRate: '18%',
+          cgstAmount: 360, // 720 / 2 for intra-state Haryana
+          sgstAmount: 360,
+          paymentGateway: 'razorpay',
+          paymentId: 'pay_rzp_123456',
+          status: 'paid',
+        }),
+      );
+    });
+
+    it('should retrieve invoices from dedicated Invoice collection when available', async () => {
+      const mockInvoiceList = [
+        {
+          _id: 'inv_1',
+          invoiceNumber: 'INV-2026-00001',
+          totalAmount: 4719,
+          createdAt: new Date(),
+        },
+      ];
+
+      const mockInvoiceModel: any = {
+        find: jest.fn().mockReturnValue({
+          sort: jest.fn().mockReturnValue({
+            lean: jest.fn().mockReturnValue({
+              exec: jest.fn().mockResolvedValue(mockInvoiceList),
+            }),
+          }),
+        }),
+      };
+
+      (service as any).invoiceModel = mockInvoiceModel;
+
+      const invoices = await service.getInvoices('ws_123');
+      expect(mockInvoiceModel.find).toHaveBeenCalledWith({ workspaceId: 'ws_123' });
+      expect(invoices).toEqual(mockInvoiceList);
+    });
+  });
+
+  describe('Ticket B5: Coupon Validation & Statutory Tax Calculation (Section 15(3)(a) CGST Act)', () => {
+    it('should successfully validate an active percentage coupon', async () => {
+      const mockCouponModel: any = {
+        findOne: jest.fn().mockResolvedValue({
+          code: 'SAVE20',
+          isActive: true,
+          expiresAt: null,
+          redemptionCount: 5,
+          maxRedemptions: 100,
+          discountType: 'percentage',
+          discountAmount: 20,
+          currency: 'INR',
+        }),
+      };
+      (service as any).couponModel = mockCouponModel;
+
+      const result = await service.validateCoupon('save20', 'growth', 'INR');
+      expect(result.valid).toBe(true);
+      expect(result.code).toBe('SAVE20');
+      expect(result.discountType).toBe('percentage');
+      expect(result.discountAmount).toBe(20);
+      expect(result.message).toContain('20% off');
+    });
+
+    it('should reject coupon with currency mismatch for fixed discount', async () => {
+      const mockCouponModel: any = {
+        findOne: jest.fn().mockResolvedValue({
+          code: 'INR500',
+          isActive: true,
+          expiresAt: null,
+          redemptionCount: 0,
+          maxRedemptions: 50,
+          discountType: 'fixed',
+          discountAmount: 500,
+          currency: 'INR',
+        }),
+      };
+      (service as any).couponModel = mockCouponModel;
+
+      await expect(service.validateCoupon('INR500', 'growth', 'USD')).rejects.toThrow(BadRequestException);
+    });
+
+    it('should reject expired coupon', async () => {
+      const mockCouponModel: any = {
+        findOne: jest.fn().mockResolvedValue({
+          code: 'EXPIRED10',
+          isActive: true,
+          expiresAt: new Date(Date.now() - 24 * 60 * 60 * 1000), // expired yesterday
+          redemptionCount: 1,
+          maxRedemptions: 100,
+          discountType: 'percentage',
+          discountAmount: 10,
+          currency: 'INR',
+        }),
+      };
+      (service as any).couponModel = mockCouponModel;
+
+      await expect(service.validateCoupon('EXPIRED10', 'growth', 'INR')).rejects.toThrow(BadRequestException);
+    });
+
+    it('should reject coupon that reached max redemptions limit', async () => {
+      const mockCouponModel: any = {
+        findOne: jest.fn().mockResolvedValue({
+          code: 'EXHAUSTED',
+          isActive: true,
+          expiresAt: null,
+          redemptionCount: 50,
+          maxRedemptions: 50,
+          discountType: 'percentage',
+          discountAmount: 15,
+          currency: 'INR',
+        }),
+      };
+      (service as any).couponModel = mockCouponModel;
+
+      await expect(service.validateCoupon('EXHAUSTED', 'growth', 'INR')).rejects.toThrow(BadRequestException);
+    });
+
+    it('should reject disabled coupon', async () => {
+      const mockCouponModel: any = {
+        findOne: jest.fn().mockResolvedValue({
+          code: 'DISABLED',
+          isActive: false,
+          expiresAt: null,
+          redemptionCount: 0,
+          maxRedemptions: 50,
+          discountType: 'percentage',
+          discountAmount: 10,
+          currency: 'INR',
+        }),
+      };
+      (service as any).couponModel = mockCouponModel;
+
+      await expect(service.validateCoupon('DISABLED', 'growth', 'INR')).rejects.toThrow(BadRequestException);
+    });
+
+    it('should calculate 18% GST strictly on taxable base AFTER coupon discount (Section 15(3)(a) CGST Act)', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      const wsDoc: any = {
+        _id: 'ws_123456789',
+        name: 'Acme India Pvt Ltd',
+        currency: 'INR',
+        billingDetails: { companyName: 'Acme India', billingEmail: 'billing@acme.in' },
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockWorkspaceModel.findById = jest.fn().mockResolvedValue(wsDoc);
+
+      const mockCouponModel: any = {
+        findOne: jest.fn().mockResolvedValue({
+          code: 'SAVE10',
+          isActive: true,
+          expiresAt: null,
+          redemptionCount: 0,
+          maxRedemptions: 100,
+          discountType: 'percentage',
+          discountAmount: 10, // 10% off ₹3,999 = ₹399.90
+          currency: 'INR',
+        }),
+      };
+      (service as any).couponModel = mockCouponModel;
+
+      const orderPrep = await service.prepareRazorpayPayment('ws_123456789', {
+        plan: 'growth',
+        couponCode: 'SAVE10',
+      });
+
+      // Growth plan: base = 3999
+      // Discount 10% = 399.90
+      // Taxable base = 3999 - 399.90 = 3599.10
+      // GST 18% on 3599.10 = 647.838 -> Math.round(3599.10 * 0.18) = 648
+      // Total amount INR = 3599.10 + 648 = 4247.10 -> totalPaise = 424710
+      expect(orderPrep.baseAmount).toBe(3999);
+      expect(orderPrep.discountAmount).toBe(399.9);
+      expect(orderPrep.taxableBase).toBe(3599.1);
+      expect(orderPrep.gstAmount).toBe(648);
+      expect(orderPrep.amount).toBe(424710);
+      expect(orderPrep.couponCode).toBe('SAVE10');
+    });
+
+    it('should atomically increment coupon redemption count on redeemCoupon', async () => {
+      const mockCouponModel: any = {
+        findOneAndUpdate: jest.fn().mockResolvedValue({
+          code: 'PROMO2026',
+          redemptionCount: 12,
+          maxRedemptions: 100,
+        }),
+      };
+      (service as any).couponModel = mockCouponModel;
+
+      const redeemRes = await service.redeemCoupon('promo2026', 'pay_rzp_mock_123');
+      expect(redeemRes.success).toBe(true);
+      expect(mockCouponModel.findOneAndUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 'PROMO2026',
+          isActive: true,
+        }),
+        { $inc: { redemptionCount: 1 } },
+        { new: true },
+      );
+    });
+  });
 });

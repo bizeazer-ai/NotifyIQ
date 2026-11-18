@@ -17,5 +17,9 @@ export class PrepareRazorpayPaymentDto {
   @IsObject()
   @IsOptional()
   billingDetails?: Record<string, any>;
+
+  @IsString()
+  @IsOptional()
+  couponCode?: string;
 }
 

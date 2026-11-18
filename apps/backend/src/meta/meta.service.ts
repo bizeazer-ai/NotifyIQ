@@ -63,6 +63,14 @@ export class MetaService {
   }
 
   /**
+   * Internal fetch wrapper ensuring strict 10s AbortSignal timeout on all Meta Graph API calls
+   */
+  private async metaFetch(url: string | URL, init: RequestInit = {}): Promise<Response> {
+    const signal = init.signal || AbortSignal.timeout(10000);
+    return fetch(url, { ...init, signal });
+  }
+
+  /**
    * Retrieves Meta API Logs for Workspace
    */
   async getMetaApiLogs(workspaceId: string): Promise<MetaApiLog[]> {
@@ -89,7 +97,7 @@ export class MetaService {
 
         // 1. Exchange authorization code for system user token
         const exchangeUrl = `https://graph.facebook.com/v20.0/oauth/access_token?client_id=${env.META_APP_ID}&client_secret=${env.META_APP_SECRET}&code=${code}`;
-        const res = await fetch(exchangeUrl);
+        const res = await this.metaFetch(exchangeUrl);
         const data = (await res.json()) as any;
 
         if (!res.ok || !data.access_token) {
@@ -102,7 +110,7 @@ export class MetaService {
 
         // 2. Query attached WABA assets
         const debugUrl = `https://graph.facebook.com/v20.0/debug_token?input_token=${permanentToken}&access_token=${env.META_APP_ID}|${env.META_APP_SECRET}`;
-        const debugRes = await fetch(debugUrl);
+        const debugRes = await this.metaFetch(debugUrl);
         const debugData = (await debugRes.json()) as any;
 
         if (debugData.data?.granular_scopes) {
@@ -117,7 +125,7 @@ export class MetaService {
         // 3. Query phone numbers list attached to WABA and default to first available
         if (businessAccountId && !businessAccountId.startsWith('mock_')) {
           const phoneUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/phone_numbers?access_token=${permanentToken}`;
-          const phoneRes = await fetch(phoneUrl);
+          const phoneRes = await this.metaFetch(phoneUrl);
           const phoneData = (await phoneRes.json()) as any;
           if (phoneRes.ok && phoneData.data && phoneData.data.length > 0) {
             phoneNumberId = phoneData.data[0].id;
@@ -144,7 +152,7 @@ export class MetaService {
         const appSecret = env.META_APP_SECRET;
 
         const exchangeUrl = `https://graph.facebook.com/v20.0/oauth/access_token?grant_type=fb_exchange_token&client_id=${appId}&client_secret=${appSecret}&fb_exchange_token=${dto.accessToken}`;
-        const response = await fetch(exchangeUrl);
+        const response = await this.metaFetch(exchangeUrl);
         const data = (await response.json()) as any;
 
         if (response.ok && data.access_token) {
@@ -152,7 +160,7 @@ export class MetaService {
         }
 
         const subscribeUrl = `https://graph.facebook.com/v20.0/${dto.phoneNumberId}/subscribed_apps`;
-        await fetch(subscribeUrl, {
+        await this.metaFetch(subscribeUrl, {
           method: 'POST',
           headers: { Authorization: `Bearer ${permanentToken}`, 'Content-Type': 'application/json' },
         });
@@ -229,7 +237,7 @@ export class MetaService {
       if (phoneNumberId) {
         try {
           const unsubscribePhoneUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/subscribed_apps`;
-          await fetch(unsubscribePhoneUrl, {
+          await this.metaFetch(unsubscribePhoneUrl, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${token}` },
           });
@@ -241,7 +249,7 @@ export class MetaService {
       if (businessAccountId && !businessAccountId.startsWith('mock_')) {
         try {
           const unsubscribeWabaUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/subscribed_apps`;
-          await fetch(unsubscribeWabaUrl, {
+          await this.metaFetch(unsubscribeWabaUrl, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${token}` },
           });
@@ -288,7 +296,7 @@ export class MetaService {
 
     try {
       const url = `https://graph.facebook.com/v20.0/${phoneId}/whatsapp_business_profile?fields=about,address,description,email,profile_picture_url,websites,vertical`;
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      const res = await this.metaFetch(url, { headers: { Authorization: `Bearer ${token}` } });
       const data = (await res.json()) as any;
 
       if (res.ok && data.data?.[0]) {
@@ -331,7 +339,7 @@ export class MetaService {
 
     try {
       const url = `https://graph.facebook.com/v20.0/${phoneId}/whatsapp_business_profile`;
-      await fetch(url, {
+      await this.metaFetch(url, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ messaging_product: 'whatsapp', ...profileDto }),
@@ -357,7 +365,7 @@ export class MetaService {
 
     try {
       const url = `https://graph.facebook.com/v20.0/${wabaId}/message_templates`;
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      const res = await this.metaFetch(url, { headers: { Authorization: `Bearer ${token}` } });
       const data = (await res.json()) as any;
 
       if (res.ok && data.data) {
@@ -381,13 +389,13 @@ export class MetaService {
     fileType = 'image/jpeg',
   ): Promise<string | null> {
     try {
-      const res = await fetch(mediaUrl);
+      const res = await this.metaFetch(mediaUrl);
       if (!res.ok) throw new Error(`Failed to fetch media from ${mediaUrl}: ${res.statusText}`);
       const buffer = Buffer.from(await res.arrayBuffer());
 
       // 1. Create upload session
       const createSessionUrl = `https://graph.facebook.com/v20.0/${appId}/uploads?file_length=${buffer.length}&file_type=${fileType}`;
-      const sessionRes = await fetch(createSessionUrl, {
+      const sessionRes = await this.metaFetch(createSessionUrl, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -397,7 +405,7 @@ export class MetaService {
 
       // 2. Upload file buffer to session
       const uploadUrl = `https://graph.facebook.com/v20.0/${sessionId}`;
-      const uploadRes = await fetch(uploadUrl, {
+      const uploadRes = await this.metaFetch(uploadUrl, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -489,7 +497,7 @@ export class MetaService {
     if (!isMock) {
       try {
         const url = `https://graph.facebook.com/v20.0/${wabaId}/message_templates`;
-        const response = await fetch(url, {
+        const response = await this.metaFetch(url, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -538,7 +546,7 @@ export class MetaService {
 
       try {
         const url = `https://graph.facebook.com/v20.0/${wabaId}/message_templates?name=${name}`;
-        await fetch(url, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+        await this.metaFetch(url, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
       } catch (err: any) {
         this.logger.error(`[MetaService] Failed deleting template on Meta: ${err.message}`);
       }
@@ -576,7 +584,7 @@ export class MetaService {
     if (!wabaId.startsWith('mock_')) {
       try {
         const url = `https://graph.facebook.com/v20.0/${wabaId}/phone_numbers?access_token=${token}`;
-        const res = await fetch(url);
+        const res = await this.metaFetch(url);
         const data = (await res.json()) as any;
 
         if (res.ok && data.data && data.data.length > 0) {
@@ -626,7 +634,7 @@ export class MetaService {
       try {
         const token = decrypt(workspace.waba.accessToken);
         const subscribeUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/subscribed_apps`;
-        await fetch(subscribeUrl, {
+        await this.metaFetch(subscribeUrl, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         });
@@ -674,7 +682,7 @@ export class MetaService {
       const url = `https://graph.facebook.com/v20.0/${wabaId}/phone_numbers`;
 
       try {
-        const res = await fetch(url, {
+        const res = await this.metaFetch(url, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -761,7 +769,7 @@ export class MetaService {
     if (!isMock && token && phoneNumberId) {
       try {
         const deregisterUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/deregister`;
-        const res = await fetch(deregisterUrl, {
+        const res = await this.metaFetch(deregisterUrl, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         });
