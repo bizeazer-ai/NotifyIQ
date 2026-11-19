@@ -1,35 +1,28 @@
-import { Injectable, ForbiddenException, NotFoundException, Logger, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  ForbiddenException,
+  NotFoundException,
+  ServiceUnavailableException,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Workspace, WorkspaceDocument } from '../../database/schemas/workspace.schema.js';
-import { SubscriptionPlan, SubscriptionPlanDocument, PlanFeatures } from '../../database/schemas/subscription-plan.schema.js';
+import {
+  SubscriptionPlan,
+  SubscriptionPlanDocument,
+} from '../../database/schemas/subscription-plan.schema.js';
+import {
+  PlatformFeatureDefinition,
+  PlatformFeatureDefinitionDocument,
+} from '../../database/schemas/platform-feature.schema.js';
+import {
+  PlatformFeature,
+  featureKeyToLegacyCamel,
+} from '../constants/platform-features.constant.js';
 
-export enum PlatformFeature {
-  BROADCASTING = 'broadcasting',
-  AUTO_REPLY = 'auto_reply',
-  LEADS_TRACKER = 'leads_tracker',
-  OUTBOUND_WEBHOOKS = 'outbound_webhooks',
-  API_KEYS = 'api_keys',
-  AI_FEATURES = 'ai_features',
-}
-
-const FEATURE_NAMES: Record<PlatformFeature, string> = {
-  [PlatformFeature.BROADCASTING]: 'High-throughput broadcast campaigns',
-  [PlatformFeature.AUTO_REPLY]: 'AI Auto-reply and visual flow automation',
-  [PlatformFeature.LEADS_TRACKER]: 'AI Lead intelligence and pipeline tracker',
-  [PlatformFeature.OUTBOUND_WEBHOOKS]: 'Outbound real-time webhooks',
-  [PlatformFeature.API_KEYS]: 'Developer REST API keys',
-  [PlatformFeature.AI_FEATURES]: 'Advanced AI features and vector knowledge base',
-};
-
-const FEATURE_FLAG_MAP: Record<PlatformFeature, keyof PlanFeatures> = {
-  [PlatformFeature.BROADCASTING]: 'broadcasting',
-  [PlatformFeature.AUTO_REPLY]: 'autoReply',
-  [PlatformFeature.LEADS_TRACKER]: 'leadsTracker',
-  [PlatformFeature.OUTBOUND_WEBHOOKS]: 'outboundWebhooks',
-  [PlatformFeature.API_KEYS]: 'apiKeys',
-  [PlatformFeature.AI_FEATURES]: 'aiFeatures',
-};
+export { PlatformFeature };
 
 @Injectable()
 export class SubscriptionLockService {
@@ -37,52 +30,156 @@ export class SubscriptionLockService {
 
   constructor(
     @InjectModel(Workspace.name) private readonly workspaceModel: Model<WorkspaceDocument>,
-    @Optional() @InjectModel(SubscriptionPlan.name) private readonly planModel?: Model<SubscriptionPlanDocument>,
+    @Optional()
+    @InjectModel(SubscriptionPlan.name)
+    private readonly planModel?: Model<SubscriptionPlanDocument>,
+    @Optional()
+    @InjectModel(PlatformFeatureDefinition.name)
+    private readonly featureModel?: Model<PlatformFeatureDefinitionDocument>,
   ) {}
 
   /**
-   * Asserts that a workspace has access to a specific premium platform feature.
-   * Throws ForbiddenException with clear upgrade instructions if feature is not enabled for the workspace plan.
+   * Resolves whether a dynamic feature key is enabled on a SubscriptionPlan document.
+   * Checks dynamic `planDoc.entitlements` first, then falls back only for legacy
+   * documents to camelCase fields on `planDoc.features`. Defaults strictly to false.
    */
-  async assertFeatureAccess(workspaceId: string, feature: PlatformFeature): Promise<WorkspaceDocument> {
+  private resolvePlanEntitlement(planDoc: SubscriptionPlanDocument, featureKey: string): boolean {
+    const entitlements = planDoc.entitlements as
+      | Record<string, boolean>
+      | Map<string, boolean>
+      | undefined;
+
+    if (entitlements instanceof Map) {
+      if (entitlements.has(featureKey)) {
+        return Boolean(entitlements.get(featureKey));
+      }
+    } else if (
+      entitlements &&
+      typeof entitlements === 'object' &&
+      Object.prototype.hasOwnProperty.call(entitlements, featureKey)
+    ) {
+      return Boolean(entitlements[featureKey]);
+    }
+
+    // Legacy compatibility fallback for pre-migration plan documents
+    const legacyFeatures = planDoc.features as unknown as Record<string, unknown> | undefined;
+    if (legacyFeatures && typeof legacyFeatures === 'object') {
+      const camelKey = featureKeyToLegacyCamel(featureKey);
+      if (camelKey in legacyFeatures) {
+        return Boolean(legacyFeatures[camelKey]);
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Looks up dynamic feature metadata (display name and global active status)
+   * from the PlatformFeature catalog collection.
+   */
+  private async lookupFeatureDefinition(
+    featureKey: string,
+  ): Promise<PlatformFeatureDefinitionDocument | null> {
+    if (!this.featureModel) return null;
+    try {
+      const query = this.featureModel.findOne({ key: featureKey });
+      return await (query && typeof (query as any).exec === 'function'
+        ? (query as any).exec()
+        : query);
+    } catch (err: any) {
+      this.logger.error(
+        `[SubscriptionLock] Failed to query feature catalog for '${featureKey}': ${err.message}`,
+      );
+      throw new ServiceUnavailableException(
+        'Unable to verify platform feature catalog. Please try again shortly.',
+      );
+    }
+  }
+
+  /**
+   * Asserts that a workspace has access to any platform feature key (built-in or dynamic).
+   * Strictly fails closed on missing plans, disabled features, or database lookup errors.
+   */
+  async assertFeatureAccess(workspaceId: string, feature: string): Promise<WorkspaceDocument> {
+    const featureKey = (feature || '').trim().toLowerCase();
+    if (!featureKey) {
+      throw new ForbiddenException('A valid platform feature key is required.');
+    }
+
     const query = this.workspaceModel.findById(workspaceId);
-    const workspace = await (query && typeof query.exec === 'function' ? query.exec() : query);
+    const workspace = await (query && typeof (query as any).exec === 'function'
+      ? (query as any).exec()
+      : query);
+
     if (!workspace) {
       throw new NotFoundException(`Workspace '${workspaceId}' not found.`);
     }
 
-    const isInactive = workspace.active === false;
-    if (isInactive) {
+    if (workspace.active === false) {
       throw new ForbiddenException('Workspace account is inactive. Please contact support.');
     }
 
-    const planId = (workspace.plan || 'free').toLowerCase();
-    let isAllowed = false;
-    let planDisplayName = planId;
-
-    if (this.planModel) {
-      try {
-        const planDoc = await this.planModel.findOne({ planId }).exec();
-        if (planDoc) {
-          planDisplayName = planDoc.name || planId;
-          const targetKey = FEATURE_FLAG_MAP[feature];
-          isAllowed = Boolean(planDoc.features?.[targetKey]);
-        } else {
-          isAllowed = planId !== 'free';
-        }
-      } catch (err: any) {
-        this.logger.warn(`[SubscriptionLock] Failed to lookup plan '${planId}': ${err.message}`);
-        isAllowed = planId !== 'free';
-      }
-    } else {
-      isAllowed = planId !== 'free';
+    if (!this.planModel) {
+      this.logger.error(
+        `[SubscriptionLock] SubscriptionPlan model unavailable; failing closed for '${featureKey}'.`,
+      );
+      throw new ServiceUnavailableException(
+        'Subscription entitlement verification is temporarily unavailable.',
+      );
     }
 
-    if (!isAllowed) {
-      const featureLabel = FEATURE_NAMES[feature] || feature;
-      this.logger.warn(`[SubscriptionLock] Denied '${feature}' access for workspace ${workspaceId} on plan '${planId}'`);
+    const planId = (workspace.plan || 'free').toLowerCase();
+    let planDoc: SubscriptionPlanDocument | null = null;
+    try {
+      const planQuery = this.planModel.findOne({ planId });
+      planDoc = await (planQuery && typeof (planQuery as any).exec === 'function'
+        ? (planQuery as any).exec()
+        : planQuery);
+    } catch (err: any) {
+      this.logger.error(
+        `[SubscriptionLock] DB lookup failed for plan '${planId}' (failing closed): ${err.message}`,
+      );
+      throw new ServiceUnavailableException(
+        'Unable to verify subscription plan entitlements. Please try again shortly.',
+      );
+    }
+
+    if (!planDoc) {
+      this.logger.warn(
+        `[SubscriptionLock] Plan '${planId}' not found for workspace ${workspaceId}; failing closed.`,
+      );
       throw new ForbiddenException(
-        `${featureLabel} is not available on your current plan (${planDisplayName}). Please upgrade your subscription tier to unlock this feature.`
+        `Your workspace subscription plan (${planId}) could not be verified. Please contact support or update your plan.`,
+      );
+    }
+
+    const planDisplayName = planDoc.name || planId;
+    if (planDoc.isActive === false) {
+      throw new ForbiddenException(
+        `Your current subscription plan (${planDisplayName}) is no longer active. Please switch to an active plan.`,
+      );
+    }
+
+    const featureDef = await this.lookupFeatureDefinition(featureKey);
+    const featureLabel = featureDef?.name || featureKey.replace(/_/g, ' ');
+
+    if (featureDef && featureDef.isActive === false) {
+      this.logger.warn(
+        `[SubscriptionLock] Denied globally disabled feature '${featureKey}' for workspace ${workspaceId}.`,
+      );
+      throw new ForbiddenException(
+        `${featureLabel} is currently disabled on this platform.`,
+      );
+    }
+
+    const isAllowed = this.resolvePlanEntitlement(planDoc, featureKey);
+
+    if (!isAllowed) {
+      this.logger.warn(
+        `[SubscriptionLock] Denied '${featureKey}' access for workspace ${workspaceId} on plan '${planId}'`,
+      );
+      throw new ForbiddenException(
+        `${featureLabel} is not available on your current plan (${planDisplayName}). Please upgrade your subscription tier to unlock this feature.`,
       );
     }
 
@@ -91,9 +188,9 @@ export class SubscriptionLockService {
 
   /**
    * Non-throwing check for background workers, event listeners, or debouncers.
-   * Returns true if workspace has access to the feature, false otherwise.
+   * Returns true if workspace has access to the feature, false otherwise (fails closed).
    */
-  async hasFeatureAccess(workspaceId: string, feature: PlatformFeature): Promise<boolean> {
+  async hasFeatureAccess(workspaceId: string, feature: string): Promise<boolean> {
     try {
       await this.assertFeatureAccess(workspaceId, feature);
       return true;

@@ -1,7 +1,11 @@
-import { IsNumber, IsOptional } from 'class-validator';
+import { IsNumber, IsOptional, IsString } from 'class-validator';
 
 export class RazorpayOrderDto {
   @IsNumber()
   @IsOptional()
-  amount?: number = 3999;
+  amount?: number;
+
+  @IsString()
+  @IsOptional()
+  plan?: string;
 }

@@ -1,3 +1,12 @@
+jest.mock('@notifyiq/config', () => ({
+  env: {
+    JWT_SECRET: 'test-secret',
+    GEMINI_API_KEY: 'test-gemini-key',
+    META_API_VERSION: 'v21.0',
+    CLIENT_URL: 'http://localhost:5173',
+  },
+}));
+
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
 import { RagService } from './rag.service.js';

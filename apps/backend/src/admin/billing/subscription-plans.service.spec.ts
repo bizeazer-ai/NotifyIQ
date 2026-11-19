@@ -1,7 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
-import { NotFoundException, ConflictException } from '@nestjs/common';
+import { NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { SubscriptionPlansService, DEFAULT_SUBSCRIPTION_PLANS } from './subscription-plans.service.js';
+import { DEFAULT_SUBSCRIPTION_PLANS as CONSTANT_PLANS } from './constants/subscription-plans.constant.js';
 import { SubscriptionPlan } from '../../database/schemas/subscription-plan.schema.js';
 
 describe('SubscriptionPlansService', () => {
@@ -156,6 +157,96 @@ describe('SubscriptionPlansService', () => {
       const result = await service.togglePlan('growth');
       expect(result.isActive).toBe(false);
       expect(mockPlan.save).toHaveBeenCalled();
+    });
+  });
+
+  describe('Sprint 2: External Constants, Multi-Currency Pricing & Dynamic Entitlements', () => {
+    it('should source DEFAULT_SUBSCRIPTION_PLANS from dedicated constant file with currencyPricing and entitlements', () => {
+      expect(DEFAULT_SUBSCRIPTION_PLANS).toBe(CONSTANT_PLANS);
+      const growth = CONSTANT_PLANS.find((p) => p.planId === 'growth');
+      expect(growth?.currencyPricing?.INR).toEqual({ monthly: 3999, yearly: 38390 });
+      expect(growth?.currencyPricing?.EUR).toEqual({ monthly: 45, yearly: 432 });
+      expect(growth?.entitlements?.broadcasting).toBe(true);
+      expect(growth?.entitlements?.custom_branding).toBe(false);
+    });
+
+    it('should persist arbitrary ISO-4217 currencies and custom dynamic entitlements on createPlan', async () => {
+      planModel.findOne.mockResolvedValue(null);
+      planModel.create.mockImplementation((doc: any) => Promise.resolve(doc));
+
+      const created = await service.createPlan({
+        planId: 'global-pro',
+        name: 'Global Pro',
+        aiMonthlyTokenLimit: 1_000_000,
+        currencyPricing: {
+          eur: { monthly: 79, yearly: 790 },
+          jpy: { monthly: 12000, yearly: 120000 },
+        },
+        entitlements: {
+          broadcasting: true,
+          whatsapp_voice_ai: true,
+        },
+      });
+
+      expect(created.currencyPricing).toEqual({
+        EUR: { monthly: 79, yearly: 790 },
+        JPY: { monthly: 12000, yearly: 120000 },
+      });
+      expect(created.entitlements).toEqual(
+        expect.objectContaining({
+          broadcasting: true,
+          whatsapp_voice_ai: true,
+        }),
+      );
+      expect(created.features.broadcasting).toBe(true);
+    });
+
+    it('should reject invalid ISO-4217 currency codes in currencyPricing', async () => {
+      planModel.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.createPlan({
+          planId: 'bad-currency',
+          name: 'Bad Currency',
+          aiMonthlyTokenLimit: 1000,
+          currencyPricing: {
+            DOLLARS: { monthly: 10, yearly: 100 },
+          },
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should sync entitlements bidirectionally when updating features or entitlements', async () => {
+      const mockPlan: any = {
+        planId: 'growth',
+        name: 'Growth',
+        currencyPricing: { INR: { monthly: 3999, yearly: 38390 } },
+        features: { broadcasting: true, autoReply: false },
+        entitlements: { broadcasting: true, auto_reply: false },
+        markModified: jest.fn(),
+        save: jest.fn().mockResolvedValue(undefined),
+      };
+      planModel.findOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(mockPlan),
+      });
+
+      await service.updatePlan('growth', {
+        currencyPricing: {
+          INR: { monthly: 4499, yearly: 44990 },
+          GBP: { monthly: 42, yearly: 420 },
+        },
+        entitlements: {
+          auto_reply: true,
+          custom_crm_sync: true,
+        },
+      });
+
+      expect(mockPlan.priceMonthlyInr).toBe(4499);
+      expect(mockPlan.currencyPricing.GBP).toEqual({ monthly: 42, yearly: 420 });
+      expect(mockPlan.features.autoReply).toBe(true);
+      expect(mockPlan.entitlements.custom_crm_sync).toBe(true);
+      expect(mockPlan.markModified).toHaveBeenCalledWith('currencyPricing');
+      expect(mockPlan.markModified).toHaveBeenCalledWith('entitlements');
     });
   });
 });

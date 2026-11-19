@@ -1,7 +1,14 @@
-import { Injectable, BadRequestException, NotFoundException, Logger, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  NotFoundException,
+  ServiceUnavailableException,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import Stripe from 'stripe';
+import type Stripe from 'stripe';
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import { env } from '@notifyiq/config';
@@ -12,6 +19,15 @@ import { Message, MessageDocument } from '../database/schemas/message.schema.js'
 import { SubscriptionPlan, SubscriptionPlanDocument } from '../database/schemas/subscription-plan.schema.js';
 import { Coupon, CouponDocument } from '../database/schemas/coupon.schema.js';
 import { Invoice, InvoiceDocument, InvoiceCounter, InvoiceCounterDocument } from '../database/schemas/invoice.schema.js';
+import { StripeClientService } from '../common/services/stripe-client.service.js';
+import {
+  normalizeCurrency,
+  toMinorUnits,
+  fromMinorUnits,
+  isIndianTaxJurisdiction,
+  isRazorpayCurrencySupported,
+  formatCurrencyAmount,
+} from '../common/utils/currency.util.js';
 
 export const PLAN_TIER_RANK: Record<string, number> = {
   free: 0,
@@ -33,6 +49,7 @@ export class BillingService {
     @Optional() @InjectModel(Coupon.name) private readonly couponModel?: Model<CouponDocument>,
     @Optional() @InjectModel(Invoice.name) private readonly invoiceModel?: Model<InvoiceDocument>,
     @Optional() @InjectModel(InvoiceCounter.name) private readonly invoiceCounterModel?: Model<InvoiceCounterDocument>,
+    @Optional() private readonly stripeClientService?: StripeClientService,
   ) {}
 
   async getPublicPlans(): Promise<SubscriptionPlanDocument[]> {
@@ -45,33 +62,164 @@ export class BillingService {
     return [] as any;
   }
 
+  /**
+   * Strictly resolves admin-configured pricing for a plan in the workspace's ISO-4217 currency.
+   * ZERO silent fallbacks: throws NotFoundException if plan is missing, or BadRequestException
+   * if the plan is inactive or if Admin has not configured pricing for the requested currency.
+   */
+  async resolvePlanPrice(
+    planId: string,
+    currency: string,
+    billingCycle: 'monthly' | 'yearly' = 'monthly',
+  ): Promise<{
+    plan: SubscriptionPlanDocument;
+    currency: string;
+    billingCycle: 'monthly' | 'yearly';
+    amount: number;
+  }> {
+    const normalizedPlanId = (planId || '').trim().toLowerCase();
+    if (!normalizedPlanId) {
+      throw new BadRequestException('Subscription plan ID is required.');
+    }
+    const normalizedCurrency = normalizeCurrency(currency);
+
+    if (!this.planModel) {
+      throw new ServiceUnavailableException(
+        'Subscription plan catalog is unavailable. Cannot resolve pricing.',
+      );
+    }
+
+    const plan = await this.planModel.findOne({ planId: normalizedPlanId }).exec();
+    if (!plan) {
+      throw new NotFoundException(`Subscription plan '${normalizedPlanId}' not found.`);
+    }
+    if (plan.isActive === false) {
+      throw new BadRequestException(`Subscription plan '${normalizedPlanId}' is currently inactive.`);
+    }
+
+    const dynamicEntry = plan.currencyPricing?.[normalizedCurrency];
+    if (dynamicEntry !== undefined && dynamicEntry !== null) {
+      const price = billingCycle === 'yearly' ? dynamicEntry.yearly : dynamicEntry.monthly;
+      if (price !== undefined && price !== null && Number.isFinite(Number(price)) && Number(price) >= 0) {
+        return {
+          plan,
+          currency: normalizedCurrency,
+          billingCycle,
+          amount: Number(price),
+        };
+      }
+    }
+
+    // Legacy compatibility only for unmigrated plan docs that have not populated currencyPricing yet
+    const hasDynamicMap = Boolean(plan.currencyPricing && Object.keys(plan.currencyPricing).length > 0);
+    if (!hasDynamicMap) {
+      if (normalizedCurrency === 'INR') {
+        const legacyPrice = billingCycle === 'yearly' ? plan.priceYearlyInr : plan.priceMonthlyInr;
+        if (legacyPrice !== undefined && legacyPrice !== null && Number.isFinite(Number(legacyPrice)) && Number(legacyPrice) >= 0) {
+          return { plan, currency: 'INR', billingCycle, amount: Number(legacyPrice) };
+        }
+      } else if (normalizedCurrency === 'USD') {
+        const legacyPrice = billingCycle === 'yearly' ? plan.priceYearlyUsd : plan.priceMonthlyUsd;
+        if (legacyPrice !== undefined && legacyPrice !== null && Number.isFinite(Number(legacyPrice)) && Number(legacyPrice) >= 0) {
+          return { plan, currency: 'USD', billingCycle, amount: Number(legacyPrice) };
+        }
+      }
+    }
+
+    throw new BadRequestException(
+      `Pricing for plan '${normalizedPlanId}' is not configured for currency '${normalizedCurrency}'. Please contact support or select a supported workspace currency.`,
+    );
+  }
+
+  /**
+   * Retrieves plan pricing metadata strictly from the database (zero hardcoded price fallbacks).
+   */
   async getPlanPricing(planId: string): Promise<{
     priceMonthlyInr: number;
     priceMonthlyUsd: number;
     priceYearlyInr: number;
     priceYearlyUsd: number;
+    currencyPricing: Record<string, { monthly: number; yearly: number }>;
   }> {
-    if (this.planModel) {
-      try {
-        const plan = await this.planModel.findOne({ planId: (planId || 'growth').toLowerCase() }).exec();
-        if (plan) {
-          return {
-            priceMonthlyInr: plan.priceMonthlyInr,
-            priceMonthlyUsd: plan.priceMonthlyUsd,
-            priceYearlyInr: plan.priceYearlyInr,
-            priceYearlyUsd: plan.priceYearlyUsd,
-          };
-        }
-      } catch (err: any) {
-        this.logger.warn(`[BillingService] Failed to load plan pricing for ${planId}: ${err.message}`);
-      }
+    if (!this.planModel) {
+      throw new ServiceUnavailableException('Subscription plan catalog is unavailable.');
     }
-    const isEnterprise = (planId || '').toLowerCase() === 'enterprise';
+    const normalizedPlanId = (planId || '').trim().toLowerCase();
+    const plan = await this.planModel.findOne({ planId: normalizedPlanId }).exec();
+    if (!plan) {
+      throw new NotFoundException(`Subscription plan '${normalizedPlanId}' not found.`);
+    }
+    if (plan.isActive === false) {
+      throw new BadRequestException(`Subscription plan '${normalizedPlanId}' is currently inactive.`);
+    }
     return {
-      priceMonthlyInr: isEnterprise ? 14999 : 3999,
-      priceMonthlyUsd: isEnterprise ? 199 : 49,
-      priceYearlyInr: isEnterprise ? 143990 : 38390,
-      priceYearlyUsd: isEnterprise ? 1910 : 470,
+      priceMonthlyInr: plan.currencyPricing?.INR?.monthly ?? plan.priceMonthlyInr,
+      priceMonthlyUsd: plan.currencyPricing?.USD?.monthly ?? plan.priceMonthlyUsd,
+      priceYearlyInr: plan.currencyPricing?.INR?.yearly ?? plan.priceYearlyInr,
+      priceYearlyUsd: plan.currencyPricing?.USD?.yearly ?? plan.priceYearlyUsd,
+      currencyPricing: plan.currencyPricing || {},
+    };
+  }
+
+  /**
+   * Computes GST breakdown driven strictly by buyer tax jurisdiction (workspace.billingDetails.country),
+   * never by payment gateway selection.
+   */
+  calculateTaxBreakdown(
+    taxableBase: number,
+    currency: string,
+    workspace: WorkspaceDocument,
+  ): {
+    isDomesticIndia: boolean;
+    gstRate: string;
+    gstAmount: number;
+    cgstAmount: number;
+    sgstAmount: number;
+    igstAmount: number;
+    totalAmount: number;
+  } {
+    const code = normalizeCurrency(currency);
+    const isDomesticIndia = isIndianTaxJurisdiction(workspace.billingDetails?.country, code);
+    if (!isDomesticIndia) {
+      return {
+        isDomesticIndia: false,
+        gstRate: '0%',
+        gstAmount: 0,
+        cgstAmount: 0,
+        sgstAmount: 0,
+        igstAmount: 0,
+        totalAmount: taxableBase,
+      };
+    }
+
+    // Section 170 CGST Act: Tax amount rounded off to nearest whole rupee for INR; 2-decimal precision for other currencies
+    const rawGst = taxableBase * 0.18;
+    const gstAmount = code === 'INR' ? Math.round(rawGst) : Math.round(rawGst * 100) / 100;
+
+    const buyerState = (workspace.billingDetails?.state || '').toLowerCase();
+    let cgstAmount = 0;
+    let sgstAmount = 0;
+    let igstAmount = 0;
+
+    if (buyerState.includes('haryana')) {
+      cgstAmount = code === 'INR' ? Math.round(gstAmount / 2) : Math.round((gstAmount / 2) * 100) / 100;
+      sgstAmount =
+        code === 'INR' ? gstAmount - cgstAmount : Math.round((gstAmount - cgstAmount) * 100) / 100;
+    } else {
+      igstAmount = gstAmount;
+    }
+
+    const totalAmount =
+      code === 'INR' ? taxableBase + gstAmount : Math.round((taxableBase + gstAmount) * 100) / 100;
+
+    return {
+      isDomesticIndia: true,
+      gstRate: '18%',
+      gstAmount,
+      cgstAmount,
+      sgstAmount,
+      igstAmount,
+      totalAmount,
     };
   }
 
@@ -264,13 +412,16 @@ export class BillingService {
         Math.ceil((new Date(workspace.currentPeriodEnd!).getTime() - now.getTime()) / (24 * 60 * 60 * 1000)),
       );
 
-      const oldPricing = await this.getPlanPricing(workspace.plan);
-      const newPricing = await this.getPlanPricing(targetPlan);
-      const oldDailyRate = (oldPricing.priceMonthlyInr || 3999) / 30;
-      const newDailyRate = (newPricing.priceMonthlyInr || 14999) / 30;
+      const workspaceCurrency = normalizeCurrency(workspace.currency || 'INR');
+      const [oldResolved, newResolved] = await Promise.all([
+        this.resolvePlanPrice(workspace.plan, workspaceCurrency, 'monthly'),
+        this.resolvePlanPrice(targetPlan, workspaceCurrency, 'monthly'),
+      ]);
+      const oldDailyRate = oldResolved.amount / 30;
+      const newDailyRate = newResolved.amount / 30;
 
       const unusedValue = remainingDays * oldDailyRate;
-      const bonusDays = Math.floor(unusedValue / (newDailyRate || 1));
+      const bonusDays = newDailyRate > 0 ? Math.floor(unusedValue / newDailyRate) : 0;
       const bonusMs = bonusDays * 24 * 60 * 60 * 1000;
 
       const periodStart = now;
@@ -300,8 +451,13 @@ export class BillingService {
     };
   }
 
-  createStripeClient(apiKey: string): Stripe {
-    return new Stripe(apiKey, { apiVersion: '2025-01-27.acacia' as any });
+  createStripeClient(_apiKey?: string): Stripe {
+    if (!this.stripeClientService) {
+      throw new ServiceUnavailableException(
+        'Stripe client service is not initialized.',
+      );
+    }
+    return this.stripeClientService.getClient();
   }
 
   getRazorpayClient(keyId: string, keySecret: string): any {
@@ -1148,14 +1304,21 @@ export class BillingService {
       await workspace.save();
     }
 
-    const pricing = await this.getPlanPricing(plan);
-    const baseAmount = pricing.priceMonthlyInr;
+    const currency = normalizeCurrency(workspace.currency || 'INR');
+    if (!isRazorpayCurrencySupported(currency)) {
+      throw new BadRequestException(
+        `Razorpay does not support currency '${currency}'. Please use Stripe for ${currency} checkout or update your workspace currency.`,
+      );
+    }
 
-    // GST Statutory Rule: Apply coupon discount first, then compute 18% GST on taxable base
+    const resolvedPrice = await this.resolvePlanPrice(plan, currency, 'monthly');
+    const baseAmount = resolvedPrice.amount;
+
+    // GST Statutory Rule (Section 15(3)(a) CGST Act): Apply coupon discount first, then compute GST by jurisdiction
     let discountAmount = 0;
     let appliedCouponCode: string | undefined = undefined;
     if (dto.couponCode) {
-      const couponValidation = await this.validateCoupon(dto.couponCode, plan, 'INR');
+      const couponValidation = await this.validateCoupon(dto.couponCode, plan, currency);
       if (couponValidation.discountType === 'percentage') {
         discountAmount = Math.round(((baseAmount * couponValidation.discountAmount) / 100) * 100) / 100;
       } else {
@@ -1166,10 +1329,9 @@ export class BillingService {
     }
 
     const taxableBase = Math.max(0, Math.round((baseAmount - discountAmount) * 100) / 100);
-    // Section 170 CGST Act: Tax amount rounded off to nearest whole rupee
-    const gstAmount = Math.round(taxableBase * 0.18);
-    const totalAmountInr = taxableBase + gstAmount;
-    const totalAmountPaise = Math.round(totalAmountInr * 100);
+    const tax = this.calculateTaxBreakdown(taxableBase, currency, workspace);
+    const gstAmount = tax.gstAmount;
+    const totalAmountMinor = toMinorUnits(tax.totalAmount, currency);
 
     let selectedMethodRaw: any = null;
     if (dto.paymentMethodId) {
@@ -1191,17 +1353,18 @@ export class BillingService {
         const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
         customerId = await this.ensureRazorpayCustomer(razorpay, workspace);
         const order = await razorpay.orders.create({
-          amount: totalAmountPaise,
-          currency: 'INR',
+          amount: totalAmountMinor,
+          currency,
           receipt: `rcpt_${Date.now()}`,
           notes: {
             workspaceId,
             plan,
+            currency,
             couponCode: appliedCouponCode || '',
             discountAmount: discountAmount.toString(),
             taxableBase: taxableBase.toString(),
             hsn: '998314',
-            gstRate: '18%',
+            gstRate: tax.gstRate,
             purpose: 'subscription_payment',
             paymentMethodId: selectedMethodRaw?.id || '',
             companyName: (workspace.billingDetails?.companyName || workspace.name || '').slice(0, 40),
@@ -1228,12 +1391,12 @@ export class BillingService {
 
     return {
       orderId,
-      amount: totalAmountPaise,
+      amount: totalAmountMinor,
       baseAmount,
       discountAmount,
       taxableBase,
       gstAmount,
-      currency: 'INR',
+      currency,
       keyId: keyId || 'rzp_test_mockkey123',
       customerId,
       plan,
@@ -1252,7 +1415,9 @@ export class BillingService {
         method: resolvedMethodType,
         vpa: selectedMethodRaw?.type === 'upi' ? selectedMethodRaw.upiId || undefined : undefined,
       },
-      message: 'Razorpay checkout order prepared with 18% GST calculation.',
+      message: tax.isDomesticIndia
+        ? `Razorpay checkout order prepared in ${currency} with 18% GST calculation.`
+        : `Razorpay checkout order prepared in ${currency} (0% Export of Services).`,
     };
   }
 
@@ -1270,6 +1435,8 @@ export class BillingService {
     paymentIntentId: string;
     publishableKey: string;
     amount: number;
+    baseAmount?: number;
+    gstAmount?: number;
     currency: string;
     plan: string;
     status?: string;
@@ -1291,26 +1458,29 @@ export class BillingService {
       await workspace.save();
     }
 
-    const apiKey = env.STRIPE_API_KEY;
-    const isMock = process.env.MOCK_SERVICES === 'true' || !apiKey;
-    const pricing = await this.getPlanPricing(plan);
-    const baseAmountUsd = pricing.priceMonthlyUsd || 49;
+    const currency = normalizeCurrency(workspace.currency || 'USD');
+    const resolvedPrice = await this.resolvePlanPrice(plan, currency, 'monthly');
+    const baseAmount = resolvedPrice.amount;
 
-    let discountAmountUsd = 0;
+    let discountAmount = 0;
     let appliedCouponCode: string | undefined = undefined;
     if (couponCode) {
-      const couponValidation = await this.validateCoupon(couponCode, plan, 'USD');
+      const couponValidation = await this.validateCoupon(couponCode, plan, currency);
       if (couponValidation.discountType === 'percentage') {
-        discountAmountUsd = Math.round(((baseAmountUsd * couponValidation.discountAmount) / 100) * 100) / 100;
+        discountAmount = Math.round(((baseAmount * couponValidation.discountAmount) / 100) * 100) / 100;
       } else {
-        discountAmountUsd = Math.round(couponValidation.discountAmount * 100) / 100;
+        discountAmount = Math.round(couponValidation.discountAmount * 100) / 100;
       }
-      discountAmountUsd = Math.min(baseAmountUsd, discountAmountUsd);
+      discountAmount = Math.min(baseAmount, discountAmount);
       appliedCouponCode = couponValidation.code;
     }
 
-    const taxableBaseUsd = Math.max(0, Math.round((baseAmountUsd - discountAmountUsd) * 100) / 100);
-    const priceAmount = Math.round(taxableBaseUsd * 100); // in cents
+    const taxableBase = Math.max(0, Math.round((baseAmount - discountAmount) * 100) / 100);
+    const tax = this.calculateTaxBreakdown(taxableBase, currency, workspace);
+    const amountMinorUnits = toMinorUnits(tax.totalAmount, currency);
+
+    const apiKey = (env as any).STRIPE_SECRET_KEY || env.STRIPE_API_KEY;
+    const isMock = process.env.MOCK_SERVICES === 'true' || !apiKey;
 
     if (isMock) {
       return {
@@ -1318,13 +1488,15 @@ export class BillingService {
         paymentIntentId: `pi_mock_${Date.now()}`,
         status: 'requires_confirmation',
         publishableKey: env.STRIPE_PUBLISHABLE_KEY || env.STRIPE_PUBLISHABLE_LEY || 'pk_test_mock_123',
-        amount: priceAmount / 100,
-        currency: 'USD',
+        amount: tax.totalAmount,
+        baseAmount,
+        gstAmount: tax.gstAmount,
+        currency,
         plan,
         customerId: workspace.stripeCustomerId || 'cus_mock_123',
         paymentMethodId: null,
         couponCode: appliedCouponCode,
-        discountAmount: discountAmountUsd,
+        discountAmount,
       };
     }
 
@@ -1340,8 +1512,8 @@ export class BillingService {
       }
 
       const intentParams: Stripe.PaymentIntentCreateParams = {
-        amount: priceAmount,
-        currency: 'usd',
+        amount: amountMinorUnits,
+        currency: currency.toLowerCase(),
         customer: customerId,
         payment_method_types: ['card'],
         description: `NotifyIQ ${plan.toUpperCase()} Plan Subscription`,
@@ -1349,9 +1521,12 @@ export class BillingService {
         metadata: {
           workspaceId,
           plan,
+          currency,
           couponCode: appliedCouponCode || '',
-          discountAmount: discountAmountUsd.toFixed(2),
-          taxableBase: taxableBaseUsd.toFixed(2),
+          discountAmount: discountAmount.toFixed(2),
+          taxableBase: taxableBase.toFixed(2),
+          gstRate: tax.gstRate,
+          gstAmount: tax.gstAmount.toFixed(2),
           companyName: workspace.billingDetails?.companyName || workspace.name || '',
           billingEmail: workspace.billingDetails?.billingEmail || '',
           taxId: workspace.billingDetails?.taxId || '',
@@ -1375,11 +1550,15 @@ export class BillingService {
         paymentIntentId: paymentIntent.id,
         status: paymentIntent.status,
         publishableKey: env.STRIPE_PUBLISHABLE_KEY || env.STRIPE_PUBLISHABLE_LEY || '',
-        amount: priceAmount / 100,
-        currency: 'USD',
+        amount: tax.totalAmount,
+        baseAmount,
+        gstAmount: tax.gstAmount,
+        currency,
         plan,
         customerId,
         paymentMethodId: selectedSavedMethod?.stripePaymentMethodId || null,
+        couponCode: appliedCouponCode,
+        discountAmount,
       };
     } catch (err: any) {
       this.logger.error(`[BillingService] Stripe PaymentIntent creation failed: ${err.message}`);
@@ -1447,7 +1626,7 @@ export class BillingService {
 
     const discountAmount = params.discountAmount || 0;
     const taxableAmount = params.taxableAmount ?? Math.max(0, params.baseAmount - discountAmount);
-    const isIndia = (params.currency === 'INR') || (params.workspace.billingDetails?.country?.toLowerCase() === 'india');
+    const isIndia = isIndianTaxJurisdiction(params.workspace.billingDetails?.country, params.currency);
     const gstRate = params.gstRate || (isIndia ? '18%' : '0%');
 
     let cgstAmount = params.cgstAmount || 0;
@@ -1455,14 +1634,10 @@ export class BillingService {
     let igstAmount = params.igstAmount || 0;
 
     if (isIndia && gstRate === '18%' && !cgstAmount && !sgstAmount && !igstAmount) {
-      const calculatedGst = Math.round(taxableAmount * 0.18);
-      const buyerState = (params.workspace.billingDetails?.state || '').toLowerCase();
-      if (buyerState.includes('haryana')) {
-        cgstAmount = Math.round(calculatedGst / 2);
-        sgstAmount = calculatedGst - cgstAmount;
-      } else {
-        igstAmount = calculatedGst;
-      }
+      const tax = this.calculateTaxBreakdown(taxableAmount, params.currency, params.workspace);
+      cgstAmount = tax.cgstAmount;
+      sgstAmount = tax.sgstAmount;
+      igstAmount = tax.igstAmount;
     }
 
     const sellerDetails = {
@@ -1578,12 +1753,15 @@ export class BillingService {
     const workspace = await this.workspaceModel.findById(workspaceId);
     if (!workspace) throw new NotFoundException('Workspace not found');
 
-    const apiKey = env.STRIPE_API_KEY;
+    const apiKey = (env as any).STRIPE_SECRET_KEY || env.STRIPE_API_KEY;
     const isMock = process.env.MOCK_SERVICES === 'true' || !apiKey || dto.paymentIntentId.startsWith('pi_mock_');
 
     let plan = dto.plan || 'growth';
-    let amount = plan === 'enterprise' ? 199 : 49;
-    let currency = 'USD';
+    const workspaceCurrency = normalizeCurrency(workspace.currency || 'USD');
+    let currency = workspaceCurrency;
+    let amount = 0;
+    let baseAmount = 0;
+    let taxableAmount = 0;
     let stripePaymentMethodLabel = 'Stripe In-App Payment';
     let pmToUpsert: any = null;
     let appliedCouponCode: string | null = null;
@@ -1612,16 +1790,19 @@ export class BillingService {
           }
         }
 
+        const piCurrency = pi.currency ? normalizeCurrency(pi.currency) : workspaceCurrency;
+
         // 2. STATE: requires_action -> 3D Secure / SCA Challenge required
         if (pi.status === 'requires_action') {
+          const actionAmount = pi.amount ? fromMinorUnits(pi.amount, piCurrency) : 0;
           return {
             success: false,
             requiresAction: true,
             clientSecret: pi.client_secret || '',
             transactionId: pi.id,
             plan: pi.metadata?.plan || dto.plan || 'growth',
-            amount: pi.amount ? pi.amount / 100 : amount,
-            currency: pi.currency?.toUpperCase() || currency,
+            amount: actionAmount,
+            currency: piCurrency,
             message: 'Additional 3D Secure authentication required',
           };
         }
@@ -1642,10 +1823,19 @@ export class BillingService {
         }
 
         plan = pi.metadata?.plan || dto.plan || 'growth';
-        currency = pi.currency?.toUpperCase() || 'USD';
-        amount = pi.amount ? pi.amount / 100 : plan === 'enterprise' ? 199 : 49;
+        currency = piCurrency;
+        if (!pi.amount) {
+          const resolved = await this.resolvePlanPrice(plan, currency, 'monthly');
+          const resolvedTax = this.calculateTaxBreakdown(resolved.amount, currency, workspace);
+          amount = resolvedTax.totalAmount;
+        } else {
+          amount = fromMinorUnits(pi.amount, currency);
+        }
         appliedCouponCode = pi.metadata?.couponCode || null;
         discountAmount = Number(pi.metadata?.discountAmount || 0);
+        const metaTaxable = Number(pi.metadata?.taxableBase || 0);
+        taxableAmount = metaTaxable > 0 ? metaTaxable : amount;
+        baseAmount = taxableAmount + discountAmount;
 
         if (appliedCouponCode) {
           await this.redeemCoupon(appliedCouponCode, dto.paymentIntentId);
@@ -1673,16 +1863,24 @@ export class BillingService {
           };
         }
       } catch (err: any) {
-        if (err instanceof BadRequestException) throw err;
+        if (err instanceof BadRequestException || err instanceof NotFoundException) throw err;
         this.logger.error(`[BillingService] Stripe payment confirmation error: ${err.message}`);
         throw new BadRequestException(`Stripe confirmation failed: ${err.message}`);
       }
+    } else {
+      const resolved = await this.resolvePlanPrice(plan, currency, 'monthly');
+      baseAmount = resolved.amount;
+      taxableAmount = resolved.amount;
+      const mockTax = this.calculateTaxBreakdown(taxableAmount, currency, workspace);
+      amount = mockTax.totalAmount;
     }
+
+    const tax = this.calculateTaxBreakdown(taxableAmount, currency, workspace);
 
     const { periodStart, periodEnd, isUpgrade, isExtension, bonusDays, message: periodMsg } =
       await this.calculateSubscriptionPeriod(workspaceId, plan);
 
-    // Persist workspace plan activation using resilient save with retry
+    // Persist workspace plan activation without mutating authoritative workspace.currency
     try {
       await this.saveWorkspaceWithRetry(workspaceId, (ws) => {
         if (pmToUpsert) {
@@ -1690,7 +1888,6 @@ export class BillingService {
           this.upsertPaymentMethod(ws, pmToUpsert);
         }
         ws.plan = plan;
-        ws.currency = currency;
         ws.active = true;
         ws.subscriptionStatus = 'active';
         ws.currentPeriodStart = periodStart;
@@ -1704,7 +1901,6 @@ export class BillingService {
         {
           $set: {
             plan,
-            currency,
             active: true,
             subscriptionStatus: 'active',
             currentPeriodStart: periodStart,
@@ -1722,10 +1918,13 @@ export class BillingService {
       billingPeriodStart: periodStart,
       billingPeriodEnd: periodEnd,
       currency,
-      baseAmount: amount + discountAmount,
+      baseAmount,
       discountAmount,
-      taxableAmount: amount,
-      gstRate: '0%',
+      taxableAmount,
+      gstRate: tax.gstRate,
+      cgstAmount: tax.cgstAmount,
+      sgstAmount: tax.sgstAmount,
+      igstAmount: tax.igstAmount,
       totalAmount: amount,
       paymentGateway: 'stripe',
       paymentId: dto.paymentIntentId,
@@ -1746,7 +1945,9 @@ export class BillingService {
       plan,
       amount,
       currency,
-      message: periodMsg || `Payment of $${amount} successfully confirmed via Stripe! Workspace active on ${plan.toUpperCase()} plan.`,
+      message:
+        periodMsg ||
+        `Payment of ${formatCurrencyAmount(amount, currency)} successfully confirmed via Stripe! Workspace active on ${plan.toUpperCase()} plan.`,
     };
   }
 
@@ -1771,11 +1972,16 @@ export class BillingService {
       await workspace.save();
     }
 
-    const apiKey = env.STRIPE_API_KEY;
+    const currency = normalizeCurrency(workspace.currency || 'USD');
+    const resolved = await this.resolvePlanPrice(plan, currency, 'monthly');
+    const tax = this.calculateTaxBreakdown(resolved.amount, currency, workspace);
+    const priceAmountMinor = toMinorUnits(tax.totalAmount, currency);
+
+    const apiKey = (env as any).STRIPE_SECRET_KEY || env.STRIPE_API_KEY;
     const isMock = process.env.MOCK_SERVICES === 'true' || !apiKey;
 
     if (isMock) {
-      this.logger.log(`[BillingService] Mock Stripe Checkout session generated for workspace ${workspaceId}`);
+      this.logger.log(`[BillingService] Mock Stripe Checkout session generated for workspace ${workspaceId} in ${currency}`);
       return {
         checkoutUrl: `https://checkout.stripe.com/c/pay/mock_session_${Date.now()}`,
         sessionId: `cs_mock_${Date.now()}`,
@@ -1785,8 +1991,6 @@ export class BillingService {
     try {
       const stripe = this.createStripeClient(apiKey);
       const customerId = await this.ensureStripeCustomer(stripe, workspace);
-      const pricing = await this.getPlanPricing(plan);
-      const priceAmount = (pricing.priceMonthlyUsd || 49) * 100;
 
       const session = await stripe.checkout.sessions.create({
         customer: customerId,
@@ -1795,12 +1999,12 @@ export class BillingService {
         line_items: [
           {
             price_data: {
-              currency: 'usd',
+              currency: currency.toLowerCase(),
               product_data: {
                 name: `NotifyIQ ${plan.toUpperCase()} Plan Subscription`,
                 description: 'WhatsApp API Reseller & AI Automation Suite',
               },
-              unit_amount: priceAmount,
+              unit_amount: priceAmountMinor,
               recurring: { interval: 'month' },
             },
             quantity: 1,
@@ -1811,6 +2015,7 @@ export class BillingService {
         metadata: {
           workspaceId,
           plan,
+          currency,
           companyName: workspace.billingDetails?.companyName || workspace.name || '',
           billingEmail: workspace.billingDetails?.billingEmail || '',
           taxId: workspace.billingDetails?.taxId || '',
@@ -1830,30 +2035,42 @@ export class BillingService {
   }
 
   /**
-   * Create Razorpay Order with 18% GST
+   * Create Razorpay Order using the workspace's authoritative currency and tax jurisdiction
    */
   async createRazorpayOrder(
     workspaceId: string,
-    amountInr: number = 3999,
+    amount?: number,
+    plan: string = 'growth',
   ): Promise<{ orderId: string; amount: number; currency: string; keyId: string; gstAmount: number }> {
     const workspace = await this.workspaceModel.findById(workspaceId);
     if (!workspace) throw new NotFoundException('Workspace not found');
+
+    const currency = normalizeCurrency(workspace.currency || 'INR');
+    if (!isRazorpayCurrencySupported(currency)) {
+      throw new BadRequestException(
+        `Razorpay does not support currency '${currency}'. Please use Stripe for ${currency} checkout.`,
+      );
+    }
+
+    const baseAmount =
+      amount !== undefined && amount !== null
+        ? amount
+        : (await this.resolvePlanPrice(plan, currency, 'monthly')).amount;
+
+    const tax = this.calculateTaxBreakdown(baseAmount, currency, workspace);
+    const gstAmount = tax.gstAmount;
+    const totalAmountMinor = toMinorUnits(tax.totalAmount, currency);
 
     const keyId = env.RAZORPAY_KEY_ID;
     const keySecret = env.RAZORPAY_KEY_SECRET;
     const isMock = process.env.MOCK_SERVICES === 'true' || !keyId || !keySecret;
 
-    const baseAmount = amountInr;
-    const gstAmount = Math.round(baseAmount * 0.18);
-    const totalAmountInr = baseAmount + gstAmount;
-    const totalAmountPaise = totalAmountInr * 100;
-
     if (isMock) {
-      this.logger.log(`[BillingService] Mock Razorpay Order created for workspace ${workspaceId}`);
+      this.logger.log(`[BillingService] Mock Razorpay Order created for workspace ${workspaceId} in ${currency}`);
       return {
         orderId: `order_mock_${Date.now()}`,
-        amount: totalAmountPaise,
-        currency: 'INR',
+        amount: totalAmountMinor,
+        currency,
         keyId: keyId || 'rzp_test_mockkey123',
         gstAmount,
       };
@@ -1862,16 +2079,16 @@ export class BillingService {
     try {
       const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
       const order = await razorpay.orders.create({
-        amount: totalAmountPaise,
-        currency: 'INR',
+        amount: totalAmountMinor,
+        currency,
         receipt: `rcpt_${Date.now()}`,
-        notes: { workspaceId, hsn: '998314', gstRate: '18%', purpose: 'subscription_payment' },
+        notes: { workspaceId, plan, currency, hsn: '998314', gstRate: tax.gstRate, purpose: 'subscription_payment' },
       });
 
       return {
         orderId: order.id,
-        amount: totalAmountPaise,
-        currency: 'INR',
+        amount: totalAmountMinor,
+        currency,
         keyId,
         gstAmount,
       };
@@ -2145,17 +2362,26 @@ export class BillingService {
           });
         }
 
-        const rawRazorpayAmount = subscriptionEntity?.charge_amount || paymentEntity?.amount;
-        const razorpayAmount = rawRazorpayAmount ? rawRazorpayAmount / 100 : 4719;
-        const rzpBase = Math.round(razorpayAmount / 1.18);
-        const rzpGst = razorpayAmount - rzpBase;
-
         const targetPlan = notes.plan || (workspace.plan && workspace.plan !== 'free' ? workspace.plan : 'growth');
+        const webhookCurrency = normalizeCurrency(
+          paymentEntity?.currency || notes.currency || workspace.currency || 'INR',
+        );
+        const rawRazorpayAmount = subscriptionEntity?.charge_amount || paymentEntity?.amount;
+        let razorpayAmount: number;
+        if (rawRazorpayAmount !== undefined && rawRazorpayAmount !== null) {
+          razorpayAmount = fromMinorUnits(Number(rawRazorpayAmount), webhookCurrency);
+        } else {
+          const resolved = await this.resolvePlanPrice(targetPlan, webhookCurrency, 'monthly');
+          razorpayAmount = this.calculateTaxBreakdown(resolved.amount, webhookCurrency, workspace).totalAmount;
+        }
+        const isDomesticIndia = isIndianTaxJurisdiction(workspace.billingDetails?.country, webhookCurrency);
+        const rzpBase = isDomesticIndia ? Math.round((razorpayAmount / 1.18) * 100) / 100 : razorpayAmount;
+        const rzpTax = this.calculateTaxBreakdown(rzpBase, webhookCurrency, workspace);
+
         const { periodStart, periodEnd, isUpgrade, isExtension, bonusDays } =
           await this.calculateSubscriptionPeriod(workspaceId, targetPlan);
 
         workspace.plan = targetPlan;
-        workspace.currency = 'INR';
         workspace.active = true;
         workspace.subscriptionStatus = 'active';
         workspace.currentPeriodStart = periodStart;
@@ -2169,10 +2395,13 @@ export class BillingService {
           plan: targetPlan,
           billingPeriodStart: periodStart,
           billingPeriodEnd: periodEnd,
-          currency: 'INR',
+          currency: webhookCurrency,
           baseAmount: rzpBase,
           taxableAmount: rzpBase,
-          gstRate: '18%',
+          gstRate: rzpTax.gstRate,
+          cgstAmount: rzpTax.cgstAmount,
+          sgstAmount: rzpTax.sgstAmount,
+          igstAmount: rzpTax.igstAmount,
           totalAmount: razorpayAmount,
           paymentGateway: 'razorpay',
           paymentId: txnId,
@@ -2529,15 +2758,28 @@ export class BillingService {
           });
         }
 
-        const rawAmount = dataObject.amount_received || dataObject.amount;
-        const stripeAmount = rawAmount ? rawAmount / 100 : 49;
-
         const targetPlan = metadata.plan || (workspace.plan && workspace.plan !== 'free' ? workspace.plan : 'growth');
+        const webhookCurrency = normalizeCurrency(
+          dataObject.currency || metadata.currency || workspace.currency || 'USD',
+        );
+        const rawAmount = dataObject.amount_received || dataObject.amount;
+        let stripeAmount: number;
+        if (rawAmount !== undefined && rawAmount !== null) {
+          stripeAmount = fromMinorUnits(Number(rawAmount), webhookCurrency);
+        } else {
+          const resolved = await this.resolvePlanPrice(targetPlan, webhookCurrency, 'monthly');
+          stripeAmount = this.calculateTaxBreakdown(resolved.amount, webhookCurrency, workspace).totalAmount;
+        }
+        const isDomesticIndia = isIndianTaxJurisdiction(workspace.billingDetails?.country, webhookCurrency);
+        const stripeTaxableBase = isDomesticIndia
+          ? Math.round((stripeAmount / 1.18) * 100) / 100
+          : stripeAmount;
+        const stripeTax = this.calculateTaxBreakdown(stripeTaxableBase, webhookCurrency, workspace);
+
         const { periodStart, periodEnd, isUpgrade, isExtension, bonusDays } =
           await this.calculateSubscriptionPeriod(workspaceId, targetPlan);
 
         workspace.plan = targetPlan;
-        workspace.currency = dataObject.currency?.toUpperCase() || 'USD';
         workspace.active = true;
         workspace.subscriptionStatus = 'active';
         workspace.currentPeriodStart = periodStart;
@@ -2552,10 +2794,13 @@ export class BillingService {
           plan: targetPlan,
           billingPeriodStart: periodStart,
           billingPeriodEnd: periodEnd,
-          currency: workspace.currency || 'USD',
-          baseAmount: stripeAmount,
-          taxableAmount: stripeAmount,
-          gstRate: '0%',
+          currency: webhookCurrency,
+          baseAmount: stripeTaxableBase,
+          taxableAmount: stripeTaxableBase,
+          gstRate: stripeTax.gstRate,
+          cgstAmount: stripeTax.cgstAmount,
+          sgstAmount: stripeTax.sgstAmount,
+          igstAmount: stripeTax.igstAmount,
           totalAmount: stripeAmount,
           paymentGateway: 'stripe',
           paymentId: txnId,
@@ -2574,16 +2819,29 @@ export class BillingService {
       case 'customer.subscription.created':
       case 'invoice.payment_succeeded': {
         const txnId = dataObject.payment_intent || dataObject.id || eventId;
+        const targetPlan = metadata.plan || (workspace.plan && workspace.plan !== 'free' ? workspace.plan : 'growth');
+        const webhookCurrency = normalizeCurrency(
+          dataObject.currency || metadata.currency || workspace.currency || 'USD',
+        );
 
         const rawStripeAmount = dataObject.amount_paid || dataObject.amount_total;
-        const stripeAmount = rawStripeAmount ? rawStripeAmount / 100 : 49;
+        let stripeAmount: number;
+        if (rawStripeAmount !== undefined && rawStripeAmount !== null) {
+          stripeAmount = fromMinorUnits(Number(rawStripeAmount), webhookCurrency);
+        } else {
+          const resolved = await this.resolvePlanPrice(targetPlan, webhookCurrency, 'monthly');
+          stripeAmount = this.calculateTaxBreakdown(resolved.amount, webhookCurrency, workspace).totalAmount;
+        }
+        const isDomesticIndia = isIndianTaxJurisdiction(workspace.billingDetails?.country, webhookCurrency);
+        const stripeTaxableBase = isDomesticIndia
+          ? Math.round((stripeAmount / 1.18) * 100) / 100
+          : stripeAmount;
+        const stripeTax = this.calculateTaxBreakdown(stripeTaxableBase, webhookCurrency, workspace);
 
-        const targetPlan = metadata.plan || (workspace.plan && workspace.plan !== 'free' ? workspace.plan : 'growth');
         const { periodStart, periodEnd, isUpgrade, isExtension, bonusDays } =
           await this.calculateSubscriptionPeriod(workspaceId, targetPlan);
 
         workspace.plan = targetPlan;
-        workspace.currency = dataObject.currency?.toUpperCase() || 'USD';
         workspace.active = true;
         workspace.subscriptionStatus = 'active';
         workspace.currentPeriodStart = periodStart;
@@ -2603,10 +2861,13 @@ export class BillingService {
           plan: targetPlan,
           billingPeriodStart: periodStart,
           billingPeriodEnd: periodEnd,
-          currency: workspace.currency || 'USD',
-          baseAmount: stripeAmount,
-          taxableAmount: stripeAmount,
-          gstRate: '0%',
+          currency: webhookCurrency,
+          baseAmount: stripeTaxableBase,
+          taxableAmount: stripeTaxableBase,
+          gstRate: stripeTax.gstRate,
+          cgstAmount: stripeTax.cgstAmount,
+          sgstAmount: stripeTax.sgstAmount,
+          igstAmount: stripeTax.igstAmount,
           totalAmount: stripeAmount,
           paymentGateway: 'stripe',
           paymentId: txnId,
@@ -2931,8 +3192,8 @@ export class BillingService {
     const workspace = await this.workspaceModel.findById(workspaceId);
     if (!workspace) throw new NotFoundException('Workspace not found');
 
-    if (dto.currency && ['INR', 'USD', 'EUR', 'GBP'].includes(dto.currency)) {
-      workspace.currency = dto.currency;
+    if (dto.currency) {
+      workspace.currency = normalizeCurrency(dto.currency);
     }
 
     if (dto.billingDetails) {
@@ -3125,28 +3386,25 @@ export class BillingService {
       selectedMethod = paymentMethods.find((m) => m.isDefault) || paymentMethods[0];
     }
 
-    let baseAmount = 0;
-    let gstAmount = 0;
-    let totalAmount = 0;
-    let currency = 'USD';
-
-    const pricing = await this.getPlanPricing(plan);
-    if (gateway === 'razorpay') {
-      currency = 'INR';
-      baseAmount = pricing.priceMonthlyInr;
-      gstAmount = Math.round(baseAmount * 0.18);
-      totalAmount = baseAmount + gstAmount;
-    } else {
-      currency = 'USD';
-      totalAmount = pricing.priceMonthlyUsd;
+    const currency = normalizeCurrency(workspace.currency || 'USD');
+    if (gateway === 'razorpay' && !isRazorpayCurrencySupported(currency)) {
+      throw new BadRequestException(
+        `Razorpay does not support currency '${currency}'. Please use Stripe for ${currency} checkout.`,
+      );
     }
+
+    const resolvedPrice = await this.resolvePlanPrice(plan, currency, 'monthly');
+    const baseAmount = resolvedPrice.amount;
+    const tax = this.calculateTaxBreakdown(baseAmount, currency, workspace);
+    const gstAmount = tax.gstAmount;
+    const totalAmount = tax.totalAmount;
 
     const isMock = process.env.MOCK_SERVICES === 'true';
 
     // 1. RAZORPAY PRODUCTION FLOW:
     if (gateway === 'razorpay') {
       if (!isMock) {
-        const order = await this.createRazorpayOrder(workspaceId, baseAmount);
+        const order = await this.createRazorpayOrder(workspaceId, baseAmount, plan);
 
         return {
           success: true,
@@ -3154,7 +3412,7 @@ export class BillingService {
           gateway: 'razorpay',
           orderId: order.orderId,
           amount: order.amount,
-          currency: 'INR',
+          currency: order.currency,
           keyId: order.keyId,
           gstAmount: order.gstAmount,
           plan,
@@ -3173,19 +3431,19 @@ export class BillingService {
 
     // 2. STRIPE PRODUCTION FLOW:
     if (gateway === 'stripe') {
-      const apiKey = env.STRIPE_API_KEY;
+      const apiKey = (env as any).STRIPE_SECRET_KEY || env.STRIPE_API_KEY;
       if (!isMock && apiKey) {
         if (workspace.stripeCustomerId && selectedMethod?.stripePaymentMethodId) {
           try {
             const stripe = this.createStripeClient(apiKey);
             const paymentIntent = await stripe.paymentIntents.create({
-              amount: Math.round(totalAmount * 100),
-              currency: 'usd',
+              amount: toMinorUnits(totalAmount, currency),
+              currency: currency.toLowerCase(),
               customer: workspace.stripeCustomerId,
               payment_method: selectedMethod.stripePaymentMethodId,
               confirm: true,
               off_session: true,
-              metadata: { workspaceId, plan },
+              metadata: { workspaceId, plan, currency, gstRate: tax.gstRate },
             });
 
             if (paymentIntent.status === 'succeeded') {
@@ -3193,7 +3451,6 @@ export class BillingService {
                 await this.calculateSubscriptionPeriod(workspaceId, plan);
 
               workspace.plan = plan;
-              workspace.currency = 'USD';
               workspace.active = true;
               workspace.subscriptionStatus = 'active';
               workspace.currentPeriodStart = periodStart;
@@ -3207,10 +3464,13 @@ export class BillingService {
                 plan,
                 billingPeriodStart: periodStart,
                 billingPeriodEnd: periodEnd,
-                currency: 'USD',
-                baseAmount: totalAmount,
-                taxableAmount: totalAmount,
-                gstRate: '0%',
+                currency,
+                baseAmount,
+                taxableAmount: baseAmount,
+                gstRate: tax.gstRate,
+                cgstAmount: tax.cgstAmount,
+                sgstAmount: tax.sgstAmount,
+                igstAmount: tax.igstAmount,
                 totalAmount,
                 paymentGateway: 'stripe',
                 paymentId: paymentIntent.id,
@@ -3231,9 +3491,9 @@ export class BillingService {
                 invoiceNumber,
                 plan,
                 amount: totalAmount,
-                currency: 'USD',
+                currency,
                 paymentMethod: this.sanitizePaymentMethod(selectedMethod),
-                message: `Payment of $${totalAmount} successfully charged to ${selectedMethod.brand} •••• ${selectedMethod.last4} via Stripe.`,
+                message: `Payment of ${formatCurrencyAmount(totalAmount, currency)} successfully charged to ${selectedMethod.brand} •••• ${selectedMethod.last4} via Stripe.`,
               };
             }
           } catch (stripeErr: any) {
@@ -3250,7 +3510,7 @@ export class BillingService {
           sessionId: session.sessionId,
           plan,
           amount: totalAmount,
-          currency: 'USD',
+          currency,
           message: 'Redirecting to secure Stripe checkout...',
         };
       }
@@ -3262,7 +3522,6 @@ export class BillingService {
       await this.calculateSubscriptionPeriod(workspaceId, plan);
 
     workspace.plan = plan;
-    workspace.currency = currency;
     workspace.active = true;
     workspace.subscriptionStatus = 'active';
     workspace.currentPeriodStart = periodStart;
@@ -3273,7 +3532,6 @@ export class BillingService {
       ? `UPI (${selectedMethod.upiId})`
       : `${selectedMethod?.brand || 'Card'} •••• ${selectedMethod?.last4 || '4242'}`;
 
-    const isIndia = currency === 'INR';
     const { invoiceNumber } = await this.createDedicatedInvoice({
       workspaceId: workspace._id.toString(),
       workspace,
@@ -3283,7 +3541,10 @@ export class BillingService {
       currency,
       baseAmount,
       taxableAmount: baseAmount,
-      gstRate: isIndia ? '18%' : '0%',
+      gstRate: tax.gstRate,
+      cgstAmount: tax.cgstAmount,
+      sgstAmount: tax.sgstAmount,
+      igstAmount: tax.igstAmount,
       totalAmount,
       paymentGateway: gateway === 'stripe' ? 'stripe' : 'razorpay',
       paymentId: transactionId,
@@ -3305,7 +3566,7 @@ export class BillingService {
       amount: totalAmount,
       currency,
       paymentMethod: this.sanitizePaymentMethod(selectedMethod),
-      message: `Payment of ${currency === 'INR' ? '₹' : '$'}${totalAmount.toLocaleString()} completed successfully (Mock Mode).`,
+      message: `Payment of ${formatCurrencyAmount(totalAmount, currency)} completed successfully (Mock Mode).`,
     };
   }
 
@@ -3380,7 +3641,8 @@ export class BillingService {
         }
 
         if (payment.status === 'authorized') {
-          await razorpay.payments.capture(dto.razorpay_payment_id, payment.amount, 'INR');
+          const captureCurrency = normalizeCurrency(payment.currency || workspace.currency || 'INR');
+          await razorpay.payments.capture(dto.razorpay_payment_id, payment.amount, captureCurrency);
         }
 
         paymentDetails = payment;
@@ -3392,19 +3654,20 @@ export class BillingService {
     }
 
     const plan = dto.plan || 'growth';
-    const pricing = await this.getPlanPricing(plan);
-    const baseAmount = pricing.priceMonthlyInr;
+    const currency = normalizeCurrency(paymentDetails?.currency || workspace.currency || 'INR');
+    const resolvedPrice = await this.resolvePlanPrice(plan, currency, 'monthly');
+    const baseAmount = resolvedPrice.amount;
 
     const couponCode = paymentDetails?.notes?.couponCode || '';
     const discountAmount = Number(paymentDetails?.notes?.discountAmount) || 0;
     const taxableBase = Math.max(0, Math.round((baseAmount - discountAmount) * 100) / 100);
-    const gstAmount = Math.round(taxableBase * 0.18 * 100) / 100;
-    const totalAmount = Math.round((taxableBase + gstAmount) * 100) / 100;
-    const expectedPaise = Math.round(totalAmount * 100);
+    const tax = this.calculateTaxBreakdown(taxableBase, currency, workspace);
+    const totalAmount = tax.totalAmount;
+    const expectedMinorUnits = toMinorUnits(totalAmount, currency);
 
-    if (!isMock && paymentDetails && paymentDetails.amount !== expectedPaise) {
+    if (!isMock && paymentDetails && paymentDetails.amount !== expectedMinorUnits) {
       throw new BadRequestException(
-        `Payment amount mismatch. Expected ₹${totalAmount} (${expectedPaise} paise) for ${plan} plan, but received ${paymentDetails.amount} paise.`,
+        `Payment amount mismatch. Expected ${formatCurrencyAmount(totalAmount, currency)} (${expectedMinorUnits} minor units) for ${plan} plan, but received ${paymentDetails.amount}.`,
       );
     }
 
@@ -3452,7 +3715,6 @@ export class BillingService {
     try {
       await this.saveWorkspaceWithRetry(workspaceId, (ws) => {
         ws.plan = plan;
-        ws.currency = 'INR';
         ws.active = true;
         ws.subscriptionStatus = 'active';
         ws.currentPeriodStart = periodStart;
@@ -3466,7 +3728,6 @@ export class BillingService {
         {
           $set: {
             plan,
-            currency: 'INR',
             active: true,
             subscriptionStatus: 'active',
             currentPeriodStart: periodStart,
@@ -3483,11 +3744,14 @@ export class BillingService {
       plan,
       billingPeriodStart: periodStart,
       billingPeriodEnd: periodEnd,
-      currency: 'INR',
+      currency,
       baseAmount,
       discountAmount,
       taxableAmount: taxableBase,
-      gstRate: '18%',
+      gstRate: tax.gstRate,
+      cgstAmount: tax.cgstAmount,
+      sgstAmount: tax.sgstAmount,
+      igstAmount: tax.igstAmount,
       totalAmount,
       paymentGateway: 'razorpay',
       paymentId: dto.razorpay_payment_id,
@@ -3508,7 +3772,7 @@ export class BillingService {
       invoiceNumber,
       plan,
       amount: totalAmount,
-      currency: 'INR',
+      currency,
       message: periodMsg || `Razorpay payment verified & captured successfully. Workspace active on ${plan.toUpperCase()} plan.`,
     };
   }
@@ -3531,12 +3795,13 @@ export class BillingService {
     const workspace = await this.workspaceModel.findById(workspaceId);
     if (!workspace) throw new NotFoundException('Workspace not found');
 
-    const apiKey = env.STRIPE_API_KEY;
+    const apiKey = (env as any).STRIPE_SECRET_KEY || env.STRIPE_API_KEY;
     const isMock = process.env.MOCK_SERVICES === 'true' || !apiKey || sessionId.startsWith('cs_mock_');
 
     let plan = 'growth';
-    let amount = 49;
-    let currency = 'USD';
+    let currency = normalizeCurrency(workspace.currency || 'USD');
+    let amount = 0;
+    let baseAmount = 0;
     let customerId = '';
     let subscriptionId = '';
     let stripePaymentMethodLabel = 'Stripe Checkout';
@@ -3557,8 +3822,15 @@ export class BillingService {
         }
 
         plan = session.metadata?.plan || 'growth';
-        currency = session.currency?.toUpperCase() || 'USD';
-        amount = session.amount_total ? session.amount_total / 100 : plan === 'enterprise' ? 199 : 49;
+        currency = normalizeCurrency(session.currency || session.metadata?.currency || workspace.currency || 'USD');
+        if (session.amount_total !== undefined && session.amount_total !== null) {
+          amount = fromMinorUnits(session.amount_total, currency);
+        } else {
+          const resolved = await this.resolvePlanPrice(plan, currency, 'monthly');
+          amount = this.calculateTaxBreakdown(resolved.amount, currency, workspace).totalAmount;
+        }
+        const isDomesticIndia = isIndianTaxJurisdiction(workspace.billingDetails?.country, currency);
+        baseAmount = isDomesticIndia ? Math.round((amount / 1.18) * 100) / 100 : amount;
         customerId = typeof session.customer === 'string' ? session.customer : (session.customer as any)?.id || '';
         subscriptionId = typeof session.subscription === 'string' ? session.subscription : (session.subscription as any)?.id || '';
 
@@ -3582,14 +3854,17 @@ export class BillingService {
           });
         }
       } catch (err: any) {
-        if (err instanceof BadRequestException) throw err;
+        if (err instanceof BadRequestException || err instanceof NotFoundException) throw err;
         this.logger.error(`[BillingService] Stripe session verification error: ${err.message}`);
         throw new BadRequestException(`Stripe verification failed: ${err.message}`);
       }
     } else {
-      plan = 'growth';
-      amount = 49;
+      const resolved = await this.resolvePlanPrice(plan, currency, 'monthly');
+      baseAmount = resolved.amount;
+      amount = this.calculateTaxBreakdown(baseAmount, currency, workspace).totalAmount;
     }
+
+    const tax = this.calculateTaxBreakdown(baseAmount, currency, workspace);
 
     const { periodStart, periodEnd, isUpgrade, isExtension, bonusDays, message: periodMsg } =
       await this.calculateSubscriptionPeriod(workspaceId, plan);
@@ -3597,7 +3872,6 @@ export class BillingService {
     try {
       await this.saveWorkspaceWithRetry(workspaceId, (ws) => {
         ws.plan = plan;
-        ws.currency = currency;
         ws.active = true;
         ws.subscriptionStatus = 'active';
         ws.currentPeriodStart = periodStart;
@@ -3613,7 +3887,6 @@ export class BillingService {
         {
           $set: {
             plan,
-            currency,
             active: true,
             subscriptionStatus: 'active',
             currentPeriodStart: periodStart,
@@ -3633,9 +3906,12 @@ export class BillingService {
       billingPeriodStart: periodStart,
       billingPeriodEnd: periodEnd,
       currency,
-      baseAmount: amount,
-      taxableAmount: amount,
-      gstRate: '0%',
+      baseAmount,
+      taxableAmount: baseAmount,
+      gstRate: tax.gstRate,
+      cgstAmount: tax.cgstAmount,
+      sgstAmount: tax.sgstAmount,
+      igstAmount: tax.igstAmount,
       totalAmount: amount,
       paymentGateway: 'stripe',
       paymentId: sessionId,

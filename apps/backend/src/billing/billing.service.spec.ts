@@ -19,6 +19,8 @@ import { Workspace } from '../database/schemas/workspace.schema.js';
 import { AuditLog } from '../database/schemas/audit-log.schema.js';
 import { Conversation } from '../database/schemas/conversation.schema.js';
 import { Message } from '../database/schemas/message.schema.js';
+import { SubscriptionPlan } from '../database/schemas/subscription-plan.schema.js';
+import { StripeClientService } from '../common/services/stripe-client.service.js';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 
 describe('BillingService', () => {
@@ -66,16 +68,83 @@ describe('BillingService', () => {
     countDocuments: jest.fn().mockResolvedValue(150),
   };
 
+  const defaultMockPlans: Record<string, any> = {
+    free: {
+      planId: 'free',
+      name: 'Free Starter',
+      isActive: true,
+      priceMonthlyInr: 0,
+      priceMonthlyUsd: 0,
+      priceYearlyInr: 0,
+      priceYearlyUsd: 0,
+      currencyPricing: {
+        INR: { monthly: 0, yearly: 0 },
+        USD: { monthly: 0, yearly: 0 },
+        EUR: { monthly: 0, yearly: 0 },
+        GBP: { monthly: 0, yearly: 0 },
+        JPY: { monthly: 0, yearly: 0 },
+      },
+    },
+    growth: {
+      planId: 'growth',
+      name: 'Growth',
+      isActive: true,
+      priceMonthlyInr: 3999,
+      priceMonthlyUsd: 49,
+      priceYearlyInr: 38390,
+      priceYearlyUsd: 470,
+      currencyPricing: {
+        INR: { monthly: 3999, yearly: 38390 },
+        USD: { monthly: 49, yearly: 470 },
+        EUR: { monthly: 45, yearly: 432 },
+        GBP: { monthly: 39, yearly: 374 },
+        JPY: { monthly: 7000, yearly: 70000 },
+      },
+    },
+    enterprise: {
+      planId: 'enterprise',
+      name: 'Enterprise',
+      isActive: true,
+      priceMonthlyInr: 14999,
+      priceMonthlyUsd: 199,
+      priceYearlyInr: 143990,
+      priceYearlyUsd: 1910,
+      currencyPricing: {
+        INR: { monthly: 14999, yearly: 143990 },
+        USD: { monthly: 199, yearly: 1910 },
+        EUR: { monthly: 185, yearly: 1776 },
+        GBP: { monthly: 159, yearly: 1526 },
+        JPY: { monthly: 28000, yearly: 280000 },
+      },
+    },
+  };
+
+  const mockPlanModel = {
+    findOne: jest.fn().mockImplementation((query: any) => ({
+      exec: jest.fn().mockResolvedValue(defaultMockPlans[(query?.planId || '').toLowerCase()] || null),
+    })),
+    find: jest.fn().mockReturnValue({
+      sort: jest.fn().mockReturnValue({
+        exec: jest.fn().mockResolvedValue(Object.values(defaultMockPlans)),
+      }),
+    }),
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockPlanModel.findOne.mockImplementation((query: any) => ({
+      exec: jest.fn().mockResolvedValue(defaultMockPlans[(query?.planId || '').toLowerCase()] || null),
+    }));
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BillingService,
+        StripeClientService,
         { provide: getModelToken(Workspace.name), useValue: mockWorkspaceModel },
         { provide: getModelToken(AuditLog.name), useValue: mockAuditLogModel },
         { provide: getModelToken(Conversation.name), useValue: mockConversationModel },
         { provide: getModelToken(Message.name), useValue: mockMessageModel },
+        { provide: getModelToken(SubscriptionPlan.name), useValue: mockPlanModel },
       ],
     }).compile();
 
@@ -357,9 +426,13 @@ describe('BillingService', () => {
   });
 
   describe('createRazorpayOrder', () => {
-    it('should calculate 18% GST correctly', async () => {
+    it('should calculate 18% GST correctly for Indian INR workspace', async () => {
       process.env.MOCK_SERVICES = 'true';
-      mockWorkspaceModel.findById.mockResolvedValue(mockWorkspace);
+      mockWorkspaceModel.findById.mockResolvedValue({
+        ...mockWorkspace,
+        currency: 'INR',
+        billingDetails: { country: 'India' },
+      });
 
       const result = await service.createRazorpayOrder('ws_123456789', 3999);
       expect(result.currency).toBe('INR');
@@ -414,13 +487,21 @@ describe('BillingService', () => {
   });
 
   describe('handleRazorpayWebhook', () => {
-    it('should upgrade workspace plan on payment.captured', async () => {
-      const workspaceToUpdate = { ...mockWorkspace, plan: 'free', save: jest.fn().mockResolvedValue(true) };
+    it('should upgrade workspace plan on payment.captured without mutating workspace currency', async () => {
+      const workspaceToUpdate = {
+        ...mockWorkspace,
+        plan: 'free',
+        currency: 'INR',
+        billingDetails: { country: 'India' },
+        save: jest.fn().mockResolvedValue(true),
+      };
       mockWorkspaceModel.findById.mockResolvedValue(workspaceToUpdate);
 
       await service.handleRazorpayWebhook('payment.captured', {
         payment: {
           entity: {
+            currency: 'INR',
+            amount: 471900,
             notes: { workspaceId: 'ws_123456789' },
           },
         },
@@ -529,7 +610,8 @@ describe('BillingService', () => {
       const wsDoc: any = {
         _id: 'ws_123456789',
         plan: 'free',
-        currency: 'USD',
+        currency: 'INR',
+        billingDetails: { country: 'India' },
         active: false,
         paymentMethods: [
           {
@@ -568,7 +650,8 @@ describe('BillingService', () => {
       const wsDoc: any = {
         _id: 'ws_123456789',
         plan: 'free',
-        currency: 'INR',
+        currency: 'USD',
+        billingDetails: { country: 'United States' },
         active: false,
         paymentMethods: [
           {
@@ -1446,6 +1529,151 @@ describe('BillingService', () => {
         { $inc: { redemptionCount: 1 } },
         { new: true },
       );
+    });
+  });
+
+  describe('Sprint 2 (Ticket C3): Multi-Currency Authority, Zero-Fallback Pricing & GST Jurisdiction', () => {
+    it('should strictly resolve admin-configured EUR and JPY prices from DB without fallbacks', async () => {
+      const eur = await service.resolvePlanPrice('growth', 'EUR', 'monthly');
+      expect(eur.amount).toBe(45);
+      expect(eur.currency).toBe('EUR');
+
+      const jpy = await service.resolvePlanPrice('enterprise', 'JPY', 'monthly');
+      expect(jpy.amount).toBe(28000);
+      expect(jpy.currency).toBe('JPY');
+    });
+
+    it('should throw BadRequestException if Admin has NOT configured pricing for workspace currency (ZERO silent fallback)', async () => {
+      await expect(service.resolvePlanPrice('growth', 'AUD', 'monthly')).rejects.toThrow(
+        /not configured for currency 'AUD'/,
+      );
+    });
+
+    it('should throw NotFoundException if plan does not exist and BadRequestException if inactive', async () => {
+      await expect(service.resolvePlanPrice('nonexistent_tier', 'USD')).rejects.toThrow(NotFoundException);
+
+      mockPlanModel.findOne.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue({
+          planId: 'retired',
+          name: 'Retired',
+          isActive: false,
+          currencyPricing: { USD: { monthly: 20, yearly: 200 } },
+        }),
+      });
+      await expect(service.resolvePlanPrice('retired', 'USD')).rejects.toThrow(/inactive/);
+    });
+
+    it('should preserve EUR workspace currency on Stripe PaymentIntent (never force USD) and apply 0% GST for non-India country', async () => {
+      process.env.MOCK_SERVICES = 'false';
+      const createIntentMock = jest.fn().mockResolvedValue({
+        id: 'pi_eur_test',
+        client_secret: 'pi_eur_secret',
+        status: 'requires_payment_method',
+      });
+      jest.spyOn(service, 'createStripeClient').mockReturnValue({
+        customers: { create: jest.fn().mockResolvedValue({ id: 'cus_eur_1' }) },
+        paymentIntents: { create: createIntentMock },
+      } as any);
+
+      mockWorkspaceModel.findById.mockResolvedValue({
+        _id: 'ws_eur',
+        name: 'Berlin GmbH',
+        plan: 'free',
+        currency: 'EUR',
+        stripeCustomerId: 'cus_eur_1',
+        billingDetails: { country: 'Germany', companyName: 'Berlin GmbH' },
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+      });
+
+      const res = await service.createStripePaymentIntent('ws_eur', 'growth');
+
+      expect(res.currency).toBe('EUR');
+      expect(res.amount).toBe(45);
+      expect(res.gstAmount).toBe(0);
+      expect(createIntentMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amount: 4500, // 45 EUR in minor units
+          currency: 'eur',
+        }),
+      );
+    });
+
+    it('should handle zero-decimal currencies (JPY) correctly in Stripe PaymentIntent (no * 100 scaling)', async () => {
+      process.env.MOCK_SERVICES = 'false';
+      const createIntentMock = jest.fn().mockResolvedValue({
+        id: 'pi_jpy_test',
+        client_secret: 'pi_jpy_secret',
+        status: 'requires_payment_method',
+      });
+      jest.spyOn(service, 'createStripeClient').mockReturnValue({
+        customers: { create: jest.fn().mockResolvedValue({ id: 'cus_jpy_1' }) },
+        paymentIntents: { create: createIntentMock },
+      } as any);
+
+      mockWorkspaceModel.findById.mockResolvedValue({
+        _id: 'ws_jpy',
+        name: 'Tokyo KK',
+        plan: 'free',
+        currency: 'JPY',
+        stripeCustomerId: 'cus_jpy_1',
+        billingDetails: { country: 'Japan', companyName: 'Tokyo KK' },
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+      });
+
+      const res = await service.createStripePaymentIntent('ws_jpy', 'growth');
+
+      expect(res.currency).toBe('JPY');
+      expect(res.amount).toBe(7000);
+      expect(createIntentMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amount: 7000, // Zero-decimal JPY MUST NOT be multiplied by 100
+          currency: 'jpy',
+        }),
+      );
+    });
+
+    it('should apply 18% Indian GST on Stripe checkout when buyer jurisdiction is India (driven by country, not gateway)', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      mockWorkspaceModel.findById.mockResolvedValue({
+        _id: 'ws_india_stripe',
+        name: 'Delhi Tech Pvt Ltd',
+        plan: 'free',
+        currency: 'INR',
+        billingDetails: { country: 'India', state: 'Delhi', companyName: 'Delhi Tech Pvt Ltd' },
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+      });
+
+      const res = await service.createStripePaymentIntent('ws_india_stripe', 'growth');
+
+      expect(res.currency).toBe('INR');
+      expect(res.baseAmount).toBe(3999);
+      expect(res.gstAmount).toBe(720);
+      expect(res.amount).toBe(4719);
+    });
+
+    it('should apply 0% Export GST and preserve USD currency on Razorpay checkout when buyer is outside India', async () => {
+      process.env.MOCK_SERVICES = 'true';
+      const wsDoc = {
+        _id: 'ws_us_rzp',
+        name: 'Acme US LLC',
+        plan: 'free',
+        currency: 'USD',
+        billingDetails: { country: 'United States', companyName: 'Acme US LLC' },
+        paymentMethods: [],
+        save: jest.fn().mockResolvedValue(true),
+      };
+      mockWorkspaceModel.findById.mockResolvedValue(wsDoc);
+
+      const res = await service.prepareRazorpayPayment('ws_us_rzp', { plan: 'growth' });
+
+      expect(res.currency).toBe('USD');
+      expect(res.baseAmount).toBe(49);
+      expect(res.gstAmount).toBe(0);
+      expect(res.amount).toBe(4900);
+      expect(wsDoc.currency).toBe('USD');
     });
   });
 });

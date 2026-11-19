@@ -1,12 +1,16 @@
-import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import Stripe from 'stripe';
+import type Stripe from 'stripe';
 import Razorpay from 'razorpay';
 import { env } from '@notifyiq/config';
 import { Workspace, WorkspaceDocument } from '../../database/schemas/workspace.schema.js';
 import { AuditLog, AuditLogDocument } from '../../database/schemas/audit-log.schema.js';
 import { Coupon, CouponDocument } from '../../database/schemas/coupon.schema.js';
+import { Invoice, InvoiceDocument } from '../../database/schemas/invoice.schema.js';
+import { SubscriptionPlan, SubscriptionPlanDocument } from '../../database/schemas/subscription-plan.schema.js';
+import { StripeClientService } from '../../common/services/stripe-client.service.js';
+import { normalizeCurrency, toMinorUnits } from '../../common/utils/currency.util.js';
 import { CreateCouponDto } from './dto/create-coupon.dto.js';
 import { ProcessRefundDto } from './dto/process-refund.dto.js';
 
@@ -16,29 +20,55 @@ export class AdminBillingService {
     @InjectModel(Workspace.name) private workspaceModel: Model<WorkspaceDocument>,
     @InjectModel(AuditLog.name) private auditLogModel: Model<AuditLogDocument>,
     @InjectModel(Coupon.name) private couponModel: Model<CouponDocument>,
+    @Optional() private readonly stripeClientService?: StripeClientService,
+    @Optional() @InjectModel(Invoice.name) private invoiceModel?: Model<InvoiceDocument>,
+    @Optional() @InjectModel(SubscriptionPlan.name) private planModel?: Model<SubscriptionPlanDocument>,
   ) {}
 
-  async getBillingOverview() {
-    const totalWorkspaces = await this.workspaceModel.countDocuments();
-    const payingWorkspaces = await this.workspaceModel.countDocuments({ plan: { $ne: 'free' } });
+  private async buildPlanPriceLookup(): Promise<Map<string, SubscriptionPlanDocument>> {
+    const map = new Map<string, SubscriptionPlanDocument>();
+    if (!this.planModel) return map;
+    const plans = await this.planModel.find({}).lean().exec();
+    for (const p of plans as any[]) {
+      if (p?.planId) {
+        map.set(String(p.planId).toLowerCase(), p);
+      }
+    }
+    return map;
+  }
 
-    const [inrWorkspaces, usdWorkspaces] = await Promise.all([
-      this.workspaceModel.find({ currency: 'INR', plan: { $ne: 'free' } }),
-      this.workspaceModel.find({ currency: { $in: ['USD', 'EUR'] }, plan: { $ne: 'free' } }),
+  private resolveMonthlyPriceFromPlan(plan: any, currency: string): number {
+    if (!plan) return 0;
+    const code = currency.trim().toUpperCase();
+    const configured = plan.currencyPricing?.[code]?.monthly;
+    if (configured !== undefined && Number.isFinite(Number(configured))) {
+      return Number(configured);
+    }
+    if (code === 'INR' && plan.priceMonthlyInr !== undefined) return Number(plan.priceMonthlyInr);
+    if (code === 'USD' && plan.priceMonthlyUsd !== undefined) return Number(plan.priceMonthlyUsd);
+    return 0;
+  }
+
+  async getBillingOverview() {
+    const [totalWorkspaces, payingWorkspaces, paidWorkspaces, planMap] = await Promise.all([
+      this.workspaceModel.countDocuments(),
+      this.workspaceModel.countDocuments({ plan: { $ne: 'free' } }),
+      this.workspaceModel.find({ plan: { $ne: 'free' } }),
+      this.buildPlanPriceLookup(),
     ]);
 
-    const planPricesInr: Record<string, number> = { growth: 3999, enterprise: 14999 };
-    const planPricesUsd: Record<string, number> = { growth: 49, enterprise: 199 };
-
     let mrrInr = 0;
-    inrWorkspaces.forEach((w) => {
-      mrrInr += planPricesInr[w.plan] || 3999;
-    });
-
     let mrrUsd = 0;
-    usdWorkspaces.forEach((w) => {
-      mrrUsd += planPricesUsd[w.plan] || 49;
-    });
+    for (const w of paidWorkspaces) {
+      const currency = (w.currency || 'USD').toUpperCase();
+      const plan = planMap.get((w.plan || '').toLowerCase());
+      const price = this.resolveMonthlyPriceFromPlan(plan, currency);
+      if (currency === 'INR') {
+        mrrInr += price;
+      } else {
+        mrrUsd += price;
+      }
+    }
 
     // Fetch recent 10 billing log entries
     const recentTransactions = await this.auditLogModel
@@ -114,17 +144,27 @@ export class AdminBillingService {
       throw new NotFoundException(`Workspace ${dto.workspaceId} not found`);
     }
 
+    // Resolve original invoice (if present) for authoritative currency & full-refund threshold
+    const originalInvoice = this.invoiceModel
+      ? await this.invoiceModel.findOne({
+          workspaceId: (workspace._id as any).toString(),
+          paymentId: dto.transactionId,
+        })
+      : null;
+
+    const refundCurrency = normalizeCurrency(originalInvoice?.currency || workspace.currency || 'USD');
+    const refundAmountMinorUnits = toMinorUnits(dto.amount, refundCurrency);
+
     let refundResult: any;
     const isMock = process.env.MOCK_SERVICES === 'true';
 
     if (dto.paymentGateway === 'Stripe') {
-      const apiKey = env.STRIPE_API_KEY;
-      if (isMock || !apiKey) {
+      if (isMock || !this.stripeClientService?.isConfigured()) {
         refundResult = { refundId: `re_mock_${Date.now()}`, status: 'succeeded' };
       } else {
-        const stripe = new Stripe(apiKey, { apiVersion: '2025-01-27.acacia' as any });
+        const stripe = this.stripeClientService.getClient();
         const refundParams: Stripe.RefundCreateParams = {
-          amount: Math.round(dto.amount * 100), // in cents
+          amount: refundAmountMinorUnits,
           reason: 'requested_by_customer',
         };
         if (dto.transactionId.startsWith('pi_')) {
@@ -143,7 +183,7 @@ export class AdminBillingService {
       } else {
         const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
         refundResult = await razorpay.payments.refund(dto.transactionId, {
-          amount: Math.round(dto.amount * 100), // in paise
+          amount: refundAmountMinorUnits,
           notes: { reason: dto.reasonCode, adminEmail: adminUser.email },
         });
       }
@@ -158,42 +198,74 @@ export class AdminBillingService {
       details: {
         paymentGateway: dto.paymentGateway,
         amount: dto.amount,
+        currency: refundCurrency,
         reasonCode: dto.reasonCode,
         adminEmail: adminUser.email,
         refundResult,
       },
     });
 
-    if (dto.amount >= (workspace.plan === 'enterprise' ? 14999 : 3999)) {
+    // Dynamically determine full-refund threshold from original Invoice or DB plan price
+    let fullRefundThreshold: number | null = originalInvoice?.totalAmount ?? null;
+    if (fullRefundThreshold === null && this.planModel && workspace.plan && workspace.plan !== 'free') {
+      const activePlan = await this.planModel.findOne({ planId: workspace.plan.toLowerCase() }).lean().exec();
+      const planPrice = this.resolveMonthlyPriceFromPlan(activePlan, refundCurrency);
+      if (planPrice > 0) {
+        fullRefundThreshold = planPrice;
+      }
+    }
+
+    if (fullRefundThreshold !== null && dto.amount >= fullRefundThreshold) {
       workspace.plan = 'free';
       workspace.subscriptionStatus = 'canceled';
       await workspace.save();
+
+      if (originalInvoice) {
+        originalInvoice.status = 'refunded';
+        await originalInvoice.save();
+      }
     }
 
     return {
       success: true,
-      message: `Refund of ${dto.amount} successfully processed via ${dto.paymentGateway}`,
+      message: `Refund of ${dto.amount} ${refundCurrency} successfully processed via ${dto.paymentGateway}`,
       refundResult,
     };
   }
 
   async getRevenueAnalytics() {
-    const workspaces = await this.workspaceModel.find({}, { plan: 1, currency: 1, active: 1 });
+    const [workspaces, planMap] = await Promise.all([
+      this.workspaceModel.find({}, { plan: 1, currency: 1, active: 1 }),
+      this.buildPlanPriceLookup(),
+    ]);
 
     const planCounts: Record<string, number> = { free: 0, growth: 0, enterprise: 0 };
-    const currencyCounts: Record<string, number> = { INR: 0, USD: 0, EUR: 0 };
+    const currencyCounts: Record<string, number> = { INR: 0, USD: 0, EUR: 0, GBP: 0 };
+
+    let estimatedMrrInr = 0;
+    let estimatedMrrUsd = 0;
+    let totalPaid = 0;
 
     workspaces.forEach((w) => {
-      planCounts[w.plan] = (planCounts[w.plan] || 0) + 1;
-      currencyCounts[w.currency] = (currencyCounts[w.currency] || 0) + 1;
+      const planKey = (w.plan || 'free').toLowerCase();
+      const currency = (w.currency || 'USD').toUpperCase();
+      planCounts[planKey] = (planCounts[planKey] || 0) + 1;
+      currencyCounts[currency] = (currencyCounts[currency] || 0) + 1;
+
+      if (planKey !== 'free') {
+        totalPaid += 1;
+        const planDoc = planMap.get(planKey);
+        const monthlyPrice = this.resolveMonthlyPriceFromPlan(planDoc, currency);
+        if (currency === 'INR') {
+          estimatedMrrInr += monthlyPrice;
+        } else {
+          estimatedMrrUsd += monthlyPrice;
+        }
+      }
     });
 
-    const totalPaid = planCounts.growth + planCounts.enterprise;
     const totalCount = workspaces.length || 1;
     const paidConversionRate = Number(((totalPaid / totalCount) * 100).toFixed(2));
-
-    const estimatedMrrInr = planCounts.growth * 3999 + planCounts.enterprise * 14999;
-    const estimatedMrrUsd = planCounts.growth * 49 + planCounts.enterprise * 199;
     const arrUsd = (estimatedMrrUsd + estimatedMrrInr / 85) * 12;
 
     const arpuUsd = totalPaid > 0 ? Math.round((estimatedMrrUsd + estimatedMrrInr / 85) / totalPaid) : 0;

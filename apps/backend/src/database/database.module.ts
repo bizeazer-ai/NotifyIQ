@@ -21,6 +21,10 @@ import { ErrorRetryLog, ErrorRetryLogSchema } from './schemas/error-retry-log.sc
 import { OutboundWebhook, OutboundWebhookSchema } from './schemas/outbound-webhook.schema.js';
 import { SubscriptionPlan, SubscriptionPlanSchema } from './schemas/subscription-plan.schema.js';
 import { Invoice, InvoiceSchema, InvoiceCounter, InvoiceCounterSchema } from './schemas/invoice.schema.js';
+import {
+  PlatformFeatureDefinition,
+  PlatformFeatureDefinitionSchema,
+} from './schemas/platform-feature.schema.js';
 
 @Module({
   imports: [
@@ -46,6 +50,7 @@ import { Invoice, InvoiceSchema, InvoiceCounter, InvoiceCounterSchema } from './
       { name: SubscriptionPlan.name, schema: SubscriptionPlanSchema },
       { name: Invoice.name, schema: InvoiceSchema },
       { name: InvoiceCounter.name, schema: InvoiceCounterSchema },
+      { name: PlatformFeatureDefinition.name, schema: PlatformFeatureDefinitionSchema },
     ]),
   ],
   exports: [MongooseModule],

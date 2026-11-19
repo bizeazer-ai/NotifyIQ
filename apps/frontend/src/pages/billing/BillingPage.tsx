@@ -149,6 +149,43 @@ interface DetailedAiUsageResponse {
   recentEvents: AiEventItem[];
 }
 
+interface PlanCatalogItem {
+  planId: string;
+  name: string;
+  description?: string;
+  currencyPricing?: Record<string, { monthly: number; yearly: number }>;
+  priceMonthlyInr?: number;
+  priceMonthlyUsd?: number;
+  maxContacts?: number;
+  aiMonthlyTokenLimit?: number;
+  isActive?: boolean;
+}
+
+function isIndiaJurisdiction(country?: string, fallbackCurrency?: string): boolean {
+  const norm = (country || '').trim().toLowerCase();
+  if (norm) {
+    return norm === 'india' || norm === 'in' || norm === 'ind';
+  }
+  return (fallbackCurrency || '').trim().toUpperCase() === 'INR';
+}
+
+function resolveCatalogPlanPrice(planDoc: PlanCatalogItem | undefined, curr: string): number | null {
+  if (!planDoc) return null;
+  const code = (curr || '').trim().toUpperCase();
+  if (!code) return null;
+  const entry = planDoc.currencyPricing?.[code];
+  if (entry && typeof entry.monthly === 'number' && !Number.isNaN(entry.monthly)) {
+    return entry.monthly;
+  }
+  if (code === 'INR' && typeof planDoc.priceMonthlyInr === 'number' && !Number.isNaN(planDoc.priceMonthlyInr)) {
+    return planDoc.priceMonthlyInr;
+  }
+  if (code === 'USD' && typeof planDoc.priceMonthlyUsd === 'number' && !Number.isNaN(planDoc.priceMonthlyUsd)) {
+    return planDoc.priceMonthlyUsd;
+  }
+  return null;
+}
+
 export default function BillingPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<'subscription' | 'usage'>(
@@ -178,6 +215,7 @@ export default function BillingPage() {
 
   // Subscription lifecycle state
   const [plan, setPlan] = useState<string>('free');
+  const [plansCatalog, setPlansCatalog] = useState<PlanCatalogItem[]>([]);
   const [subscriptionStatus, setSubscriptionStatus] = useState<string>('active');
   const [cancelAtPeriodEnd, setCancelAtPeriodEnd] = useState<boolean>(false);
   const [currentPeriodEnd, setCurrentPeriodEnd] = useState<string | null>(null);
@@ -211,10 +249,11 @@ export default function BillingPage() {
     setLoading(true);
     setError(null);
     try {
-      const [usageRes, invoicesRes, settingsRes] = await Promise.allSettled([
+      const [usageRes, invoicesRes, settingsRes, plansRes] = await Promise.allSettled([
         apiClient.get<{ data: WholesaleUsageResponse }>('/api/billing/wholesale-usage'),
         apiClient.get<{ data: Invoice[] }>('/api/billing/invoices'),
         apiClient.get<{ data: { currency: string; plan: string; subscriptionStatus?: string; cancelAtPeriodEnd?: boolean; currentPeriodEnd?: string | null; billingDetails: BillingAddress; paymentMethods: PaymentMethod[] } }>('/api/billing/settings'),
+        apiClient.get<{ data: PlanCatalogItem[] }>('/api/billing/plans'),
       ]);
 
       if (usageRes.status === 'fulfilled' && usageRes.value?.data) {
@@ -225,13 +264,16 @@ export default function BillingPage() {
       }
       if (settingsRes.status === 'fulfilled' && settingsRes.value?.data) {
         const data = settingsRes.value.data;
-        if (data.currency) setCurrency(data.currency);
+        if (data.currency) setCurrency(data.currency.toUpperCase());
         if (data.plan) setPlan(data.plan);
         if (data.subscriptionStatus) setSubscriptionStatus(data.subscriptionStatus);
         if (data.cancelAtPeriodEnd !== undefined) setCancelAtPeriodEnd(data.cancelAtPeriodEnd);
         if (data.currentPeriodEnd) setCurrentPeriodEnd(data.currentPeriodEnd);
         if (data.billingDetails) setBillingDetails(data.billingDetails);
         if (data.paymentMethods) setPaymentMethods(data.paymentMethods);
+      }
+      if (plansRes.status === 'fulfilled' && Array.isArray(plansRes.value?.data)) {
+        setPlansCatalog(plansRes.value.data);
       }
     } catch (err: any) {
       setError(err.message || 'Failed to connect to billing service.');
@@ -362,14 +404,35 @@ export default function BillingPage() {
   };
 
   const getCurrencySymbol = (curr: string) => {
-    switch (curr) {
+    const code = (curr || '').trim().toUpperCase();
+    switch (code) {
       case 'INR': return '₹';
       case 'USD': return '$';
       case 'EUR': return '€';
       case 'GBP': return '£';
-      default: return '$';
+      case 'JPY': return '¥';
+      case 'AUD': return 'A$';
+      case 'CAD': return 'C$';
+      case 'SGD': return 'S$';
+      case 'AED': return 'AED ';
+      default: return code ? `${code} ` : '';
     }
   };
+
+  const formatDynamicPlanRate = (targetPlanId: string, includeGstLabel = false): string => {
+    if (targetPlanId.toLowerCase() === 'free') return 'Free Forever';
+    const doc = plansCatalog.find((p) => p.planId.toLowerCase() === targetPlanId.toLowerCase());
+    const price = resolveCatalogPlanPrice(doc, currency);
+    if (price === null) {
+      return `Unavailable in ${currency}`;
+    }
+    const gstSuffix = includeGstLabel && isIndiaJurisdiction(billingDetails.country, currency) ? ' + 18% GST' : '';
+    return `${getCurrencySymbol(currency)}${price.toLocaleString()}/mo${gstSuffix}`;
+  };
+
+  const nextUpgradePlanId = plan === 'free' ? 'growth' : 'enterprise';
+  const nextUpgradePlanDoc = plansCatalog.find((p) => p.planId.toLowerCase() === nextUpgradePlanId);
+  const nextUpgradePrice = resolveCatalogPlanPrice(nextUpgradePlanDoc, currency);
 
   return (
     <div className="page-container" style={{ width: '100%', maxWidth: '100%' }}>
@@ -575,11 +638,10 @@ export default function BillingPage() {
                     </div>
                     <div style={{ textAlign: 'right' }}>
                       <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-primary)' }}>
-                        {plan === 'enterprise'
-                          ? (currency === 'INR' ? '₹14,999/mo + GST' : '$199/mo')
-                          : plan === 'growth'
-                            ? (currency === 'INR' ? '₹3,999/mo + GST' : '$49/mo')
-                            : 'Free Forever'}
+                        {formatDynamicPlanRate(plan, true)}
+                      </div>
+                      <div style={{ fontSize: '10.5px', color: 'var(--color-foreground-secondary)' }}>
+                        Workspace Currency: {currency}
                       </div>
                     </div>
                   </div>
@@ -651,21 +713,36 @@ export default function BillingPage() {
                         : 'Unlock 500,000 Contacts, 5,000,000 AI Tokens/mo, White-Label Domain, and dedicated SLA.'}
                     </p>
 
-                    <button
-                      className="btn btn-primary btn-sm"
-                      style={{ marginTop: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-                      onClick={() => handleOpenUpgrade(plan === 'free' ? 'growth' : 'enterprise')}
-                    >
-                      <Icon name="zap" size={14} />
-                      <span>
-                        Upgrade to {plan === 'free' ? 'Growth' : 'Enterprise'} (
-                        {plan === 'free'
-                          ? (currency === 'INR' ? '₹3,999/mo' : '$49/mo')
-                          : (currency === 'INR' ? '₹14,999/mo' : '$199/mo')}
-                        )
-                      </span>
-                      <Icon name="arrow-right" size={14} />
-                    </button>
+                    {nextUpgradePrice === null ? (
+                      <div
+                        style={{
+                          marginTop: '6px',
+                          padding: '8px 10px',
+                          borderRadius: 'var(--radius-md)',
+                          backgroundColor: 'var(--color-error-muted)',
+                          border: '1px solid var(--color-error)',
+                          color: 'var(--color-error)',
+                          fontSize: '11.5px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        Pricing for {nextUpgradePlanId.toUpperCase()} is not configured in {currency}. Contact support to enable checkout.
+                      </div>
+                    ) : (
+                      <button
+                        className="btn btn-primary btn-sm"
+                        style={{ marginTop: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                        onClick={() => handleOpenUpgrade(nextUpgradePlanId)}
+                      >
+                        <Icon name="zap" size={14} />
+                        <span>
+                          Upgrade to {nextUpgradePlanDoc?.name || (nextUpgradePlanId === 'growth' ? 'Growth' : 'Enterprise')} (
+                          {formatDynamicPlanRate(nextUpgradePlanId, false)}
+                          )
+                        </span>
+                        <Icon name="arrow-right" size={14} />
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div
@@ -1685,8 +1762,8 @@ export default function BillingPage() {
                   <div><strong>Gateway:</strong> {selectedInvoice.paymentGateway}</div>
                   <div><strong>Txn Reference:</strong> {selectedInvoice.transactionId}</div>
                   <div style={{ marginTop: '8px', fontSize: '10px', fontStyle: 'italic' }}>
-                    {selectedInvoice.currency === 'INR'
-                      ? 'Computer generated tax invoice. Goods & Services Tax (GST) is levied under Section 9 of the CGST/SGST Act.'
+                    {selectedInvoice.gstAmount > 0
+                      ? 'Computer generated tax invoice. Goods & Services Tax (GST) is levied under Section 9 of the CGST/SGST/IGST Act.'
                       : 'Supply meant for export under Bond/Letter of Undertaking (LUT) without payment of integrated tax.'}
                   </div>
                 </div>
@@ -1697,7 +1774,7 @@ export default function BillingPage() {
                     <span style={{ fontWeight: 600 }}>{getCurrencySymbol(selectedInvoice.currency)}{selectedInvoice.baseAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                   </div>
 
-                  {selectedInvoice.currency === 'INR' ? (
+                  {selectedInvoice.gstAmount > 0 ? (
                     <>
                       <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', color: '#475569' }}>
                         <span>CGST (9.0%):</span>
@@ -1711,7 +1788,7 @@ export default function BillingPage() {
                   ) : (
                     <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', color: '#475569' }}>
                       <span>Integrated Tax (0% Export):</span>
-                      <span>$0.00</span>
+                      <span>{getCurrencySymbol(selectedInvoice.currency)}0.00</span>
                     </div>
                   )}
 
@@ -1733,6 +1810,7 @@ export default function BillingPage() {
         onSuccess={loadBillingData}
         savedMethods={paymentMethods}
         billingDetails={billingDetails}
+        workspaceCurrency={currency}
         initialGateway={checkoutGateway}
         initialPlan={checkoutPlan}
         initialStep={checkoutStep}

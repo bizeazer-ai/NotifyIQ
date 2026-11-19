@@ -16,6 +16,7 @@ export interface CheckoutModalProps {
   onSuccess: () => void;
   savedMethods: PaymentMethod[];
   billingDetails?: BillingAddress;
+  workspaceCurrency?: string;
   initialGateway?: 'razorpay' | 'stripe';
   initialPlan?: string;
   initialStep?: 1 | 2 | 3;
@@ -23,39 +24,68 @@ export interface CheckoutModalProps {
   subscriptionStatus?: string;
 }
 
+interface CurrencyPriceEntry {
+  monthly: number;
+  yearly: number;
+}
+
 interface PlanDefinition {
   planId: string;
   name: string;
   description: string;
-  priceMonthlyUsd: number;
-  priceMonthlyInr: number;
+  currencyPricing?: Record<string, CurrencyPriceEntry>;
+  priceMonthlyUsd?: number;
+  priceMonthlyInr?: number;
   maxContacts: number;
   aiMonthlyTokenLimit: number;
   popular?: boolean;
 }
 
-const FALLBACK_PLANS: PlanDefinition[] = [
-  {
-    planId: 'growth',
-    name: 'Growth Plan',
-    description: 'Perfect for scaling SMBs & growing marketing teams.',
-    priceMonthlyUsd: 49,
-    priceMonthlyInr: 3999,
-    maxContacts: 50000,
-    aiMonthlyTokenLimit: 500000,
-    popular: true,
-  },
-  {
-    planId: 'enterprise',
-    name: 'Enterprise Plan',
-    description: 'High-scale infrastructure with custom throughput & priority SLA.',
-    priceMonthlyUsd: 199,
-    priceMonthlyInr: 14999,
-    maxContacts: 500000,
-    aiMonthlyTokenLimit: 5000000,
-    popular: false,
-  },
-];
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  INR: '₹',
+  USD: '$',
+  EUR: '€',
+  GBP: '£',
+  JPY: '¥',
+  AUD: 'A$',
+  CAD: 'C$',
+  SGD: 'S$',
+  AED: 'AED ',
+};
+
+function getCurrencySymbol(code: string): string {
+  const upper = (code || '').trim().toUpperCase();
+  return CURRENCY_SYMBOLS[upper] || `${upper} `;
+}
+
+function isIndiaTaxJurisdiction(country?: string, fallbackCurrency?: string): boolean {
+  const norm = (country || '').trim().toLowerCase();
+  if (norm) {
+    return norm === 'india' || norm === 'in' || norm === 'ind';
+  }
+  return (fallbackCurrency || '').trim().toUpperCase() === 'INR';
+}
+
+function resolvePlanMonthlyPrice(plan: PlanDefinition | undefined, currency: string): number | null {
+  if (!plan) return null;
+  const code = (currency || '').trim().toUpperCase();
+  if (!code) return null;
+
+  const entry = plan.currencyPricing?.[code];
+  if (entry && typeof entry.monthly === 'number' && !Number.isNaN(entry.monthly)) {
+    return entry.monthly;
+  }
+
+  // Fallback ONLY to matching legacy currency column if currencyPricing lacks this key
+  if (code === 'INR' && typeof plan.priceMonthlyInr === 'number' && !Number.isNaN(plan.priceMonthlyInr)) {
+    return plan.priceMonthlyInr;
+  }
+  if (code === 'USD' && typeof plan.priceMonthlyUsd === 'number' && !Number.isNaN(plan.priceMonthlyUsd)) {
+    return plan.priceMonthlyUsd;
+  }
+
+  return null;
+}
 
 const PLAN_RANK: Record<string, number> = {
   free: 0,
@@ -69,6 +99,7 @@ interface InnerFormProps {
   onSuccess: () => void;
   savedMethods: PaymentMethod[];
   billingDetails?: BillingAddress;
+  workspaceCurrency: string;
   initialGateway: 'razorpay' | 'stripe';
   initialPlan: string;
   initialStep?: 1 | 2 | 3;
@@ -89,6 +120,7 @@ function CheckoutModalForm({
   onSuccess,
   savedMethods = [],
   billingDetails,
+  workspaceCurrency,
   initialGateway,
   initialPlan,
   initialStep = 1,
@@ -101,13 +133,11 @@ function CheckoutModalForm({
   const [step, setStep] = useState<1 | 2 | 3>(initialStep || 1);
 
   // Form selections
-  const [selectedPlanId, setSelectedPlanId] = useState<string>(
-    initialPlan === 'enterprise' ? 'enterprise' : 'growth',
-  );
+  const [selectedPlanId, setSelectedPlanId] = useState<string>(initialPlan || 'growth');
 
   useEffect(() => {
     if (initialStep) setStep(initialStep);
-    if (initialPlan) setSelectedPlanId(initialPlan === 'enterprise' ? 'enterprise' : 'growth');
+    if (initialPlan) setSelectedPlanId(initialPlan);
   }, [initialStep, initialPlan]);
   const [gateway, setGateway] = useState<'razorpay' | 'stripe'>(initialGateway);
   const [paymentOption, setPaymentOption] = useState<'saved' | 'gateway'>('saved');
@@ -116,6 +146,7 @@ function CheckoutModalForm({
   const [useInlineStripeCard, setUseInlineStripeCard] = useState(false);
 
   // Workspace Billing Details (synchronized and attached to checkout session / intent)
+  // Country drives Indian GST jurisdiction — NEVER mutated by toggling Stripe vs Razorpay.
   const [billingForm, setBillingForm] = useState<BillingAddress>({
     companyName: billingDetails?.companyName || '',
     taxId: billingDetails?.taxId || '',
@@ -126,13 +157,14 @@ function CheckoutModalForm({
     city: billingDetails?.city || '',
     state: billingDetails?.state || '',
     postalCode: billingDetails?.postalCode || '',
-    country: billingDetails?.country || (initialGateway === 'razorpay' ? 'India' : 'United States'),
+    country: billingDetails?.country || '',
   });
   const [isEditingBilling, setIsEditingBilling] = useState<boolean>(false);
 
-  // Dynamic Plans state
-  const [availablePlans, setAvailablePlans] = useState<PlanDefinition[]>(FALLBACK_PLANS);
-  const [loadingPlans, setLoadingPlans] = useState<boolean>(false);
+  // Dynamic Plans state (zero hardcoded price fallbacks)
+  const [availablePlans, setAvailablePlans] = useState<PlanDefinition[]>([]);
+  const [loadingPlans, setLoadingPlans] = useState<boolean>(true);
+  const [plansError, setPlansError] = useState<string | null>(null);
 
   // Execution states & explicit error feedback
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -149,32 +181,38 @@ function CheckoutModalForm({
   const [validatingCoupon, setValidatingCoupon] = useState(false);
   const [couponError, setCouponError] = useState<string | null>(null);
 
-  // Load live plans from database
+  // Load live plans strictly from database
   useEffect(() => {
     let active = true;
     setLoadingPlans(true);
+    setPlansError(null);
     apiClient
       .get<{ data: any[] }>('/api/billing/plans')
       .then((res) => {
-        if (!active || !Array.isArray(res.data)) return;
-        const paidPlans = res.data
+        if (!active) return;
+        const rawList = Array.isArray(res.data) ? res.data : [];
+        const paidPlans: PlanDefinition[] = rawList
           .filter((p) => p.planId !== 'free' && p.isActive !== false)
           .map((p) => ({
             planId: p.planId,
             name: p.name || `${p.planId.toUpperCase()} Plan`,
             description: p.description || '',
-            priceMonthlyUsd: p.priceMonthlyUsd ?? 49,
-            priceMonthlyInr: p.priceMonthlyInr ?? 3999,
-            maxContacts: p.maxContacts ?? 50000,
-            aiMonthlyTokenLimit: p.aiMonthlyTokenLimit ?? 500000,
+            currencyPricing: p.currencyPricing,
+            priceMonthlyUsd: p.priceMonthlyUsd,
+            priceMonthlyInr: p.priceMonthlyInr,
+            maxContacts: p.maxContacts ?? 0,
+            aiMonthlyTokenLimit: p.aiMonthlyTokenLimit ?? 0,
             popular: p.planId === 'growth',
           }));
-        if (paidPlans.length > 0) {
-          setAvailablePlans(paidPlans);
+        setAvailablePlans(paidPlans);
+        if (paidPlans.length === 0) {
+          setPlansError('No active subscription plans are currently available.');
         }
       })
       .catch((err) => {
-        console.warn('[CheckoutModal] Notice: Using fallback plans catalog:', err);
+        if (!active) return;
+        setAvailablePlans([]);
+        setPlansError(err?.message || 'Unable to load subscription plans from the billing server.');
       })
       .finally(() => {
         if (active) setLoadingPlans(false);
@@ -185,7 +223,7 @@ function CheckoutModalForm({
     };
   }, []);
 
-  // Update billing form when billingDetails prop updates
+  // Update billing form when billingDetails prop updates (never tie country to gateway toggle)
   useEffect(() => {
     if (billingDetails) {
       setBillingForm({
@@ -198,10 +236,10 @@ function CheckoutModalForm({
         city: billingDetails.city || '',
         state: billingDetails.state || '',
         postalCode: billingDetails.postalCode || '',
-        country: billingDetails.country || (gateway === 'razorpay' ? 'India' : 'United States'),
+        country: billingDetails.country || '',
       });
     }
-  }, [billingDetails, gateway]);
+  }, [billingDetails]);
 
   // Filter compatible saved payment methods for selected gateway
   const compatibleSavedMethods = useMemo(() => {
@@ -224,19 +262,20 @@ function CheckoutModalForm({
     setErrorMessage(null);
   }, [gateway, compatibleSavedMethods]);
 
-  // Selected plan calculation
-  const selectedPlanData =
-    availablePlans.find((p) => p.planId === selectedPlanId) ||
-    availablePlans[0] ||
-    FALLBACK_PLANS[0];
-
+  // Authoritative workspace currency — NEVER flips when toggling Stripe vs Razorpay
+  const currencyCode = (workspaceCurrency || '').trim().toUpperCase();
+  const currencySymbol = getCurrencySymbol(currencyCode);
   const isRazorpay = gateway === 'razorpay';
-  const currencySymbol = isRazorpay ? '₹' : '$';
-  const currencyCode = isRazorpay ? 'INR' : 'USD';
-  const basePrice = isRazorpay ? selectedPlanData.priceMonthlyInr : selectedPlanData.priceMonthlyUsd;
+
+  // Selected plan calculation (strictly from admin-configured currencyPricing)
+  const selectedPlanData =
+    availablePlans.find((p) => p.planId === selectedPlanId) || availablePlans[0];
+  const resolvedBasePrice = resolvePlanMonthlyPrice(selectedPlanData, currencyCode);
+  const isPriceConfigured = resolvedBasePrice !== null && currencyCode.length === 3;
+  const basePrice = resolvedBasePrice ?? 0;
 
   let discountAmount = 0;
-  if (appliedCoupon) {
+  if (appliedCoupon && isPriceConfigured) {
     if (appliedCoupon.discountType === 'percentage') {
       discountAmount = Math.round(((basePrice * appliedCoupon.discountAmount) / 100) * 100) / 100;
     } else {
@@ -245,8 +284,16 @@ function CheckoutModalForm({
     discountAmount = Math.min(basePrice, discountAmount);
   }
 
+  // Indian GST (18%) driven strictly by buyer tax jurisdiction (country, with empty-country INR parity), NOT gateway selection.
+  // Section 170 CGST Act: INR GST rounded to nearest whole rupee; 2-decimal precision for other currencies.
+  const isGstApplicable = isIndiaTaxJurisdiction(billingForm.country, currencyCode);
   const taxableBase = Math.max(0, Math.round((basePrice - discountAmount) * 100) / 100);
-  const gstAmount = isRazorpay ? Math.round(taxableBase * 0.18 * 100) / 100 : 0;
+  const gstAmount =
+    isPriceConfigured && isGstApplicable
+      ? currencyCode === 'INR'
+        ? Math.round(taxableBase * 0.18)
+        : Math.round(taxableBase * 0.18 * 100) / 100
+      : 0;
   const totalPrice = Math.round((taxableBase + gstAmount) * 100) / 100;
 
   const handleApplyCoupon = async () => {
@@ -299,6 +346,11 @@ function CheckoutModalForm({
     setSubmitting(true);
 
     try {
+      if (!selectedPlanData || !isPriceConfigured) {
+        throw new Error(
+          `Pricing for ${selectedPlanData?.name || selectedPlanId} is not configured in ${currencyCode || 'your workspace currency'}. Please contact support.`,
+        );
+      }
       // Validate billing details existence
       if (!billingForm.billingEmail || !billingForm.billingEmail.includes('@')) {
         throw new Error('A valid workspace billing email is required to generate the invoice.');
@@ -517,7 +569,7 @@ function CheckoutModalForm({
       // ─────────────────────────────────────────────────────────────────────
       // GATEWAY 2: RAZORPAY
       // ─────────────────────────────────────────────────────────────────────
-      toast.info('Preparing Razorpay order with 18% GST and workspace billing details...');
+      toast.info(`Preparing Razorpay order in ${currencyCode} with workspace billing details...`);
       const prepRes = await apiClient.post<{ data: PrepareRazorpayResponse }>(
         '/api/billing/razorpay/prepare-payment',
         {
@@ -530,7 +582,7 @@ function CheckoutModalForm({
 
       const prep = prepRes.data;
       if (!prep || !prep.orderId) {
-        throw new Error('Failed to prepare official Razorpay order with GST calculation.');
+        throw new Error('Failed to prepare official Razorpay order.');
       }
 
       // Mock mode shortcut
@@ -560,9 +612,9 @@ function CheckoutModalForm({
         const rzp = new StandardRazorpay({
           key: prep.keyId,
           amount: prep.amount,
-          currency: prep.currency || 'INR',
+          currency: prep.currency || currencyCode,
           name: billingForm.companyName || 'NotifyIQ Platform',
-          description: `NotifyIQ ${selectedPlanId.toUpperCase()} Subscription + 18% GST (HSN 998314)`,
+          description: `NotifyIQ ${selectedPlanId.toUpperCase()} Subscription${isGstApplicable ? ' + 18% GST (HSN 998314)' : ''}`,
           order_id: prep.orderId,
           customer_id: prep.customerId,
           save: 1,
@@ -627,11 +679,11 @@ function CheckoutModalForm({
       await launchRazorpayPayment({
         keyId: prep.keyId,
         amount: prep.amount,
-        currency: prep.currency || 'INR',
+        currency: prep.currency || currencyCode,
         orderId: prep.orderId,
         customerId: prep.customerId,
         saveCard: true,
-        description: `NotifyIQ ${selectedPlanId.toUpperCase()} Subscription + 18% GST`,
+        description: `NotifyIQ ${selectedPlanId.toUpperCase()} Subscription${isGstApplicable ? ' + 18% GST' : ''}`,
         prefill: {
           name: billingForm.companyName || prep.prefill.name,
           email: billingForm.billingEmail || prep.prefill.email,
@@ -805,6 +857,21 @@ function CheckoutModalForm({
                     Fetching available plans...
                   </div>
                 </div>
+              ) : plansError ? (
+                <div
+                  role="alert"
+                  style={{
+                    padding: '16px',
+                    borderRadius: 'var(--radius-md)',
+                    backgroundColor: 'var(--color-error-muted)',
+                    border: '1px solid var(--color-error)',
+                    fontSize: '12px',
+                    color: 'var(--color-foreground)',
+                  }}
+                >
+                  <strong style={{ color: 'var(--color-error)' }}>Plan Catalog Unavailable: </strong>
+                  {plansError}
+                </div>
               ) : (
                 <div
                   style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' }}
@@ -817,16 +884,19 @@ function CheckoutModalForm({
                     const targetRank = PLAN_RANK[p.planId.toLowerCase()] ?? 1;
                     const isCurrentTier = (currentPlan || '').toLowerCase() === p.planId.toLowerCase();
                     const isDowngrade = subscriptionStatus === 'active' && targetRank < currentRank;
+                    const planPrice = resolvePlanMonthlyPrice(p, currencyCode);
+                    const isPriceMissing = planPrice === null;
+                    const isDisabledCard = isDowngrade || isPriceMissing;
 
                     return (
                       <label
                         key={p.planId}
-                        className={`radio-card ${isSelected ? 'selected' : ''} ${isDowngrade ? 'disabled' : ''}`}
+                        className={`radio-card ${isSelected ? 'selected' : ''} ${isDisabledCard ? 'disabled' : ''}`}
                         style={{
                           padding: '12px 14px',
                           position: 'relative',
-                          opacity: isDowngrade ? 0.55 : 1,
-                          cursor: isDowngrade ? 'not-allowed' : 'pointer',
+                          opacity: isDisabledCard ? 0.55 : 1,
+                          cursor: isDisabledCard ? 'not-allowed' : 'pointer',
                         }}
                       >
                         <input
@@ -835,16 +905,35 @@ function CheckoutModalForm({
                           value={p.planId}
                           checked={isSelected}
                           onChange={() => {
-                            if (!isDowngrade) {
+                            if (!isDisabledCard) {
                               setSelectedPlanId(p.planId);
                               setErrorMessage(null);
                             }
                           }}
-                          disabled={submitting || isDowngrade}
+                          disabled={submitting || isDisabledCard}
                           className="sr-only"
                         />
 
-                        {isDowngrade ? (
+                        {isPriceMissing ? (
+                          <span
+                            style={{
+                              position: 'absolute',
+                              top: '8px',
+                              right: '10px',
+                              fontSize: '9px',
+                              fontWeight: 800,
+                              textTransform: 'uppercase',
+                              letterSpacing: '0.04em',
+                              padding: '2px 6px',
+                              borderRadius: '4px',
+                              backgroundColor: 'var(--color-error-muted)',
+                              color: 'var(--color-error)',
+                              border: '1px solid var(--color-error)',
+                            }}
+                          >
+                            No {currencyCode || 'Currency'} Rate
+                          </span>
+                        ) : isDowngrade ? (
                           <span
                             style={{
                               position: 'absolute',
@@ -912,14 +1001,20 @@ function CheckoutModalForm({
                           </span>
                         </div>
 
-                        <div style={{ fontSize: '16px', fontWeight: 800, color: 'var(--color-primary)', marginBottom: '4px', paddingLeft: '26px' }}>
-                          {currencySymbol}
-                          {isRazorpay
-                            ? p.priceMonthlyInr.toLocaleString()
-                            : p.priceMonthlyUsd}
-                          <span style={{ fontSize: '11px', fontWeight: 500, color: 'var(--color-foreground-secondary)' }}>
-                            {isRazorpay ? '/mo + 18% GST' : '/mo'}
-                          </span>
+                        <div style={{ fontSize: '16px', fontWeight: 800, color: isPriceMissing ? 'var(--color-error)' : 'var(--color-primary)', marginBottom: '4px', paddingLeft: '26px' }}>
+                          {isPriceMissing ? (
+                            <span style={{ fontSize: '12px', fontWeight: 700 }}>
+                              Unavailable in {currencyCode || 'workspace currency'}
+                            </span>
+                          ) : (
+                            <>
+                              {currencySymbol}
+                              {planPrice.toLocaleString()}
+                              <span style={{ fontSize: '11px', fontWeight: 500, color: 'var(--color-foreground-secondary)' }}>
+                                {isGstApplicable ? ` ${currencyCode}/mo + 18% GST` : ` ${currencyCode}/mo`}
+                              </span>
+                            </>
+                          )}
                         </div>
 
                         <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)', paddingLeft: '26px', lineHeight: 1.4 }}>
@@ -942,7 +1037,7 @@ function CheckoutModalForm({
                     setStep(2);
                     setErrorMessage(null);
                   }}
-                  disabled={submitting}
+                  disabled={submitting || loadingPlans || !isPriceConfigured}
                   style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
                 >
                   <span>Next: Select Gateway</span>
@@ -959,10 +1054,10 @@ function CheckoutModalForm({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
               <div>
                 <label className="form-label-styled" style={{ display: 'block', fontSize: 'var(--text-xs)', marginBottom: '4px' }}>
-                  Select Payment Gateway
+                  Select Payment Gateway (Workspace Currency: {currencyCode || 'Unconfigured'})
                 </label>
                 <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', margin: 0 }}>
-                  Select your preferred settlement gateway and billing currency.
+                  Your workspace is billed strictly in <strong>{currencyCode || 'your configured currency'}</strong> across both payment processors.
                 </p>
               </div>
 
@@ -991,14 +1086,14 @@ function CheckoutModalForm({
                         {gateway === 'stripe' && <Icon name="check" size={13} style={{ strokeWidth: 3 }} />}
                       </span>
                       <span style={{ fontWeight: 800, fontSize: '13.5px', color: 'var(--color-foreground)' }}>
-                        Stripe (USD)
+                        Stripe ({currencyCode})
                       </span>
                     </div>
                     <Icon name="credit-card" size={16} style={{ color: 'var(--color-primary)' }} />
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)', paddingLeft: '26px', lineHeight: 1.4 }}>
-                    <div style={{ fontWeight: 600, color: 'var(--color-foreground)' }}>Global &amp; International Cards</div>
-                    <div>Visa, Mastercard, AMEX, Apple Pay, Google Pay with 3D Secure 2.</div>
+                    <div style={{ fontWeight: 600, color: 'var(--color-foreground)' }}>Global &amp; Multi-Currency Cards</div>
+                    <div>Visa, Mastercard, AMEX, Apple Pay, Google Pay with 3D Secure 2 in {currencyCode}.</div>
                   </div>
                 </label>
 
@@ -1022,14 +1117,14 @@ function CheckoutModalForm({
                         {gateway === 'razorpay' && <Icon name="check" size={13} style={{ strokeWidth: 3 }} />}
                       </span>
                       <span style={{ fontWeight: 800, fontSize: '13.5px', color: 'var(--color-foreground)' }}>
-                        Razorpay (INR)
+                        Razorpay ({currencyCode})
                       </span>
                     </div>
                     <Icon name="shield" size={16} style={{ color: 'var(--color-success)' }} />
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)', paddingLeft: '26px', lineHeight: 1.4 }}>
-                    <div style={{ fontWeight: 600, color: 'var(--color-foreground)' }}>India UPI &amp; Netbanking</div>
-                    <div>Instant UPI QR, RuPay, Netbanking across 50+ banks, and 18% GST (HSN 998314).</div>
+                    <div style={{ fontWeight: 600, color: 'var(--color-foreground)' }}>UPI, Cards &amp; Netbanking</div>
+                    <div>Instant UPI QR, RuPay, Netbanking, and international cards in {currencyCode}.</div>
                   </div>
                 </label>
               </div>
@@ -1384,6 +1479,20 @@ function CheckoutModalForm({
                         disabled={submitting}
                       />
                     </div>
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <label className="form-label-styled" style={{ fontSize: '10px', display: 'block', marginBottom: '2px' }}>
+                        Country (Determines GST Tax Jurisdiction)
+                      </label>
+                      <input
+                        type="text"
+                        value={billingForm.country}
+                        onChange={(e) => setBillingForm({ ...billingForm, country: e.target.value })}
+                        placeholder="e.g. India, United States, Germany"
+                        className="input-styled"
+                        style={{ fontSize: '11px', padding: '5px 8px' }}
+                        disabled={submitting}
+                      />
+                    </div>
                   </div>
                 )}
               </div>
@@ -1455,6 +1564,27 @@ function CheckoutModalForm({
                 )}
               </div>
 
+              {/* ── Unconfigured Currency Warning Banner ─────────── */}
+              {!isPriceConfigured && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: 'var(--radius-md)',
+                    backgroundColor: 'var(--color-error-muted)',
+                    border: '1px solid var(--color-error)',
+                    color: 'var(--color-foreground)',
+                    fontSize: '11.5px',
+                  }}
+                >
+                  <strong style={{ color: 'var(--color-error)' }}>Pricing Unavailable: </strong>
+                  Admin has not configured pricing for{' '}
+                  <strong>{selectedPlanData?.name || selectedPlanId}</strong> in{' '}
+                  <strong>{currencyCode || 'your workspace currency'}</strong>. Checkout is disabled
+                  until pricing is configured.
+                </div>
+              )}
+
               {/* ── Summary & Total Bar ──────────────────────────── */}
               <div
                 style={{
@@ -1469,17 +1599,26 @@ function CheckoutModalForm({
               >
                 <div>
                   <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)' }}>
-                    Total Payable ({selectedPlanData.name} • {gateway === 'stripe' ? 'Stripe USD' : 'Razorpay INR'}):
+                    Total Payable ({selectedPlanData?.name || selectedPlanId} •{' '}
+                    {gateway === 'stripe' ? 'Stripe' : 'Razorpay'} • {currencyCode}):
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)' }}>
-                    Base: {currencySymbol}{basePrice.toLocaleString()}
-                    {discountAmount > 0 && ` - Coupon (${appliedCoupon?.code}): ${currencySymbol}${discountAmount.toLocaleString()}`}
-                    {isRazorpay && ` + 18% GST (${currencySymbol}${gstAmount.toLocaleString()})`}
+                    {isPriceConfigured ? (
+                      <>
+                        Base: {currencySymbol}{basePrice.toLocaleString()}
+                        {discountAmount > 0 &&
+                          ` - Coupon (${appliedCoupon?.code}): ${currencySymbol}${discountAmount.toLocaleString()}`}
+                        {isGstApplicable
+                          ? ` + 18% GST (${currencySymbol}${gstAmount.toLocaleString()})`
+                          : ' • 0% Tax (Export of Services)'}
+                      </>
+                    ) : (
+                      <span>Pricing not configured for {currencyCode}</span>
+                    )}
                   </div>
                 </div>
-                <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--color-primary)' }}>
-                  {currencySymbol}
-                  {totalPrice.toLocaleString()} {currencyCode}
+                <div style={{ fontSize: '18px', fontWeight: 800, color: isPriceConfigured ? 'var(--color-primary)' : 'var(--color-error)' }}>
+                  {isPriceConfigured ? `${currencySymbol}${totalPrice.toLocaleString()} ${currencyCode}` : 'Unavailable'}
                 </div>
               </div>
 
@@ -1501,7 +1640,7 @@ function CheckoutModalForm({
                 <button
                   type="submit"
                   className="btn btn-primary btn-sm"
-                  disabled={submitting}
+                  disabled={submitting || !isPriceConfigured}
                   style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: '180px', justifyContent: 'center' }}
                 >
                   {submitting ? (
@@ -1509,6 +1648,8 @@ function CheckoutModalForm({
                       <Icon name="spinner" size={14} className="spin" />
                       <span>Processing Payment...</span>
                     </>
+                  ) : !isPriceConfigured ? (
+                    <span>Pricing Unavailable</span>
                   ) : paymentOption === 'saved' ? (
                     <>
                       <Icon name="credit-card" size={14} />
@@ -1536,6 +1677,7 @@ export function CheckoutModal({
   onSuccess,
   savedMethods = [],
   billingDetails,
+  workspaceCurrency,
   initialGateway = 'razorpay',
   initialPlan = 'growth',
   initialStep = 1,
@@ -1543,29 +1685,54 @@ export function CheckoutModal({
   subscriptionStatus,
 }: CheckoutModalProps) {
   const [stripePublishableKey, setStripePublishableKey] = useState<string>('');
+  const [resolvedCurrency, setResolvedCurrency] = useState<string>(
+    (workspaceCurrency || '').trim().toUpperCase(),
+  );
   const [loadingKeys, setLoadingKeys] = useState(false);
+
+  useEffect(() => {
+    if (workspaceCurrency) {
+      setResolvedCurrency(workspaceCurrency.trim().toUpperCase());
+    }
+  }, [workspaceCurrency]);
 
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
     setLoadingKeys(true);
-    apiClient
-      .get<{ data: { stripePublishableKey: string; razorpayKeyId: string } }>('/api/billing/public-keys')
-      .then((res) => {
-        if (active && res.data?.stripePublishableKey) {
-          setStripePublishableKey(res.data.stripePublishableKey);
-        }
-      })
-      .catch((err) => {
-        console.warn('[CheckoutModal] Gateway public keys query notice:', err);
-      })
-      .finally(() => {
-        if (active) setLoadingKeys(false);
-      });
+    const promises: Promise<any>[] = [
+      apiClient
+        .get<{ data: { stripePublishableKey: string; razorpayKeyId: string } }>('/api/billing/public-keys')
+        .then((res) => {
+          if (active && res.data?.stripePublishableKey) {
+            setStripePublishableKey(res.data.stripePublishableKey);
+          }
+        })
+        .catch((err) => {
+          console.warn('[CheckoutModal] Gateway public keys query notice:', err);
+        }),
+    ];
+
+    if (!workspaceCurrency) {
+      promises.push(
+        apiClient
+          .get<{ data: { currency?: string } }>('/api/billing/settings')
+          .then((res) => {
+            if (active && res.data?.currency) {
+              setResolvedCurrency(res.data.currency.trim().toUpperCase());
+            }
+          })
+          .catch(() => {}),
+      );
+    }
+
+    Promise.all(promises).finally(() => {
+      if (active) setLoadingKeys(false);
+    });
     return () => {
       active = false;
     };
-  }, [isOpen]);
+  }, [isOpen, workspaceCurrency]);
 
   const stripePromise = useMemo(
     () => getStripePromise(stripePublishableKey),
@@ -1592,7 +1759,7 @@ export function CheckoutModal({
               Subscription Checkout
             </h3>
             <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', margin: '2px 0 0' }}>
-              Choose plan, select gateway, and complete payment with full invoice compliance.
+              Choose plan, select gateway, and complete payment in your workspace currency ({resolvedCurrency || 'Loading...'}).
             </p>
           </div>
           <button
@@ -1619,6 +1786,7 @@ export function CheckoutModal({
               onSuccess={onSuccess}
               savedMethods={savedMethods}
               billingDetails={billingDetails}
+              workspaceCurrency={resolvedCurrency}
               initialGateway={initialGateway}
               initialPlan={initialPlan}
               initialStep={initialStep}
@@ -1632,6 +1800,7 @@ export function CheckoutModal({
             onSuccess={onSuccess}
             savedMethods={savedMethods}
             billingDetails={billingDetails}
+            workspaceCurrency={resolvedCurrency}
             initialGateway={initialGateway}
             initialPlan={initialPlan}
             initialStep={initialStep}

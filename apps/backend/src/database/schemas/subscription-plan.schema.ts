@@ -1,7 +1,12 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { Document } from 'mongoose';
+import { Document, Schema as MongooseSchema } from 'mongoose';
 
 export type SubscriptionPlanDocument = SubscriptionPlan & Document;
+
+export interface CurrencyPriceEntry {
+  monthly: number;
+  yearly: number;
+}
 
 @Schema({ _id: false })
 export class PlanFeatures {
@@ -52,6 +57,13 @@ export class SubscriptionPlan {
   @Prop({ required: true, default: 0 })
   priceYearlyUsd: number;
 
+  /**
+   * Dynamic multi-currency pricing keyed by uppercase ISO-4217 code
+   * e.g. { INR: { monthly: 3999, yearly: 38390 }, USD: { monthly: 49, yearly: 470 }, EUR: { monthly: 45, yearly: 430 } }
+   */
+  @Prop({ type: MongooseSchema.Types.Mixed, required: true, default: () => ({}) })
+  currencyPricing: Record<string, CurrencyPriceEntry>;
+
   @Prop({ required: true, default: 0 })
   aiMonthlyTokenLimit: number;
 
@@ -60,6 +72,13 @@ export class SubscriptionPlan {
 
   @Prop({ type: PlanFeaturesSchema, required: true, default: () => ({}) })
   features: PlanFeatures;
+
+  /**
+   * Dynamic database-driven feature entitlements keyed by lowercase snake_case feature keys
+   * matching PlatformFeature.key (e.g. { broadcasting: true, custom_ai_voice: true }).
+   */
+  @Prop({ type: MongooseSchema.Types.Mixed, required: true, default: () => ({}) })
+  entitlements: Record<string, boolean>;
 
   @Prop({ required: true, default: 100 })
   maxContacts: number;

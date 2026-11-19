@@ -32,7 +32,7 @@ export class Invoice {
   @Prop({ required: true, type: Date })
   billingPeriodEnd: Date;
 
-  @Prop({ required: true, enum: ['INR', 'USD', 'EUR', 'GBP'], default: 'INR' })
+  @Prop({ required: true, uppercase: true, trim: true, match: /^[A-Z]{3}$/, default: 'INR' })
   currency: string;
 
   @Prop({ required: true, min: 0 })

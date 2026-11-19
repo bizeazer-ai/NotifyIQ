@@ -12,12 +12,14 @@ import {
   HttpStatus,
   UnauthorizedException,
   BadRequestException,
+  ServiceUnavailableException,
   UseGuards,
+  Optional,
 } from '@nestjs/common';
 import crypto from 'crypto';
-import Stripe from 'stripe';
 import { env } from '@notifyiq/config';
 import { BillingService } from './billing.service.js';
+import { StripeClientService } from '../common/services/stripe-client.service.js';
 import {
   CheckoutDto,
   RazorpayOrderDto,
@@ -46,7 +48,10 @@ interface RequestWithRawBody extends Request {
 
 @Controller('api/billing')
 export class BillingController {
-  constructor(private readonly billingService: BillingService) { }
+  constructor(
+    private readonly billingService: BillingService,
+    @Optional() private readonly stripeClientService?: StripeClientService,
+  ) {}
 
   @Get('plans')
   async getPublicPlans() {
@@ -281,10 +286,13 @@ export class BillingController {
     @Body() dto: RazorpayOrderDto,
   ) {
     const workspaceId = req.workspaceId as string;
-    const amount = dto?.amount || 3999;
-    const order = await this.billingService.createRazorpayOrder(workspaceId, amount);
+    const order = await this.billingService.createRazorpayOrder(
+      workspaceId,
+      dto?.amount,
+      dto?.plan,
+    );
     return {
-      message: 'Razorpay Order created with 18% GST calculation',
+      message: `Razorpay Order created in ${order.currency}`,
       data: order,
     };
   }
@@ -353,11 +361,16 @@ export class BillingController {
         throw new BadRequestException('Raw request body is required for verification');
       }
 
+      if (!this.stripeClientService) {
+        throw new ServiceUnavailableException('Stripe client service is unavailable');
+      }
+
       try {
-        const stripe = new Stripe(env.STRIPE_API_KEY || 'sk_test_webhook_verifier', {
-          apiVersion: '2025-01-27.acacia' as any,
-        });
-        verifiedPayload = stripe.webhooks.constructEvent(req.rawBody, signature, webhookSecret);
+        verifiedPayload = this.stripeClientService.constructWebhookEvent(
+          req.rawBody,
+          signature,
+          webhookSecret,
+        );
       } catch (err: any) {
         console.error(err);
         throw new UnauthorizedException(`Invalid signature verification: ${err.message}`);

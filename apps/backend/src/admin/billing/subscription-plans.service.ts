@@ -1,84 +1,30 @@
-import { Injectable, OnModuleInit, NotFoundException, ConflictException, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  OnModuleInit,
+  NotFoundException,
+  ConflictException,
+  BadRequestException,
+  Logger,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import { SubscriptionPlan, SubscriptionPlanDocument } from '../../database/schemas/subscription-plan.schema.js';
+import {
+  SubscriptionPlan,
+  SubscriptionPlanDocument,
+  CurrencyPriceEntry,
+  PlanFeatures,
+} from '../../database/schemas/subscription-plan.schema.js';
 import { CreateSubscriptionPlanDto } from './dto/create-subscription-plan.dto.js';
 import { UpdateSubscriptionPlanDto } from './dto/update-subscription-plan.dto.js';
+import {
+  DEFAULT_SUBSCRIPTION_PLANS,
+  LEGACY_FEATURE_KEY_MAP,
+  ENTITLEMENT_TO_LEGACY_FEATURE_MAP,
+} from './constants/subscription-plans.constant.js';
 
-export const DEFAULT_SUBSCRIPTION_PLANS: CreateSubscriptionPlanDto[] = [
-  {
-    planId: 'free',
-    name: 'Free Starter',
-    description: 'Starter plan for small businesses with basic manual inbox replies',
-    priceMonthlyInr: 0,
-    priceMonthlyUsd: 0,
-    priceYearlyInr: 0,
-    priceYearlyUsd: 0,
-    aiMonthlyTokenLimit: 0,
-    aiMonthlySpendCapUsd: 0,
-    features: {
-      broadcasting: false,
-      autoReply: false,
-      leadsTracker: false,
-      outboundWebhooks: false,
-      apiKeys: false,
-      aiFeatures: false,
-      customBranding: false,
-    },
-    maxContacts: 100,
-    maxCampaignsMonthly: 0,
-    isActive: true,
-    isPublic: true,
-  },
-  {
-    planId: 'growth',
-    name: 'Growth',
-    description: 'Ideal for growing businesses requiring AI auto-replies, lead capture, and broadcasts',
-    priceMonthlyInr: 3999,
-    priceMonthlyUsd: 49,
-    priceYearlyInr: 38390,
-    priceYearlyUsd: 470,
-    aiMonthlyTokenLimit: 500_000,
-    aiMonthlySpendCapUsd: 25,
-    features: {
-      broadcasting: true,
-      autoReply: true,
-      leadsTracker: true,
-      outboundWebhooks: true,
-      apiKeys: true,
-      aiFeatures: true,
-      customBranding: false,
-    },
-    maxContacts: 10_000,
-    maxCampaignsMonthly: 50,
-    isActive: true,
-    isPublic: true,
-  },
-  {
-    planId: 'enterprise',
-    name: 'Enterprise',
-    description: 'Complete WhatsApp powerhouse with maximum AI capacity, custom webhooks, and white-labeling',
-    priceMonthlyInr: 14999,
-    priceMonthlyUsd: 199,
-    priceYearlyInr: 143990,
-    priceYearlyUsd: 1910,
-    aiMonthlyTokenLimit: 5_000_000,
-    aiMonthlySpendCapUsd: 150,
-    features: {
-      broadcasting: true,
-      autoReply: true,
-      leadsTracker: true,
-      outboundWebhooks: true,
-      apiKeys: true,
-      aiFeatures: true,
-      customBranding: true,
-    },
-    maxContacts: 100_000,
-    maxCampaignsMonthly: 500,
-    isActive: true,
-    isPublic: true,
-  },
-];
+export { DEFAULT_SUBSCRIPTION_PLANS };
+
+const ISO_4217_REGEX = /^[A-Z]{3}$/;
 
 @Injectable()
 export class SubscriptionPlansService implements OnModuleInit {
@@ -94,7 +40,144 @@ export class SubscriptionPlansService implements OnModuleInit {
   }
 
   /**
-   * Seeds standard Free, Growth, and Enterprise plans if collection is empty or missing them.
+   * Normalizes and validates dynamic currencyPricing map and keeps legacy INR/USD fields in sync.
+   */
+  private normalizeCurrencyPricing(
+    inputPricing?: Record<string, CurrencyPriceEntry>,
+    legacy?: {
+      priceMonthlyInr?: number;
+      priceMonthlyUsd?: number;
+      priceYearlyInr?: number;
+      priceYearlyUsd?: number;
+    },
+    existingPricing?: Record<string, CurrencyPriceEntry>,
+  ): {
+    currencyPricing: Record<string, CurrencyPriceEntry>;
+    priceMonthlyInr: number;
+    priceMonthlyUsd: number;
+    priceYearlyInr: number;
+    priceYearlyUsd: number;
+  } {
+    const normalized: Record<string, CurrencyPriceEntry> = {};
+
+    if (inputPricing !== undefined) {
+      for (const [rawCode, entry] of Object.entries(inputPricing)) {
+        const code = rawCode.trim().toUpperCase();
+        if (!ISO_4217_REGEX.test(code)) {
+          throw new BadRequestException(
+            `Invalid ISO-4217 currency code '${rawCode}'. Expected 3 uppercase letters (e.g. INR, USD, EUR, GBP).`,
+          );
+        }
+        const monthly = Number(entry?.monthly);
+        const yearly = Number(entry?.yearly);
+        if (!Number.isFinite(monthly) || monthly < 0 || !Number.isFinite(yearly) || yearly < 0) {
+          throw new BadRequestException(
+            `Invalid pricing for currency '${code}': monthly and yearly prices must be non-negative numbers.`,
+          );
+        }
+        normalized[code] = { monthly, yearly };
+      }
+    } else if (existingPricing) {
+      for (const [rawCode, entry] of Object.entries(existingPricing)) {
+        const code = rawCode.trim().toUpperCase();
+        if (entry && Number.isFinite(Number(entry.monthly)) && Number.isFinite(Number(entry.yearly))) {
+          normalized[code] = { monthly: Number(entry.monthly), yearly: Number(entry.yearly) };
+        }
+      }
+    }
+
+    // Apply legacy INR/USD overrides when explicitly supplied (and not overridden by explicit currencyPricing)
+    const hasExplicitInr = inputPricing !== undefined && Object.keys(normalized).includes('INR');
+    const hasExplicitUsd = inputPricing !== undefined && Object.keys(normalized).includes('USD');
+
+    if (!hasExplicitInr && (legacy?.priceMonthlyInr !== undefined || legacy?.priceYearlyInr !== undefined)) {
+      normalized.INR = {
+        monthly: legacy.priceMonthlyInr ?? normalized.INR?.monthly ?? 0,
+        yearly: legacy.priceYearlyInr ?? normalized.INR?.yearly ?? 0,
+      };
+    }
+
+    if (!hasExplicitUsd && (legacy?.priceMonthlyUsd !== undefined || legacy?.priceYearlyUsd !== undefined)) {
+      normalized.USD = {
+        monthly: legacy.priceMonthlyUsd ?? normalized.USD?.monthly ?? 0,
+        yearly: legacy.priceYearlyUsd ?? normalized.USD?.yearly ?? 0,
+      };
+    }
+
+    return {
+      currencyPricing: normalized,
+      priceMonthlyInr: normalized.INR?.monthly ?? legacy?.priceMonthlyInr ?? 0,
+      priceMonthlyUsd: normalized.USD?.monthly ?? legacy?.priceMonthlyUsd ?? 0,
+      priceYearlyInr: normalized.INR?.yearly ?? legacy?.priceYearlyInr ?? 0,
+      priceYearlyUsd: normalized.USD?.yearly ?? legacy?.priceYearlyUsd ?? 0,
+    };
+  }
+
+  /**
+   * Normalizes dynamic entitlements map and keeps legacy camelCase features object in sync.
+   */
+  private normalizeEntitlementsAndFeatures(
+    inputEntitlements?: Record<string, boolean>,
+    inputFeatures?: Partial<PlanFeatures>,
+    existingEntitlements?: Record<string, boolean>,
+    existingFeatures?: Partial<PlanFeatures>,
+  ): {
+    entitlements: Record<string, boolean>;
+    features: PlanFeatures;
+  } {
+    const entitlements: Record<string, boolean> = {
+      ...(existingEntitlements || {}),
+    };
+
+    const features: PlanFeatures = {
+      broadcasting: Boolean(existingFeatures?.broadcasting),
+      autoReply: Boolean(existingFeatures?.autoReply),
+      leadsTracker: Boolean(existingFeatures?.leadsTracker),
+      outboundWebhooks: Boolean(existingFeatures?.outboundWebhooks),
+      apiKeys: Boolean(existingFeatures?.apiKeys),
+      aiFeatures: Boolean(existingFeatures?.aiFeatures),
+      customBranding: Boolean(existingFeatures?.customBranding),
+    };
+
+    // Sync any legacy features that existed prior to entitlements migration
+    for (const [camelKey, snakeKey] of Object.entries(LEGACY_FEATURE_KEY_MAP)) {
+      if (entitlements[snakeKey] === undefined && (existingFeatures as any)?.[camelKey] !== undefined) {
+        entitlements[snakeKey] = Boolean((existingFeatures as any)[camelKey]);
+      }
+    }
+
+    // Apply legacy features updates
+    if (inputFeatures) {
+      for (const [camelKey, val] of Object.entries(inputFeatures)) {
+        if (val !== undefined) {
+          (features as any)[camelKey] = Boolean(val);
+          const snakeKey = LEGACY_FEATURE_KEY_MAP[camelKey];
+          if (snakeKey) {
+            entitlements[snakeKey] = Boolean(val);
+          }
+        }
+      }
+    }
+
+    // Apply dynamic entitlements updates (takes precedence when both supplied)
+    if (inputEntitlements) {
+      for (const [rawKey, val] of Object.entries(inputEntitlements)) {
+        const key = rawKey.trim().toLowerCase();
+        if (!key) continue;
+        entitlements[key] = Boolean(val);
+        const legacyCamel = ENTITLEMENT_TO_LEGACY_FEATURE_MAP[key];
+        if (legacyCamel) {
+          (features as any)[legacyCamel] = Boolean(val);
+        }
+      }
+    }
+
+    return { entitlements, features };
+  }
+
+  /**
+   * Seeds standard Free, Growth, and Enterprise plans if collection is empty or missing them,
+   * and backfills currencyPricing / entitlements on legacy plan documents.
    */
   async seedDefaultPlansIfEmpty(): Promise<void> {
     for (const planDef of DEFAULT_SUBSCRIPTION_PLANS) {
@@ -102,6 +185,38 @@ export class SubscriptionPlansService implements OnModuleInit {
       if (!existing) {
         this.logger.log(`[SubscriptionPlans] Seeding default plan: ${planDef.planId} (${planDef.name})`);
         await this.planModel.create(planDef);
+      } else if (typeof existing.save === 'function') {
+        let modified = false;
+
+        const hasCurrencyPricing =
+          existing.currencyPricing && Object.keys(existing.currencyPricing).length > 0;
+        if (!hasCurrencyPricing) {
+          const synced = this.normalizeCurrencyPricing(planDef.currencyPricing, {
+            priceMonthlyInr: existing.priceMonthlyInr ?? planDef.priceMonthlyInr,
+            priceMonthlyUsd: existing.priceMonthlyUsd ?? planDef.priceMonthlyUsd,
+            priceYearlyInr: existing.priceYearlyInr ?? planDef.priceYearlyInr,
+            priceYearlyUsd: existing.priceYearlyUsd ?? planDef.priceYearlyUsd,
+          });
+          existing.currencyPricing = synced.currencyPricing;
+          existing.markModified?.('currencyPricing');
+          modified = true;
+        }
+
+        const hasEntitlements = existing.entitlements && Object.keys(existing.entitlements).length > 0;
+        if (!hasEntitlements) {
+          const synced = this.normalizeEntitlementsAndFeatures(
+            planDef.entitlements,
+            existing.features,
+          );
+          existing.entitlements = synced.entitlements;
+          existing.markModified?.('entitlements');
+          modified = true;
+        }
+
+        if (modified) {
+          await existing.save();
+          this.logger.log(`[SubscriptionPlans] Backfilled currencyPricing & entitlements on plan: ${planDef.planId}`);
+        }
       }
     }
   }
@@ -138,9 +253,28 @@ export class SubscriptionPlansService implements OnModuleInit {
       throw new ConflictException(`Subscription plan with ID '${normalizedId}' already exists.`);
     }
 
+    const pricing = this.normalizeCurrencyPricing(dto.currencyPricing, {
+      priceMonthlyInr: dto.priceMonthlyInr,
+      priceMonthlyUsd: dto.priceMonthlyUsd,
+      priceYearlyInr: dto.priceYearlyInr,
+      priceYearlyUsd: dto.priceYearlyUsd,
+    });
+
+    const { entitlements, features } = this.normalizeEntitlementsAndFeatures(
+      dto.entitlements,
+      dto.features,
+    );
+
     const created = await this.planModel.create({
       ...dto,
       planId: normalizedId,
+      currencyPricing: pricing.currencyPricing,
+      priceMonthlyInr: pricing.priceMonthlyInr,
+      priceMonthlyUsd: pricing.priceMonthlyUsd,
+      priceYearlyInr: pricing.priceYearlyInr,
+      priceYearlyUsd: pricing.priceYearlyUsd,
+      features,
+      entitlements,
     });
 
     this.logger.log(`[SubscriptionPlans] Created new plan '${created.planId}' (${created.name})`);
@@ -155,10 +289,6 @@ export class SubscriptionPlansService implements OnModuleInit {
 
     if (dto.name !== undefined) plan.name = dto.name;
     if (dto.description !== undefined) plan.description = dto.description;
-    if (dto.priceMonthlyInr !== undefined) plan.priceMonthlyInr = dto.priceMonthlyInr;
-    if (dto.priceMonthlyUsd !== undefined) plan.priceMonthlyUsd = dto.priceMonthlyUsd;
-    if (dto.priceYearlyInr !== undefined) plan.priceYearlyInr = dto.priceYearlyInr;
-    if (dto.priceYearlyUsd !== undefined) plan.priceYearlyUsd = dto.priceYearlyUsd;
     if (dto.aiMonthlyTokenLimit !== undefined) plan.aiMonthlyTokenLimit = dto.aiMonthlyTokenLimit;
     if (dto.aiMonthlySpendCapUsd !== undefined) plan.aiMonthlySpendCapUsd = dto.aiMonthlySpendCapUsd;
     if (dto.maxContacts !== undefined) plan.maxContacts = dto.maxContacts;
@@ -166,12 +296,43 @@ export class SubscriptionPlansService implements OnModuleInit {
     if (dto.isActive !== undefined) plan.isActive = dto.isActive;
     if (dto.isPublic !== undefined) plan.isPublic = dto.isPublic;
 
-    if (dto.features) {
-      plan.features = {
-        ...plan.features,
-        ...dto.features,
-      };
+    const hasPricingUpdate =
+      dto.currencyPricing !== undefined ||
+      dto.priceMonthlyInr !== undefined ||
+      dto.priceMonthlyUsd !== undefined ||
+      dto.priceYearlyInr !== undefined ||
+      dto.priceYearlyUsd !== undefined;
+
+    if (hasPricingUpdate) {
+      const synced = this.normalizeCurrencyPricing(
+        dto.currencyPricing,
+        {
+          priceMonthlyInr: dto.priceMonthlyInr,
+          priceMonthlyUsd: dto.priceMonthlyUsd,
+          priceYearlyInr: dto.priceYearlyInr,
+          priceYearlyUsd: dto.priceYearlyUsd,
+        },
+        plan.currencyPricing,
+      );
+      plan.currencyPricing = synced.currencyPricing;
+      plan.priceMonthlyInr = synced.priceMonthlyInr;
+      plan.priceMonthlyUsd = synced.priceMonthlyUsd;
+      plan.priceYearlyInr = synced.priceYearlyInr;
+      plan.priceYearlyUsd = synced.priceYearlyUsd;
+      plan.markModified('currencyPricing');
+    }
+
+    if (dto.features || dto.entitlements) {
+      const synced = this.normalizeEntitlementsAndFeatures(
+        dto.entitlements,
+        dto.features,
+        plan.entitlements,
+        plan.features,
+      );
+      plan.features = synced.features;
+      plan.entitlements = synced.entitlements;
       plan.markModified('features');
+      plan.markModified('entitlements');
     }
 
     await plan.save();

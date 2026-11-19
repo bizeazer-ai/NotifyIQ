@@ -135,14 +135,25 @@ describe('BillingController', () => {
   });
 
   describe('createRazorpayOrder', () => {
-    it('should initialize razorpay order with GST calculation', async () => {
+    it('should initialize razorpay order passing amount and plan through without hardcoded fallback', async () => {
       const mockOrder = { orderId: 'order_123', amount: 471900, currency: 'INR', keyId: 'key_123', gstAmount: 720 };
       service.createRazorpayOrder.mockResolvedValue(mockOrder);
 
       const req = { workspaceId: 'ws_123' } as any;
-      const res = await controller.createRazorpayOrder(req, { amount: 3999 });
+      const res = await controller.createRazorpayOrder(req, { amount: 3999, plan: 'growth' });
 
-      expect(service.createRazorpayOrder).toHaveBeenCalledWith('ws_123', 3999);
+      expect(service.createRazorpayOrder).toHaveBeenCalledWith('ws_123', 3999, 'growth');
+      expect(res.data).toEqual(mockOrder);
+    });
+
+    it('should forward undefined amount to let service resolve plan price from DB', async () => {
+      const mockOrder = { orderId: 'order_eur_1', amount: 4500, currency: 'EUR', keyId: 'key_123', gstAmount: 0 };
+      service.createRazorpayOrder.mockResolvedValue(mockOrder);
+
+      const req = { workspaceId: 'ws_eur' } as any;
+      const res = await controller.createRazorpayOrder(req, { plan: 'growth' });
+
+      expect(service.createRazorpayOrder).toHaveBeenCalledWith('ws_eur', undefined, 'growth');
       expect(res.data).toEqual(mockOrder);
     });
   });

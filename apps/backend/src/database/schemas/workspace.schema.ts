@@ -20,7 +20,7 @@ export class Workspace {
   @Prop({ default: true })
   active: boolean;
 
-  @Prop({ required: true, enum: ['INR', 'USD', 'EUR', 'GBP'], default: 'INR' })
+  @Prop({ required: true, uppercase: true, trim: true, match: /^[A-Z]{3}$/, default: 'INR' })
   currency: string;
 
   // Subscription Lifecycle & Gateway Identifiers

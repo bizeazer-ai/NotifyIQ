@@ -22,6 +22,7 @@ import { AdminModule } from './admin/admin.module.js';
 import { OutboundWebhooksModule } from './outbound-webhooks/outbound-webhooks.module.js';
 import { ApiKeysModule } from './api-keys/api-keys.module.js';
 import { SubscriptionLockModule } from './common/subscription-lock.module.js';
+import { StripeClientModule } from './common/stripe-client.module.js';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -57,6 +58,7 @@ const getFrontendDistPath = (): string => {
     OutboundWebhooksModule,
     ApiKeysModule,
     SubscriptionLockModule,
+    StripeClientModule,
     ServeStaticModule.forRoot({
       rootPath: getFrontendDistPath(),
       serveRoot: '/',

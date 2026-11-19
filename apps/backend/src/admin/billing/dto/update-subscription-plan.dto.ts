@@ -1,7 +1,8 @@
-import { IsString, IsNumber, Min, IsOptional, IsBoolean, ValidateNested } from 'class-validator';
+import { IsString, IsNumber, Min, IsOptional, IsBoolean, ValidateNested, IsObject } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { PlanFeaturesDto } from './create-subscription-plan.dto.js';
+import type { CurrencyPriceEntry } from '../../../database/schemas/subscription-plan.schema.js';
 
 export class UpdateSubscriptionPlanDto {
   @ApiPropertyOptional({ description: 'Display name for the plan' })
@@ -38,6 +39,13 @@ export class UpdateSubscriptionPlanDto {
   @Min(0)
   priceYearlyUsd?: number;
 
+  @ApiPropertyOptional({
+    description: 'Dynamic multi-currency pricing keyed by uppercase ISO-4217 code',
+  })
+  @IsOptional()
+  @IsObject()
+  currencyPricing?: Record<string, CurrencyPriceEntry>;
+
   @ApiPropertyOptional({ description: 'Monthly AI token allowance' })
   @IsOptional()
   @IsNumber()
@@ -55,6 +63,13 @@ export class UpdateSubscriptionPlanDto {
   @ValidateNested()
   @Type(() => PlanFeaturesDto)
   features?: PlanFeaturesDto;
+
+  @ApiPropertyOptional({
+    description: 'Dynamic database-driven feature entitlements keyed by lowercase snake_case feature keys',
+  })
+  @IsOptional()
+  @IsObject()
+  entitlements?: Record<string, boolean>;
 
   @ApiPropertyOptional()
   @IsOptional()
