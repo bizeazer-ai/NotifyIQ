@@ -77,8 +77,15 @@ export default function RegisterPage() {
   return (
     <div className="auth-container" style={{ flexDirection: 'column', padding: 'var(--space-6) var(--space-4)' }}>
       <div className="auth-card">
-        <div className="auth-header">
-          <div className="auth-logo">IQ</div>
+        <div className="auth-header" style={{ textAlign: 'center', marginBottom: '20px' }}>
+          <img
+            src="/logos/NotifyIQ.png"
+            alt="NotifyIQ"
+            style={{ height: '42px', margin: '0 auto 12px', display: 'block', objectFit: 'contain' }}
+            onError={(e) => {
+              (e.currentTarget as HTMLImageElement).src = '/logos/NotifyIQ.svg';
+            }}
+          />
           <h2 className="auth-title">
             {registeredEmail ? 'Verify Your Email' : 'Create your account'}
           </h2>

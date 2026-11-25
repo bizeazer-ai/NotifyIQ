@@ -47,6 +47,16 @@ export class ExtractedLead {
   @Prop({ type: Number, default: 0.85 })
   confidence: number;
 
+  /** Question responses collected from interactive campaign flows */
+  @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
+  questionResponses: Array<{
+    campaignId: string | MongooseSchema.Types.ObjectId;
+    campaignName: string;
+    question: string;
+    response: string;
+    respondedAt: Date;
+  }>;
+
   @Prop({ default: Date.now })
   extractedAt: Date;
 }

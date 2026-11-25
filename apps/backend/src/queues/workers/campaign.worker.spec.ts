@@ -26,11 +26,16 @@ import { Workspace } from '../../database/schemas/workspace.schema.js';
 import { Contact } from '../../database/schemas/contact.schema.js';
 import { Conversation } from '../../database/schemas/conversation.schema.js';
 import { Message } from '../../database/schemas/message.schema.js';
+import { CampaignFlowService } from '../../flows/campaign-flow.service.js';
 import { encrypt } from '../../lib/utils/encryption.js';
 
 describe('CampaignWorker', () => {
   let worker: CampaignWorker;
   let processor: Function;
+
+  const mockCampaignFlowService = {
+    startFlowForRecipient: jest.fn().mockResolvedValue({ _id: 'session_flow_123' }),
+  };
 
   const mockRedisClient = {
     eval: jest.fn().mockResolvedValue(1),
@@ -98,6 +103,7 @@ describe('CampaignWorker', () => {
         { provide: getModelToken(Contact.name), useValue: mockContactModel },
         { provide: getModelToken(Conversation.name), useValue: mockConversationModel },
         { provide: getModelToken(Message.name), useValue: mockMessageModel },
+        { provide: CampaignFlowService, useValue: mockCampaignFlowService },
       ],
     }).compile();
 
@@ -154,6 +160,38 @@ describe('CampaignWorker', () => {
 
       expect(result.successCount).toBe(0);
       expect(result.skipCount).toBe(1);
+    });
+
+    it('should dispatch via CampaignFlowService when campaignMode is conversational_flow', async () => {
+      const jobData = {
+        data: {
+          campaignId: 'camp_flow_103',
+          workspaceId: 'ws_123',
+          campaignMode: 'conversational_flow',
+          contactIds: ['contact_1'],
+          flow: {
+            startStepId: 'step_1',
+            steps: [{ id: 'step_1', title: 'Survey', templateName: 'survey_tmpl' }],
+          },
+        },
+      };
+
+      const result = await processor(jobData);
+
+      expect(mockCampaignFlowService.startFlowForRecipient).toHaveBeenCalledWith(
+        'ws_123',
+        expect.objectContaining({
+          campaignMode: 'conversational_flow',
+        }),
+        '+919876543210',
+        undefined,
+      );
+
+      expect(result).toEqual({
+        successCount: 1,
+        skipCount: 0,
+        mode: 'conversational_flow',
+      });
     });
   });
 });

@@ -1,10 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useNavigate, Link } from 'react-router-dom';
 import { apiClient } from '../../lib/api/apiClient';
 import { Icon } from '../../components/ui/Icon';
 import { LoadingState } from '../../components/ui/LoadingState';
 import { ErrorAlert } from '../../components/ui/ErrorAlert';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { toast, swal } from '../../lib/alerts';
+import CampaignFlowViewer from '../campaigns/CampaignFlowViewer';
+import CreateCampaignModal from '../campaigns/CreateCampaignModal';
 
 interface Contact {
   _id: string;
@@ -23,6 +26,9 @@ interface CampaignStats {
 }
 
 export default function CampaignsPage() {
+  const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState<'broadcast' | 'flows'>('broadcast');
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [stats, setStats] = useState<CampaignStats>({
     totalSent: 0,
@@ -155,20 +161,54 @@ export default function CampaignsPage() {
     <div className="page-container">
       <header className="page-header">
         <div className="page-header-left">
-          <h1 className="page-title">Broadcast Campaigns & Dispatch Telemetry</h1>
+          <h1 className="page-title">Broadcast Campaigns & Conversational Flows</h1>
           <p className="page-subtitle">
-            Schedule template notifications and monitor real-time read, delivery, and delivery failure metrics.
+            Schedule broadcast notifications, launch multi-step interactive questionnaire flows, and track progression.
           </p>
         </div>
-        <div className="page-actions">
+        <div className="page-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <button className="btn btn-secondary" onClick={loadData}>
             <Icon name="refresh" size={14} />
-            <span>Refresh Metrics</span>
+            <span>Refresh</span>
+          </button>
+          <button
+            className="btn btn-primary"
+            onClick={() => navigate('/campaigns/create')}
+            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+          >
+            <Icon name="plus" size={16} />
+            <span>New Campaign</span>
           </button>
         </div>
       </header>
 
-      {loading ? (
+      {/* Campaign Mode Tabs */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '24px', borderBottom: '1px solid var(--color-border)', paddingBottom: '12px' }}>
+        <button
+          className={`btn ${activeTab === 'broadcast' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setActiveTab('broadcast')}
+          style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}
+        >
+          <Icon name="plane" size={14} />
+          <span>Broadcast Campaigns</span>
+        </button>
+
+        <button
+          className={`btn ${activeTab === 'flows' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setActiveTab('flows')}
+          style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}
+        >
+          <Icon name="fork" size={14} />
+          <span>Conversational Flow Questionnaires</span>
+          <span className="nav-badge" style={{ backgroundColor: 'rgba(99,102,241,0.15)', color: '#6366F1', fontSize: '10px', padding: '1px 6px' }}>
+            INTERACTIVE
+          </span>
+        </button>
+      </div>
+
+      {activeTab === 'flows' ? (
+        <CampaignFlowViewer />
+      ) : loading ? (
         <LoadingState message="Fetching campaign metrics and contact target lists..." />
       ) : error ? (
         <ErrorAlert message={error} onRetry={loadData} title="Campaign Service Error" />
@@ -481,6 +521,18 @@ export default function CampaignsPage() {
           </div>
         </div>
       )}
+
+      {/* Create Campaign Modal */}
+      <CreateCampaignModal
+        isOpen={isCreateModalOpen}
+        onClose={() => setIsCreateModalOpen(false)}
+        onSuccess={() => {
+          loadData();
+          setActiveTab('flows');
+        }}
+        templates={wabaTemplates}
+        contacts={contacts}
+      />
     </div>
   );
 }

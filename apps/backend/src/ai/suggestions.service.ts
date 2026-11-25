@@ -84,24 +84,34 @@ Output MUST be JSON format: {"suggestions": ["Suggestion 1", "Suggestion 2", "Su
 
   private getKeywordSuggestions(text: string): string[] {
     const cleanText = text.toLowerCase();
-    if (/\b(fail|failed|money|deduct|refund|billing|invoice|payment|charge)\b/.test(cleanText)) {
+    // Billing / Payment / Refund issues (English + Hinglish/Hindi)
+    if (/\b(fail|failed|money|deduct|refund|billing|invoice|payment|charge|paisa|paise|kat gaya|kat gaye|wapas|kist)\b/i.test(cleanText)) {
       return [
         'Apologies for the billing trouble. I am checking our payment logs now.',
-        'Could you please share the payment transaction ID so we can track it?',
-        'Let me check if a refund is due and verify with our accounts team.',
+        'Could you please share your transaction reference ID so we can track it immediately?',
+        'Let me check the transaction status and verify with our accounts department.',
       ];
     }
-    if (/\b(agency|price|pricing|cost|whitelabel|whmcs|wholesale|sub-account|reseller)\b/.test(cleanText)) {
+    // Pricing / Enterprise / Reseller inquiry (English + Hinglish/Hindi)
+    if (/\b(agency|price|pricing|cost|whitelabel|whmcs|wholesale|sub-account|reseller|rate|bhav|daam|keemat|kitna)\b/i.test(cleanText)) {
       return [
-        'Yes, we support whitelabel CNAME domains and custom branding.',
-        'Our plans offer competitive tiered pricing with volume allowances. Can I share the details?',
-        'Let me set up an agency parent account for you to test custom branding settings.',
+        'Yes, our platform supports white-label custom domains and scalable volume pricing.',
+        'Our growth plans offer tiered pricing with high-throughput WhatsApp broadcasting. Would you like a product overview?',
+        'Let me share our plan breakdown and setup instructions for your organization.',
+      ];
+    }
+    // Urgent / Support assistance (English + Hinglish/Hindi)
+    if (/\b(urgent|help|emergency|broken|error|down|problem|jaldi|madad|pareshan|turant|kharab)\b/i.test(cleanText)) {
+      return [
+        'I understand this is urgent. Looking into your account right now.',
+        'Could you please share a screenshot or error details so we can diagnose this immediately?',
+        'I am escalating this ticket directly to our priority support team.',
       ];
     }
     return [
       'Sure, let me check that information for you.',
-      'Thank you for contacting us. Could you please share your registered email?',
-      'Let me connect you to our technical support team.',
+      'Thank you for reaching out. Could you please share your registered business email?',
+      'Let me connect you directly with one of our specialized support agents.',
     ];
   }
 }

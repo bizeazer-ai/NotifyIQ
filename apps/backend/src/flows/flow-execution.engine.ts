@@ -18,7 +18,14 @@ export interface FlowExecutionResult {
   flowName?: string;
   nodesExecuted?: string[];
   actionsTaken?: string[];
-  executionLog?: Array<{ nodeId: string; type: string; label: string; detail?: string }>;
+  executionLog?: Array<{
+    nodeId: string;
+    type: string;
+    label: string;
+    status?: 'success' | 'failed' | 'timeout';
+    durationMs?: number;
+    detail?: string;
+  }>;
 }
 
 @Injectable()
@@ -112,8 +119,26 @@ export class FlowExecutionEngine {
     const flow = targetFlow;
     const matchedTrigger = matchedTriggerNode;
 
+    // Cycle detection guard: DFS cycle detection
+    if (this.hasCycle(flow.nodes || [], flow.edges || [])) {
+      this.logger.warn(`[FlowExecutionEngine] Cycle detected in flow ${flow._id} (${flow.name}). Aborting execution to prevent infinite loops.`);
+      return {
+        executed: false,
+        reason: 'cycle_detected',
+        flowId: flow._id.toString(),
+        flowName: flow.name,
+      };
+    }
+
     const visitedNodes = new Set<string>();
-    const executionLog: Array<{ nodeId: string; type: string; label: string; detail?: string }> = [];
+    const executionLog: Array<{
+      nodeId: string;
+      type: string;
+      label: string;
+      status?: 'success' | 'failed' | 'timeout';
+      durationMs?: number;
+      detail?: string;
+    }> = [];
     const actionsTaken: string[] = [];
 
     let currentNodeId: string | null = matchedTrigger.id;
@@ -132,6 +157,7 @@ export class FlowExecutionEngine {
 
       visitedNodes.add(currentNodeId);
       const nodeLabel = currentNode.data?.label || currentNode.type;
+      const stepStartTime = Date.now();
 
       switch (currentNode.type) {
         case 'trigger': {
@@ -139,6 +165,8 @@ export class FlowExecutionEngine {
             nodeId: currentNode.id,
             type: 'trigger',
             label: nodeLabel,
+            status: 'success',
+            durationMs: Date.now() - stepStartTime,
             detail: `Matched inbound query: "${messageBody}"`,
           });
           currentNodeId = this.getNextNodeId(flow, currentNode.id, null);
@@ -161,6 +189,8 @@ export class FlowExecutionEngine {
             nodeId: currentNode.id,
             type: 'condition',
             label: nodeLabel,
+            status: 'success',
+            durationMs: Date.now() - stepStartTime,
             detail: `Evaluated route: ${selectedRoute}`,
           });
 
@@ -171,14 +201,20 @@ export class FlowExecutionEngine {
         case 'send_message': {
           const config = currentNode.data || {};
           const msgText = config.messageText || config.label || 'Thank you for contacting us!';
+          let stepStatus: 'success' | 'failed' = 'success';
 
           if (!isSimulation && contact?.phone) {
             try {
-              await this.messagesService.sendTextMessage(workspaceId, {
-                to: contact.phone,
-                body: msgText,
-              });
+              await this.executeWithTimeout(
+                this.messagesService.sendTextMessage(workspaceId, {
+                  to: contact.phone,
+                  body: msgText,
+                }),
+                10000,
+                null,
+              );
             } catch (err: any) {
+              stepStatus = 'failed';
               this.logger.error(`Failed to dispatch Meta WhatsApp message for flow node ${currentNode.id}: ${err.message}`);
             }
           }
@@ -188,6 +224,8 @@ export class FlowExecutionEngine {
             nodeId: currentNode.id,
             type: 'send_message',
             label: nodeLabel,
+            status: stepStatus,
+            durationMs: Date.now() - stepStartTime,
             detail: isSimulation ? `[Simulation] Dispatched message: "${msgText}"` : `Dispatched message: "${msgText}"`,
           });
 
@@ -198,29 +236,40 @@ export class FlowExecutionEngine {
         case 'ai_respond': {
           const config = currentNode.data || {};
           let answerText = 'Thank you for reaching out. An agent will respond shortly.';
+          let stepStatus: 'success' | 'failed' = 'success';
 
           if (config.useKnowledgeBase !== false) {
             try {
-              const ragRes = await this.ragService.queryKnowledgeBase(
-                workspaceId,
-                messageBody,
-                conversation?._id ? conversation._id.toString() : undefined,
+              const ragRes = await this.executeWithTimeout(
+                this.ragService.queryKnowledgeBase(
+                  workspaceId,
+                  messageBody,
+                  conversation?._id ? conversation._id.toString() : undefined,
+                ),
+                10000,
+                { answer: answerText, sources: [], confidenceScore: 0 },
               );
-              if (ragRes.answer) {
+              if (ragRes && ragRes.answer) {
                 answerText = ragRes.answer;
               }
             } catch (err: any) {
+              stepStatus = 'failed';
               this.logger.error(`RAG query error in flow node ${currentNode.id}: ${err.message}`);
             }
           }
           this.logger.log(`[Flow Simulation] , isSimulation: ${isSimulation} and contact phone: ${contact?.phone} AI response: ${answerText}`);
           if (!isSimulation && contact?.phone) {
             try {
-              await this.messagesService.sendTextMessage(workspaceId, {
-                to: contact.phone,
-                body: answerText,
-              });
+              await this.executeWithTimeout(
+                this.messagesService.sendTextMessage(workspaceId, {
+                  to: contact.phone,
+                  body: answerText,
+                }),
+                10000,
+                null,
+              );
             } catch (err: any) {
+              stepStatus = 'failed';
               this.logger.error(`Failed to dispatch Meta WhatsApp AI response for flow node ${currentNode.id}: ${err.message}`);
             }
           }
@@ -230,6 +279,8 @@ export class FlowExecutionEngine {
             nodeId: currentNode.id,
             type: 'ai_respond',
             label: nodeLabel,
+            status: stepStatus,
+            durationMs: Date.now() - stepStartTime,
             detail: isSimulation ? `[Simulation] Generated AI answer: "${answerText.substring(0, 60)}..."` : `Generated AI answer: "${answerText.substring(0, 60)}..."`,
           });
 
@@ -356,5 +407,65 @@ export class FlowExecutionEngine {
     // Default fallback to first outgoing edge or edge labeled 'default'
     const defaultEdge = edges.find((e: any) => e.label?.toLowerCase() === 'default') || edges[0];
     return defaultEdge ? defaultEdge.target : null;
+  }
+
+  /**
+   * Performs DFS cycle detection across flow nodes and edges.
+   * Returns true if a cycle exists in the directed graph.
+   */
+  hasCycle(nodes: any[], edges: any[]): boolean {
+    if (!nodes || nodes.length === 0 || !edges || edges.length === 0) return false;
+
+    const adj = new Map<string, string[]>();
+    for (const node of nodes) {
+      adj.set(node.id, []);
+    }
+    for (const edge of edges) {
+      if (adj.has(edge.source)) {
+        adj.get(edge.source)!.push(edge.target);
+      }
+    }
+
+    const visited = new Set<string>();
+    const recStack = new Set<string>();
+
+    const dfs = (nodeId: string): boolean => {
+      visited.add(nodeId);
+      recStack.add(nodeId);
+
+      const neighbors = adj.get(nodeId) || [];
+      for (const neighbor of neighbors) {
+        if (!visited.has(neighbor)) {
+          if (dfs(neighbor)) return true;
+        } else if (recStack.has(neighbor)) {
+          return true;
+        }
+      }
+
+      recStack.delete(nodeId);
+      return false;
+    };
+
+    for (const node of nodes) {
+      if (!visited.has(node.id)) {
+        if (dfs(node.id)) return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Guards asynchronous step invocations with a maximum timeout.
+   */
+  private async executeWithTimeout<T>(promise: Promise<T>, timeoutMs = 10000, fallback: T): Promise<T> {
+    let timer: NodeJS.Timeout;
+    const timeoutPromise = new Promise<T>((resolve) => {
+      timer = setTimeout(() => {
+        this.logger.warn(`[FlowExecutionEngine] Step execution timed out after ${timeoutMs}ms`);
+        resolve(fallback);
+      }, timeoutMs);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
   }
 }

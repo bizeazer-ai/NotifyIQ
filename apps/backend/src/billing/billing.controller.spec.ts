@@ -13,7 +13,7 @@ jest.mock('@notifyiq/config', () => ({
 
 import { BillingController } from './billing.controller.js';
 import { BillingService } from './billing.service.js';
-import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, WorkspaceRolesGuard } from '../common/guards/index.js';
 import { UnauthorizedException, BadRequestException } from '@nestjs/common';
 import crypto from 'crypto';
 
@@ -56,6 +56,8 @@ describe('BillingController', () => {
       .overrideGuard(AuthGuard)
       .useValue({ canActivate: () => true })
       .overrideGuard(WorkspaceGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(WorkspaceRolesGuard)
       .useValue({ canActivate: () => true })
       .compile();
 

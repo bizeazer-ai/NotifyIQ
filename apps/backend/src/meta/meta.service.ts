@@ -66,7 +66,7 @@ export class MetaService {
    * Internal fetch wrapper ensuring strict 10s AbortSignal timeout on all Meta Graph API calls
    */
   private async metaFetch(url: string | URL, init: RequestInit = {}): Promise<Response> {
-    const signal = init.signal || AbortSignal.timeout(10000);
+    const signal = init.signal || AbortSignal.timeout(50000);
     return fetch(url, { ...init, signal });
   }
 
@@ -356,7 +356,7 @@ export class MetaService {
    */
   async getTemplates(workspaceId: string): Promise<any[]> {
     const workspace = await this.workspaceModel.findById(workspaceId);
-    if (!workspace || !workspace.waba?.accessToken || !workspace.waba?.businessAccountId) {
+    if (!workspace || !workspace.waba?.businessAccountId) {
       return [];
     }
 
@@ -372,6 +372,7 @@ export class MetaService {
         return data.data;
       }
     } catch (err: any) {
+      console.error(err);
       this.logger.warn(`[MetaService] Failed fetching templates from Meta: ${err.message}`);
     }
 

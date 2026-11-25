@@ -21,7 +21,7 @@ export class User {
   @Prop({ required: true })
   passwordHash: string;
 
-  @Prop({ required: true, enum: ['admin', 'agent'], default: 'agent' })
+  @Prop({ required: true, enum: ['owner', 'admin', 'agent', 'viewer'], default: 'agent' })
   role: string;
 
   @Prop({ type: Boolean, default: false })

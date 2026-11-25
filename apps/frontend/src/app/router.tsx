@@ -9,13 +9,16 @@ const RegisterPage = lazy(() => import('../pages/auth/RegisterPage'));
 const ForgotPasswordPage = lazy(() => import('../pages/auth/ForgotPasswordPage'));
 const ResetPasswordPage = lazy(() => import('../pages/auth/ResetPasswordPage'));
 const VerifyEmailPage = lazy(() => import('../pages/auth/VerifyEmailPage'));
+const AcceptInvitePage = lazy(() => import('../pages/auth/AcceptInvitePage'));
 const InboxPage = lazy(() => import('../pages/dashboard/InboxPage'));
 const OverviewDashboardPage = lazy(() => import('../pages/dashboard/OverviewDashboardPage'));
 const ContactsPage = lazy(() => import('../pages/dashboard/ContactsPage'));
 const CampaignsPage = lazy(() => import('../pages/dashboard/CampaignsPage'));
+const CreateCampaignPage = lazy(() => import('../pages/campaigns/CreateCampaignPage'));
 const FlowBuilderPage = lazy(() => import('../pages/automation/FlowBuilderPage'));
 const BillingPage = lazy(() => import('../pages/billing/BillingPage'));
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'));
+const StaffPage = lazy(() => import('../pages/settings/StaffPage'));
 const KnowledgeBasePage = lazy(() => import('../pages/ai/KnowledgeBasePage'));
 const WabaProfilePage = lazy(() => import('../pages/settings/WabaProfilePage'));
 const WebhooksPage = lazy(() => import('../pages/settings/WebhooksPage'));
@@ -70,6 +73,14 @@ export const router = createBrowserRouter([
     element: (
       <Suspense fallback={<PageLoader />}>
         <VerifyEmailPage />
+      </Suspense>
+    ),
+  },
+  {
+    path: '/accept-invite',
+    element: (
+      <Suspense fallback={<PageLoader />}>
+        <AcceptInvitePage />
       </Suspense>
     ),
   },
@@ -130,6 +141,22 @@ export const router = createBrowserRouter([
             ),
           },
           {
+            path: '/campaigns/create',
+            element: (
+              <Suspense fallback={<PageLoader />}>
+                <CreateCampaignPage />
+              </Suspense>
+            ),
+          },
+          {
+            path: '/campaigns/new',
+            element: (
+              <Suspense fallback={<PageLoader />}>
+                <CreateCampaignPage />
+              </Suspense>
+            ),
+          },
+          {
             path: '/campaigns/templates',
             element: (
               <Suspense fallback={<PageLoader />}>
@@ -174,6 +201,22 @@ export const router = createBrowserRouter([
             element: (
               <Suspense fallback={<PageLoader />}>
                 <SettingsPage />
+              </Suspense>
+            ),
+          },
+          {
+            path: '/settings/staff',
+            element: (
+              <Suspense fallback={<PageLoader />}>
+                <StaffPage />
+              </Suspense>
+            ),
+          },
+          {
+            path: '/staff',
+            element: (
+              <Suspense fallback={<PageLoader />}>
+                <StaffPage />
               </Suspense>
             ),
           },

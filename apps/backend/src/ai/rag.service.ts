@@ -56,8 +56,19 @@ export class RagService {
 
     this.logger.log(`[RagService] Document split into ${chunks.length} chunks. Generating Gemini 768-dim embeddings...`);
 
-    // 3. Generate embeddings and store all chunks
+    // 3. Generate embeddings and store unique chunks (prevent duplicate chunk ingestion)
+    let ingestedCount = 0;
     for (const chunk of chunks) {
+      const existing = await this.knowledgeModel.findOne({
+        workspaceId,
+        contentHash: chunk.contentHash,
+      }).select('_id').lean();
+
+      if (existing) {
+        this.logger.debug(`[RagService] Skipping duplicate chunk hash ${chunk.contentHash} for "${fileName}"`);
+        continue;
+      }
+
       const embedding = await this.geminiService.generateEmbedding(chunk.content, { workspaceId, feature: 'embedding' });
 
       await this.knowledgeModel.create({
@@ -67,13 +78,15 @@ export class RagService {
         fileType: ext,
         chunkIndex: chunk.chunkIndex,
         content: chunk.content,
+        contentHash: chunk.contentHash,
         embedding,
       });
+      ingestedCount++;
     }
 
     return {
       docId,
-      totalChunks: chunks.length,
+      totalChunks: ingestedCount,
       title: fileName,
     };
   }
@@ -86,6 +99,16 @@ export class RagService {
       await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.AI_FEATURES);
     }
 
+    const contentHash = this.chunkingService.hashContent(content);
+    const existing = await this.knowledgeModel.findOne({
+      workspaceId,
+      contentHash,
+    }).exec();
+    if (existing) {
+      this.logger.log(`[RagService] Document with identical content already exists (id: ${existing._id}). Returning existing.`);
+      return existing;
+    }
+
     const docId = `doc_${crypto.randomBytes(8).toString('hex')}`;
     const embedding = await this.geminiService.generateEmbedding(content, { workspaceId, feature: 'embedding' });
 
@@ -96,6 +119,7 @@ export class RagService {
       fileType: 'txt',
       chunkIndex: 0,
       content,
+      contentHash,
       embedding,
     });
   }
@@ -267,12 +291,12 @@ export class RagService {
     let userDetails: { name?: string; category?: string; budget?: string; productInterest?: string } | undefined = undefined;
 
     try {
-      const systemInstruction = `You are a personalized, helpful AI support assistant. You must answer the user question using the provided knowledge context, customer profile, and conversation history.
+      const systemInstruction = `You are a personalized, helpful AI support assistant. You must answer the user question strictly using the provided knowledge context, customer profile, and conversation history.
 ${businessTimeContext ? '\n' + businessTimeContext + '\n' : ''}
-CRITICAL INSTRUCTIONS FOR PERSONALIZATION:
+CRITICAL INSTRUCTIONS FOR PERSONALIZATION & GROUNDING:
+- STRICT CONTEXT GROUNDING: You must answer the user's inquiry SOLELY and EXCLUSIVELY based on the provided Knowledge Base Context. If the context does not contain verified answers or pricing, you MUST NOT speculate, assume, invent pricing, or hallucinate facts. Explicitly and politely state that you do not have that verified information and route the inquiry to a human support agent.
 - If customer profile details or conversation summary are provided above, ALWAYS personalize your response to the customer (e.g. address them warmly by name, seamlessly acknowledge their previous requests or topics without asking them to repeat themselves).
-- Use ONLY the provided knowledge context to answer business questions. If the context does not contain enough information, state politely that you do not have that information and will have an agent follow up.
-- Do NOT make up facts or use external knowledge. Always remain professional, polite, and concise.
+- Do NOT make up facts, mock plans, or external knowledge. Always remain professional, polite, and concise.
 
 If you can detect any customer details (name, lead category, budget, or specific product of interest) from the conversation, format your final response as valid JSON with:
 {

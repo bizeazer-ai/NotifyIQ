@@ -9,6 +9,7 @@ import { Contact, ContactDocument } from '../database/schemas/contact.schema.js'
 import { Conversation, ConversationDocument } from '../database/schemas/conversation.schema.js';
 import { Message, MessageDocument } from '../database/schemas/message.schema.js';
 import { ErrorRetryLog, ErrorRetryLogDocument } from '../database/schemas/error-retry-log.schema.js';
+import { Campaign, CampaignDocument } from '../database/schemas/campaign.schema.js';
 import { QueueService, QueueName } from '../queues/queue.service.js';
 import { decrypt } from '../lib/utils/encryption.js';
 import { SocketGateway } from '../socket/socket.gateway.js';
@@ -45,6 +46,7 @@ export class MessagesService {
     @InjectModel(Conversation.name) private readonly conversationModel: Model<ConversationDocument>,
     @InjectModel(Message.name) private readonly messageModel: Model<MessageDocument>,
     @InjectModel(ErrorRetryLog.name) private readonly errorRetryLogModel: Model<ErrorRetryLogDocument>,
+    @Optional() @InjectModel(Campaign.name) private readonly campaignModel: Model<CampaignDocument> | undefined,
     private readonly socketGateway: SocketGateway,
     private readonly queueService: QueueService,
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
@@ -867,24 +869,51 @@ export class MessagesService {
   }
 
   async launchCampaign(workspaceId: string, payload: {
+    name?: string;
     templateName: string;
     contactIds: string[];
     languageCode?: string;
-    templateParameters?: any[];
+    campaignMode?: 'broadcast' | 'blast' | 'conversational_flow';
+    flow?: any;
+    templateParameters?: any;
   }): Promise<{ campaignId: string }> {
     if (this.subscriptionLockService) {
       await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.BROADCASTING);
     }
-    const campaignId = `camp_${Date.now()}`;
+    let campaignId = `camp_${Date.now()}`;
+    if (this.campaignModel) {
+      try {
+        const createdCampaign = await this.campaignModel.create({
+          workspaceId,
+          name: payload.name || `Campaign ${new Date().toLocaleDateString()}`,
+          templateName: payload.templateName,
+          campaignMode: payload.campaignMode || 'broadcast',
+          languageCode: payload.languageCode || 'en_US',
+          contactIds: payload.contactIds,
+          flow: payload.flow || null,
+          templateParameters: payload.templateParameters || null,
+          totalTargeted: payload.contactIds.length,
+          status: 'processing',
+          startedAt: new Date(),
+        });
+        campaignId = createdCampaign._id.toString();
+      } catch (err: any) {
+        console.warn('[MessagesService] Could not persist Campaign record in DB, falling back to ephemeral ID:', err.message);
+      }
+    }
+
     await this.queueService.addJob(
       QueueName.CAMPAIGN,
       'execute-campaign',
       {
         campaignId,
         workspaceId,
+        name: payload.name,
         templateName: payload.templateName,
         contactIds: payload.contactIds,
         languageCode: payload.languageCode || 'en',
+        campaignMode: payload.campaignMode || 'broadcast',
+        flow: payload.flow,
         templateParameters: payload.templateParameters,
       }
     );

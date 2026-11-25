@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { FlowsController } from './flows.controller.js';
 import { FlowsService } from './flows.service.js';
 import { FlowExecutionEngine } from './flow-execution.engine.js';
+import { CampaignFlowService } from './campaign-flow.service.js';
 import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
 
 jest.mock('@notifyiq/config', () => ({
@@ -41,6 +42,7 @@ describe('FlowsController', () => {
       providers: [
         { provide: FlowsService, useValue: mockFlowsService },
         { provide: FlowExecutionEngine, useValue: mockFlowExecutionEngine },
+        { provide: CampaignFlowService, useValue: {} },
       ],
     })
       .overrideGuard(AuthGuard)

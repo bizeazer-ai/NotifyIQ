@@ -38,8 +38,9 @@ import {
   AddPaymentMethodDto,
   ValidateCouponDto,
 } from './dto/index.js';
-import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, WorkspaceRolesGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
+import { WorkspaceRoles } from '../common/decorators/workspace-roles.decorator.js';
 
 interface RequestWithRawBody extends Request {
   rawBody?: Buffer;
@@ -63,7 +64,8 @@ export class BillingController {
   }
 
   @Post('stripe/checkout')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async createStripeCheckout(
     @Req() req: AuthenticatedRequest,
     @Body() dto: CheckoutDto,
@@ -105,7 +107,8 @@ export class BillingController {
   }
 
   @Post('stripe/setup-intent')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async createStripeSetupIntent(
     @Req() req: AuthenticatedRequest,
     @Body() dto: CreateSetupIntentDto,
@@ -119,7 +122,8 @@ export class BillingController {
   }
 
   @Post('stripe/confirm-setup-intent')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async confirmStripeSetupIntent(
     @Req() req: AuthenticatedRequest,
     @Body() dto: ConfirmSetupIntentDto,
@@ -133,7 +137,8 @@ export class BillingController {
   }
 
   @Post('razorpay/tokenize')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async tokenizeRazorpayMethod(
     @Req() req: AuthenticatedRequest,
     @Body() dto: RazorpayTokenizeDto,
@@ -147,7 +152,8 @@ export class BillingController {
   }
 
   @Post('razorpay/tokenize-verify')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async verifyRazorpayTokenOrder(
     @Req() req: AuthenticatedRequest,
     @Body() dto: VerifyRazorpayTokenDto,
@@ -161,7 +167,8 @@ export class BillingController {
   }
 
   @Post('razorpay/prepare-payment')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async prepareRazorpayPayment(
     @Req() req: AuthenticatedRequest,
     @Body() dto: PrepareRazorpayPaymentDto,
@@ -175,7 +182,8 @@ export class BillingController {
   }
 
   @Post('stripe/payment-intent')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async createStripePaymentIntent(
     @Req() req: AuthenticatedRequest,
     @Body() dto: CreatePaymentIntentDto,
@@ -196,7 +204,8 @@ export class BillingController {
   }
 
   @Post('stripe/confirm-payment')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async confirmStripePayment(
     @Req() req: AuthenticatedRequest,
     @Body() dto: ConfirmPaymentIntentDto,
@@ -210,7 +219,8 @@ export class BillingController {
   }
 
   @Post('charge')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async payWithMethod(
     @Req() req: AuthenticatedRequest,
     @Body() dto: ChargeDto,
@@ -224,7 +234,8 @@ export class BillingController {
   }
 
   @Post('razorpay/verify')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async verifyRazorpay(
     @Req() req: AuthenticatedRequest,
     @Body() dto: VerifyRazorpayDto,
@@ -238,7 +249,8 @@ export class BillingController {
   }
 
   @Post('stripe/verify')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async verifyStripe(
     @Req() req: AuthenticatedRequest,
     @Body() dto: VerifyStripeDto,
@@ -252,7 +264,8 @@ export class BillingController {
   }
 
   @Post('cancel-subscription')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async cancelSubscription(
     @Req() req: AuthenticatedRequest,
     @Body() dto: CancelSubscriptionDto,
@@ -280,7 +293,8 @@ export class BillingController {
   }
 
   @Post('razorpay/order')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async createRazorpayOrder(
     @Req() req: AuthenticatedRequest,
     @Body() dto: RazorpayOrderDto,
@@ -430,7 +444,8 @@ export class BillingController {
   }
 
   @Patch('settings')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async updateBillingSettings(
     @Req() req: AuthenticatedRequest,
     @Body() dto: UpdateBillingSettingsDto,
@@ -444,7 +459,8 @@ export class BillingController {
   }
 
   @Post('payment-methods')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async addPaymentMethod(
     @Req() req: AuthenticatedRequest,
     @Body() dto: AddPaymentMethodDto,
@@ -458,7 +474,8 @@ export class BillingController {
   }
 
   @Delete('payment-methods/:id')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async deletePaymentMethod(
     @Req() req: AuthenticatedRequest,
     @Param('id') methodId: string,
@@ -472,7 +489,8 @@ export class BillingController {
   }
 
   @Patch('payment-methods/:id/default')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async setDefaultPaymentMethod(
     @Req() req: AuthenticatedRequest,
     @Param('id') methodId: string,

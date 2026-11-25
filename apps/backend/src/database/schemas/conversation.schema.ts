@@ -20,6 +20,10 @@ export class Conversation {
   @Prop({ required: true, enum: ['positive', 'neutral', 'negative', 'urgent'], default: 'neutral' })
   sentiment: string;
 
+  /** Sentiment confidence score (0.0 to 1.0) */
+  @Prop({ type: Number, default: 0.5, min: 0.0, max: 1.0 })
+  sentimentScore: number;
+
   @Prop({ type: String, default: null })
   summary: string | null;
 

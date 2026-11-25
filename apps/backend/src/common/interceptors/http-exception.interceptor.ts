@@ -26,14 +26,23 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     let statusCode = HttpStatus.INTERNAL_SERVER_ERROR;
     let message: string | string[] = 'Internal server error';
     let error = 'InternalServerError';
+    let extraFields: Record<string, any> = {};
 
-    // Handle explicit NestJS HttpExceptions (e.g. BadRequestException, NotFoundException)
+    // Handle explicit NestJS HttpExceptions (e.g. BadRequestException, NotFoundException, ConflictException)
     if (exception instanceof HttpException) {
       statusCode = exception.getStatus();
       const resBody = exception.getResponse() as any;
-      
-      message = resBody?.message || exception.message;
-      error = resBody?.error || exception.name;
+
+      if (typeof resBody === 'object' && resBody !== null) {
+        message = resBody.message || exception.message;
+        error = resBody.error || exception.name;
+        // Preserve any custom payload properties (e.g. workspaces, details, metadata)
+        const { message: _m, error: _e, statusCode: _s, ...rest } = resBody;
+        extraFields = rest;
+      } else {
+        message = resBody || exception.message;
+        error = exception.name;
+      }
 
       // SPA Fallback: If 404 on a non-API GET request, serve frontend index.html for client-side routing
       if (
@@ -70,7 +79,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       error = exception.name;
     }
 
-    const errorPayload: IApiErrorResponse = {
+    const errorPayload: IApiErrorResponse & Record<string, any> = {
+      ...extraFields,
       success: false,
       statusCode,
       message,

@@ -25,9 +25,13 @@ export class Knowledge {
 
   @Prop({ type: [Number], default: [] })
   embedding: number[]; // 768-dim Gemini gemini-embedding-001 vector
+
+  @Prop({ trim: true, index: true })
+  contentHash?: string; // SHA-256 hash of normalized content to prevent duplicate chunk ingestion
 }
 
 export const KnowledgeSchema = SchemaFactory.createForClass(Knowledge);
 
 // Create compound index for workspace and doc lookup
 KnowledgeSchema.index({ workspaceId: 1, docId: 1 });
+KnowledgeSchema.index({ workspaceId: 1, contentHash: 1 });

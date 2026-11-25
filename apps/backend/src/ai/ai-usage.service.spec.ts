@@ -21,6 +21,9 @@ describe('AiUsageService', () => {
 
     workspaceModel = {
       findById: jest.fn(),
+      updateOne: jest.fn().mockReturnValue({
+        exec: jest.fn().mockResolvedValue({}),
+      }),
     };
 
     planModel = {

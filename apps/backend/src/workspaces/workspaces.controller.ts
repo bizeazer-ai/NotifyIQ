@@ -1,8 +1,9 @@
 import { Controller, Get, Put, Patch, Post, Body, Param, UseGuards, Req } from '@nestjs/common';
 import { WorkspacesService } from './workspaces.service.js';
 import { UpdateBrandingDto, UpdateAutoReplyDto, VerifyDomainDto } from './dto/index.js';
-import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, WorkspaceRolesGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
+import { WorkspaceRoles } from '../common/decorators/workspace-roles.decorator.js';
 
 @Controller('api/workspaces')
 export class WorkspacesController {
@@ -20,7 +21,8 @@ export class WorkspacesController {
   }
 
   @Patch('auto-reply')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async updateAutoReply(
     @Req() req: AuthenticatedRequest,
     @Body() dto: UpdateAutoReplyDto,
@@ -34,7 +36,8 @@ export class WorkspacesController {
   }
 
   @Put('whitelabel')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async updateBranding(
     @Req() req: AuthenticatedRequest,
     @Body() dto: UpdateBrandingDto,
@@ -64,7 +67,8 @@ export class WorkspacesController {
   }
 
   @Post('verify-domain')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async verifyDomain(
     @Req() req: AuthenticatedRequest,
     @Body() dto: VerifyDomainDto,

@@ -312,8 +312,16 @@ export class AuthService implements OnModuleInit {
           throw new ConflictException({
             statusCode: 409,
             error: 'MultipleWorkspacesFound',
-            message: 'Multiple workspaces associated with this email. Please specify workspaceId or workspaceSlug.',
-            workspaces: workspaces.map((w) => ({ id: w._id.toString(), name: w.name, slug: w.slug })),
+            message: 'Multiple workspaces associated with this email. Please select a workspace to continue.',
+            workspaces: workspaces.map((w) => {
+              const matchedUser = matchingUsers.find((u) => String(u.workspaceId) === w._id.toString());
+              return {
+                id: w._id.toString(),
+                name: w.name,
+                slug: w.slug,
+                role: matchedUser?.role || 'member',
+              };
+            }),
           });
         }
       } else {

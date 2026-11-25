@@ -6,6 +6,7 @@ import { clearWorkspaceState } from '../../store/slices/workspaceSlice';
 import { useSocket } from '../../app/SocketProvider';
 import { useTranslation, type LanguageCode } from '../../i18n';
 import { Icon } from '../ui/Icon';
+import GlobalSearchDialog from '../common/GlobalSearchDialog';
 
 export default function DashboardLayout() {
   const navigate = useNavigate();
@@ -14,6 +15,17 @@ export default function DashboardLayout() {
   const { isConnected } = useSocket();
   const { t, lang, changeLanguage } = useTranslation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Submenu expansion states
+  const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({
+    campaigns: true,
+    automations: true,
+    settings: true,
+  });
+
+  const toggleSubmenu = (menuKey: string) => {
+    setExpandedMenus((prev) => ({ ...prev, [menuKey]: !prev[menuKey] }));
+  };
 
   const user = useAppSelector((state) => state.auth.user);
   const currentWorkspace = useAppSelector((state) => state.workspace.currentWorkspace);
@@ -45,6 +57,7 @@ export default function DashboardLayout() {
     if (p === '/profile') return 'User Profile & Account Security';
     if (p === '/billing') return 'Billing & Usage Analytics';
     if (p === '/settings') return 'AI Agent & System Settings';
+    if (p === '/settings/staff' || p === '/staff') return 'Staff & RBAC Permissions';
     if (p === '/settings/waba') return 'Meta WABA API Profile';
     if (p === '/settings/webhooks' || p === '/webhooks') return 'Outbound Webhooks & Events';
     return 'Console';
@@ -62,12 +75,15 @@ export default function DashboardLayout() {
 
       {/* Sidebar Navigation */}
       <aside className={`sidebar ${mobileMenuOpen ? 'mobile-open' : ''}`}>
-        <div className="brand-section">
-          <div className="brand-logo">IQ</div>
-          <div style={{ flex: 1 }}>
-            <span className="brand-name">NotifyIQ</span>
-            <div style={{ fontSize: '10px', color: '#94A3B8', fontWeight: 700, letterSpacing: '0.5px' }}>WABA ENTERPRISE AI</div>
-          </div>
+        <div className="brand-section" style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px' }}>
+          <img
+            src="/logos/NotifyIQ-white.svg"
+            alt="NotifyIQ"
+            style={{ height: '38px', maxWidth: '170px', objectFit: 'contain' }}
+            onError={(e) => {
+              (e.currentTarget as HTMLImageElement).src = '/logos/NotifyIQ-white.png';
+            }}
+          />
         </div>
 
         <div className="workspace-badge">
@@ -115,8 +131,6 @@ export default function DashboardLayout() {
               <span className="nav-badge nav-badge-live">LIVE</span>
             </div>
           </Link>
-
-          <div className="menu-group-label">Engagement & Automation</div>
           <Link to="/contacts" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
             <div className={`menu-item ${isActive('/contacts') ? 'active' : ''}`}>
               <div className="icon-badge icon-badge-indigo">
@@ -125,74 +139,155 @@ export default function DashboardLayout() {
               <span className="menu-title">Contacts Directory</span>
             </div>
           </Link>
-          <Link to="/campaigns" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-            <div className={`menu-item ${isActive('/campaigns') ? 'active' : ''}`}>
+
+          {/* Campaigns Collapsible Dropdown Submenu */}
+          <div className="menu-group-label" style={{ marginTop: '12px' }}>Campaigns & Engagement</div>
+          <div
+            className={`menu-item ${isActiveAny('/campaigns', '/campaigns/create', '/campaigns/templates') ? 'active-parent' : ''}`}
+            onClick={() => toggleSubmenu('campaigns')}
+            style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <div className="icon-badge icon-badge-violet">
                 <Icon name="plane" size={16} />
               </div>
-              <span className="menu-title">Broadcast Campaigns</span>
+              <span className="menu-title">Campaigns</span>
             </div>
-          </Link>
-          <Link to="/campaigns/templates" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-            <div className={`menu-item ${isActive('/campaigns/templates') ? 'active' : ''}`}>
-              <div className="icon-badge icon-badge-amber">
-                <Icon name="document" size={16} />
-              </div>
-              <span className="menu-title">WhatsApp Templates</span>
-            </div>
-          </Link>
-          <Link to="/flows" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-            <div className={`menu-item ${isActive('/flows') ? 'active' : ''}`}>
-              <div className="icon-badge icon-badge-teal">
-                <Icon name="fork" size={16} />
-              </div>
-              <span className="menu-title">Flow Builder</span>
-            </div>
-          </Link>
+            <span
+              style={{
+                transform: expandedMenus.campaigns ? 'rotate(90deg)' : 'rotate(0deg)',
+                transition: 'transform 0.2s ease',
+                display: 'flex',
+                alignItems: 'center',
+                color: 'var(--color-foreground-muted)',
+              }}
+            >
+              <Icon name="chevron-right" size={14} />
+            </span>
+          </div>
 
-          <div className="menu-group-label">Intelligence & System</div>
-          <Link to="/knowledge-base" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-            <div className={`menu-item ${isActive('/knowledge-base') ? 'active' : ''}`}>
-              <div className="icon-badge icon-badge-rose">
-                <Icon name="brain" size={16} />
-              </div>
-              <span className="menu-title">Knowledge RAG</span>
-              <span className="nav-badge nav-badge-ai">AI</span>
+          {expandedMenus.campaigns && (
+            <div style={{ paddingLeft: '24px', display: 'flex', flexDirection: 'column', gap: '2px', marginTop: '2px' }}>
+              <Link to="/campaigns" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
+                <div className={`menu-item ${isActive('/campaigns') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
+                  <span className="menu-title">• All Campaigns</span>
+                </div>
+              </Link>
+              <Link to="/campaigns/create" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
+                <div className={`menu-item ${isActive('/campaigns/create') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
+                  <span className="menu-title">• Create Campaign</span>
+                </div>
+              </Link>
+              <Link to="/campaigns/templates" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
+                <div className={`menu-item ${isActive('/campaigns/templates') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
+                  <span className="menu-title">• Message Templates</span>
+                </div>
+              </Link>
             </div>
-          </Link>
-          <Link to="/settings" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-            <div className={`menu-item ${isActive('/settings') ? 'active' : ''}`}>
+          )}
+
+          {/* Automations Collapsible Dropdown Submenu */}
+          <div className="menu-group-label" style={{ marginTop: '12px' }}>Automations & Intelligence</div>
+          <div
+            className={`menu-item ${isActiveAny('/flows', '/knowledge-base') ? 'active-parent' : ''}`}
+            onClick={() => toggleSubmenu('automations')}
+            style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div className="icon-badge icon-badge-teal">
+                <Icon name="zap" size={16} />
+              </div>
+              <span className="menu-title">Automations</span>
+            </div>
+            <span
+              style={{
+                transform: expandedMenus.automations ? 'rotate(90deg)' : 'rotate(0deg)',
+                transition: 'transform 0.2s ease',
+                display: 'flex',
+                alignItems: 'center',
+                color: 'var(--color-foreground-muted)',
+              }}
+            >
+              <Icon name="chevron-right" size={14} />
+            </span>
+          </div>
+
+          {expandedMenus.automations && (
+            <div style={{ paddingLeft: '24px', display: 'flex', flexDirection: 'column', gap: '2px', marginTop: '2px' }}>
+              <Link to="/flows" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
+                <div className={`menu-item ${isActive('/flows') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
+                  <span className="menu-title">• Visual Flow Builder</span>
+                </div>
+              </Link>
+              <Link to="/knowledge-base" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
+                <div className={`menu-item ${isActive('/knowledge-base') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
+                  <span className="menu-title">• Knowledge RAG</span>
+                  <span className="nav-badge nav-badge-ai" style={{ marginLeft: 'auto' }}>AI</span>
+                </div>
+              </Link>
+            </div>
+          )}
+
+          {/* Settings & Team Collapsible Dropdown Submenu */}
+          <div className="menu-group-label" style={{ marginTop: '12px' }}>Workspace Management</div>
+          <div
+            className={`menu-item ${isActiveAny('/settings', '/settings/staff', '/staff', '/settings/waba', '/settings/webhooks', '/webhooks') ? 'active-parent' : ''}`}
+            onClick={() => toggleSubmenu('settings')}
+            style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <div className="icon-badge icon-badge-slate">
                 <Icon name="gear" size={16} />
               </div>
-              <span className="menu-title">{t('aiSettings')}</span>
+              <span className="menu-title">Settings & Staff</span>
             </div>
-          </Link>
-          <Link to="/settings/waba" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-            <div className={`menu-item ${isActive('/settings/waba') ? 'active' : ''}`}>
-              <div className="icon-badge icon-badge-green">
-                <Icon name="shield" size={16} />
-              </div>
-              <span className="menu-title">Meta WABA Profile</span>
-            </div>
-          </Link>
-          <Link to="/settings/webhooks" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-            <div className={`menu-item ${isActiveAny('/settings/webhooks', '/webhooks') ? 'active' : ''}`}>
-              <div className="icon-badge icon-badge-indigo">
-                <Icon name="webhook" size={16} />
-              </div>
-              <span className="menu-title">{t('webhooks')}</span>
-              <span className="nav-badge nav-badge-live">LIVE</span>
-            </div>
-          </Link>
+            <span
+              style={{
+                transform: expandedMenus.settings ? 'rotate(90deg)' : 'rotate(0deg)',
+                transition: 'transform 0.2s ease',
+                display: 'flex',
+                alignItems: 'center',
+                color: 'var(--color-foreground-muted)',
+              }}
+            >
+              <Icon name="chevron-right" size={14} />
+            </span>
+          </div>
 
-          <div className="menu-group-label">Account & Billing</div>
+          {expandedMenus.settings && (
+            <div style={{ paddingLeft: '24px', display: 'flex', flexDirection: 'column', gap: '2px', marginTop: '2px' }}>
+              <Link to="/settings" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
+                <div className={`menu-item ${isActive('/settings') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
+                  <span className="menu-title">• AI Bot Settings</span>
+                </div>
+              </Link>
+              <Link to="/settings/staff" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
+                <div className={`menu-item ${isActiveAny('/settings/staff', '/staff') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
+                  <span className="menu-title">• Staff & RBAC</span>
+                  <span className="nav-badge" style={{ marginLeft: 'auto', backgroundColor: 'rgba(99,102,241,0.1)', color: '#6366F1', fontSize: '10px', padding: '1px 5px' }}>NEW</span>
+                </div>
+              </Link>
+              <Link to="/settings/waba" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
+                <div className={`menu-item ${isActive('/settings/waba') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
+                  <span className="menu-title">• Meta WABA API</span>
+                </div>
+              </Link>
+              <Link to="/settings/webhooks" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
+                <div className={`menu-item ${isActiveAny('/settings/webhooks', '/webhooks') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
+                  <span className="menu-title">• Webhooks</span>
+                  <span className="nav-badge nav-badge-live" style={{ marginLeft: 'auto' }}>LIVE</span>
+                </div>
+              </Link>
+            </div>
+          )}
+
+          <div className="menu-group-label" style={{ marginTop: '12px' }}>Account & Subscriptions</div>
           <Link to="/profile" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
             <div className={`menu-item ${isActive('/profile') && !location.search ? 'active' : ''}`}>
               <div className="icon-badge icon-badge-blue">
                 <Icon name="user" size={16} />
               </div>
-              <span className="menu-title">My Profile & Security</span>
+              <span className="menu-title">Profile & Security</span>
             </div>
           </Link>
           <Link to="/billing" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
@@ -203,7 +298,6 @@ export default function DashboardLayout() {
               <span className="menu-title">Billing & Subscriptions</span>
             </div>
           </Link>
-          
         </div>
 
         {/* User profile & Logout */}
@@ -298,8 +392,9 @@ export default function DashboardLayout() {
               <span>{isConnected ? 'META API ONLINE' : 'DISCONNECTED'}</span>
             </div>
 
-            {/* Quick Action Search Hint */}
+            {/* Quick Action Search Hint with Cmd+K / Ctrl+K Trigger */}
             <div
+              onClick={() => window.dispatchEvent(new CustomEvent('open-global-search'))}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -311,10 +406,12 @@ export default function DashboardLayout() {
                 fontSize: '12px',
                 color: 'var(--color-foreground-secondary)',
                 cursor: 'pointer',
+                transition: 'border-color 0.15s ease',
               }}
+              title="Global Quick Search (Cmd+K / Ctrl+K)"
             >
               <Icon name="search" size={14} style={{ color: 'var(--color-foreground-muted)' }} />
-              <span>Search threads, contacts...</span>
+              <span>Search pages, commands...</span>
               <kbd
                 style={{
                   fontSize: '10px',
@@ -364,6 +461,9 @@ export default function DashboardLayout() {
           <Outlet />
         </div>
       </main>
+
+      {/* Global Quick Search Palette Modal */}
+      <GlobalSearchDialog />
     </div>
   );
 }

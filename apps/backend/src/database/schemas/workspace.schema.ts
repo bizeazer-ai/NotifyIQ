@@ -213,6 +213,25 @@ export class Workspace {
     voiceTranscriptionEnabled: boolean;
   };
 
+  /** Atomic monthly AI token counter and cycle stamp */
+  @Prop({
+    type: {
+      currentCycleMonth: { type: String, default: null }, // e.g. "2026-11"
+      monthlyTokensUsed: { type: Number, default: 0 },
+      monthlyCostUsd: { type: Number, default: 0 },
+    },
+    default: {
+      currentCycleMonth: null,
+      monthlyTokensUsed: 0,
+      monthlyCostUsd: 0,
+    },
+  })
+  aiUsageCycle: {
+    currentCycleMonth: string | null;
+    monthlyTokensUsed: number;
+    monthlyCostUsd: number;
+  };
+
   // Portal Auto-Reply & Bot Agent Control Center
   @Prop({
     type: {

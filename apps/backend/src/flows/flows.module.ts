@@ -5,6 +5,7 @@ import { AiModule } from '../ai/ai.module.js';
 import { FlowsController } from './flows.controller.js';
 import { FlowsService } from './flows.service.js';
 import { FlowExecutionEngine } from './flow-execution.engine.js';
+import { CampaignFlowService } from './campaign-flow.service.js';
 
 import { MessagesModule } from '../messages/messages.module.js';
 import { OutboundWebhooksModule } from '../outbound-webhooks/outbound-webhooks.module.js';
@@ -12,8 +13,8 @@ import { OutboundWebhooksModule } from '../outbound-webhooks/outbound-webhooks.m
 @Module({
   imports: [DatabaseModule, SocketModule, AiModule, MessagesModule, OutboundWebhooksModule],
   controllers: [FlowsController],
-  providers: [FlowsService, FlowExecutionEngine],
-  exports: [FlowsService, FlowExecutionEngine],
+  providers: [FlowsService, FlowExecutionEngine, CampaignFlowService],
+  exports: [FlowsService, FlowExecutionEngine, CampaignFlowService],
 })
 export class FlowsModule {}
 

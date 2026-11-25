@@ -25,6 +25,9 @@ import {
   PlatformFeatureDefinition,
   PlatformFeatureDefinitionSchema,
 } from './schemas/platform-feature.schema.js';
+import { Campaign, CampaignSchema } from './schemas/campaign.schema.js';
+import { CampaignFlowSession, CampaignFlowSessionSchema } from './schemas/campaign-flow-session.schema.js';
+import { StaffInvitation, StaffInvitationSchema } from './schemas/staff-invitation.schema.js';
 
 @Module({
   imports: [
@@ -51,6 +54,9 @@ import {
       { name: Invoice.name, schema: InvoiceSchema },
       { name: InvoiceCounter.name, schema: InvoiceCounterSchema },
       { name: PlatformFeatureDefinition.name, schema: PlatformFeatureDefinitionSchema },
+      { name: Campaign.name, schema: CampaignSchema },
+      { name: CampaignFlowSession.name, schema: CampaignFlowSessionSchema },
+      { name: StaffInvitation.name, schema: StaffInvitationSchema },
     ]),
   ],
   exports: [MongooseModule],

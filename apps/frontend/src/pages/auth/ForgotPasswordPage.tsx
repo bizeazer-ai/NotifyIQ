@@ -44,8 +44,15 @@ export default function ForgotPasswordPage() {
   return (
     <div className="auth-container">
       <div className="auth-card">
-        <div className="auth-header">
-          <div className="auth-logo">IQ</div>
+        <div className="auth-header" style={{ textAlign: 'center', marginBottom: '20px' }}>
+          <img
+            src="/logos/NotifyIQ.png"
+            alt="NotifyIQ"
+            style={{ height: '42px', margin: '0 auto 12px', display: 'block', objectFit: 'contain' }}
+            onError={(e) => {
+              (e.currentTarget as HTMLImageElement).src = '/logos/NotifyIQ.svg';
+            }}
+          />
           <h2 className="auth-title">Forgot Password</h2>
           <p className="auth-subtitle">Enter your email to receive password reset instructions</p>
         </div>

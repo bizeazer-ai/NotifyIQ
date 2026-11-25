@@ -8,21 +8,27 @@ import { Workspace, WorkspaceDocument } from '../../database/schemas/workspace.s
 import { Contact, ContactDocument } from '../../database/schemas/contact.schema.js';
 import { Conversation, ConversationDocument } from '../../database/schemas/conversation.schema.js';
 import { Message, MessageDocument } from '../../database/schemas/message.schema.js';
+import { Campaign, CampaignDocument } from '../../database/schemas/campaign.schema.js';
 import { decrypt } from '../../lib/utils/encryption.js';
 import { SocketGateway } from '../../socket/socket.gateway.js';
 import { SubscriptionLockService, PlatformFeature } from '../../common/services/subscription-lock.service.js';
+import { CampaignFlowService } from '../../flows/campaign-flow.service.js';
+import { env } from 'process';
 
 interface CampaignJobData {
   campaignId: string;
   workspaceId: string;
-  templateName: string;
+  templateName?: string;
+  name?: string;
   contactIds: string[];
-  languageCode: string;
+  languageCode?: string;
   templateParameters?: {
     headerUrl?: string;
     bodyParams?: string[];
     buttonParams?: string[];
   };
+  campaignMode?: 'broadcast' | 'blast' | 'conversational_flow';
+  flow?: any;
 }
 
 @Injectable()
@@ -37,7 +43,9 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
     @InjectModel(Contact.name) private readonly contactModel: Model<ContactDocument>,
     @InjectModel(Conversation.name) private readonly conversationModel: Model<ConversationDocument>,
     @InjectModel(Message.name) private readonly messageModel: Model<MessageDocument>,
+    @Optional() @InjectModel(Campaign.name) private readonly campaignModel?: Model<CampaignDocument>,
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
+    @Optional() private readonly campaignFlowService?: CampaignFlowService,
   ) { }
 
   onModuleInit() {
@@ -53,19 +61,24 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
 
         // 1. Fetch Workspace & Decrypt WABA Access Token
         const workspace = await this.workspaceModel.findById(workspaceId);
-        if (!workspace || !workspace.waba || !workspace.waba.accessToken) {
+        if (!workspace || !workspace.waba) {
           throw new Error(`Workspace ${workspaceId} WABA credentials are missing`);
         }
 
         let decryptedToken = '';
         try {
-          if (workspace.waba.accessToken.includes(':')) {
+          console.log("workspace access token : ", workspace.waba.accessToken)
+          if (workspace.waba.accessToken?.includes(':')) {
             decryptedToken = decrypt(workspace.waba.accessToken);
           } else {
-            decryptedToken = workspace.waba.accessToken;
+            decryptedToken = process.env.META_ACCESS_TOKEN || "";
           }
         } catch (err: any) {
-          throw new Error(`Failed to decrypt WABA access token for workspace ${workspaceId}: ${err.message}`);
+          console.error(err);
+          if (process.env.MOCK_SERVICES == 'true')
+            decryptedToken = process.env.META_ACCESS_TOKEN || ""
+          else
+            throw new Error(`Failed to decrypt WABA access token for workspace ${workspaceId}: ${err.message}`);
         }
 
         if (!decryptedToken) {
@@ -107,6 +120,50 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
 
         let successCount = 0;
         let skipCount = 0;
+
+        // Check if campaign is configured for Conversational Multi-Step Flow
+        let campaignDoc: CampaignDocument | null = null;
+        if (this.campaignModel && campaignId && /^[0-9a-fA-F]{24}$/.test(campaignId)) {
+          campaignDoc = await this.campaignModel.findById(campaignId).exec();
+        }
+
+        const isConversational =
+          (job.data as CampaignJobData).campaignMode === 'conversational_flow' ||
+          campaignDoc?.campaignMode === 'conversational_flow';
+
+        if (isConversational && this.campaignFlowService) {
+          const flowCampaign: any = campaignDoc || {
+            _id: campaignId,
+            workspaceId,
+            name: (job.data as CampaignJobData).name || `Campaign ${campaignId}`,
+            campaignMode: 'conversational_flow',
+            languageCode: languageCode || 'en_US',
+            flow: (job.data as CampaignJobData).flow,
+          };
+
+          for (const contactId of contactIds) {
+            const contact = await this.contactModel.findById(contactId);
+            if (!contact || contact.optedOut || contact.deletionRequestedAt) {
+              skipCount++;
+              continue;
+            }
+            await this.enforceRateLimit(phoneNumberId);
+            const session = await this.campaignFlowService.startFlowForRecipient(
+              workspaceId,
+              flowCampaign,
+              contact.phone,
+              contact.name || undefined,
+            );
+            if (session) {
+              successCount++;
+            }
+          }
+
+          console.log(
+            `[CampaignWorker] Conversational Flow Campaign ${campaignId} dispatched: ${successCount} started, ${skipCount} skipped.`,
+          );
+          return { successCount, skipCount, mode: 'conversational_flow' };
+        }
 
         // 2. Loop through contact list sequentially to enforce rate-limiting
         for (const contactId of contactIds) {

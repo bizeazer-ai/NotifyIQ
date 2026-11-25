@@ -303,7 +303,20 @@ export class AiUsageService {
       );
     }
 
-    const { totalTokens, totalCost } = await this.getMonthlyUsage(workspaceId);
+    // Atomic month check
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    let totalTokens = 0;
+    let totalCost = 0;
+
+    if (workspace.aiUsageCycle?.currentCycleMonth === currentMonth) {
+      totalTokens = workspace.aiUsageCycle.monthlyTokensUsed || 0;
+      totalCost = workspace.aiUsageCycle.monthlyCostUsd || 0;
+    } else {
+      const usage = await this.getMonthlyUsage(workspaceId);
+      totalTokens = usage.totalTokens;
+      totalCost = usage.totalCost;
+    }
+
     const projectedUsage = totalTokens + estimatedTokens;
 
     if (projectedUsage > limit) {
@@ -331,17 +344,32 @@ export class AiUsageService {
 
   /**
    * Records an AI usage event into the database with token counts and calculated cost.
+   * Atomically increments workspace monthly cycle counters.
    */
   async recordUsage(dto: RecordAiUsageDto): Promise<AiUsageEventDocument> {
     const promptTokens = Math.max(0, dto.promptTokens || 0);
     const completionTokens = Math.max(0, dto.completionTokens || 0);
+    const modelLower = (dto.model || '').toLowerCase();
 
-    // Calculate approximate cost:
-    // Gemini 1.5 Flash rates: $0.075 / 1M prompt tokens, $0.30 / 1M completion tokens
+    // Model specific rate table ($ per token)
+    let promptRate = 0.000000075; // $0.075 / 1M (Gemini 1.5/2.0 Flash)
+    let completionRate = 0.00000030; // $0.30 / 1M (Gemini 1.5/2.0 Flash)
+
+    if (modelLower.includes('pro')) {
+      promptRate = 0.00000125; // $1.25 / 1M
+      completionRate = 0.0000050; // $5.00 / 1M
+    } else if (modelLower.includes('embedding')) {
+      promptRate = 0.000000025; // $0.025 / 1M
+      completionRate = 0.0;
+    } else if (modelLower.includes('whisper')) {
+      promptRate = 0.000006;
+      completionRate = 0.0;
+    }
+
     const calculatedCost =
       dto.estimatedCost !== undefined
         ? dto.estimatedCost
-        : Number(((promptTokens * 0.000000075) + (completionTokens * 0.0000003)).toFixed(6));
+        : Number(((promptTokens * promptRate) + (completionTokens * completionRate)).toFixed(6));
 
     const event = await (this.aiUsageModel as any).create({
       workspaceId: dto.workspaceId,
@@ -354,6 +382,42 @@ export class AiUsageService {
       flagReason: dto.flagReason || null,
       actionStatus: 'pending',
     });
+
+    // Atomic update to workspace cycle usage
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    const totalTokens = promptTokens + completionTokens;
+
+    this.workspaceModel
+      .updateOne(
+        {
+          _id: dto.workspaceId,
+          'aiUsageCycle.currentCycleMonth': currentMonth,
+        },
+        {
+          $inc: {
+            'aiUsageCycle.monthlyTokensUsed': totalTokens,
+            'aiUsageCycle.monthlyCostUsd': calculatedCost,
+          },
+        },
+      )
+      .exec()
+      .then(async (res) => {
+        if (res.matchedCount === 0) {
+          await this.workspaceModel.updateOne(
+            { _id: dto.workspaceId },
+            {
+              $set: {
+                'aiUsageCycle.currentCycleMonth': currentMonth,
+                'aiUsageCycle.monthlyTokensUsed': totalTokens,
+                'aiUsageCycle.monthlyCostUsd': calculatedCost,
+              },
+            },
+          ).exec();
+        }
+      })
+      .catch((err) => {
+        this.logger.warn(`[AiUsageService] Could not atomically increment workspace cycle usage: ${err.message}`);
+      });
 
     return event;
   }

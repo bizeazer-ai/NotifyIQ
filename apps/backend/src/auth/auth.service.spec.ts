@@ -216,8 +216,8 @@ describe('AuthService', () => {
       jest.spyOn(bcrypt, 'compare').mockImplementation(() => Promise.resolve(true as never));
 
       mockUserModel.find = jest.fn().mockResolvedValue([
-        { _id: 'u1', email: 'multi@corp.com', passwordHash: 'hashed', workspaceId: 'ws1' },
-        { _id: 'u2', email: 'multi@corp.com', passwordHash: 'hashed', workspaceId: 'ws2' },
+        { _id: 'u1', email: 'multi@corp.com', passwordHash: 'hashed', workspaceId: 'ws1', role: 'admin' },
+        { _id: 'u2', email: 'multi@corp.com', passwordHash: 'hashed', workspaceId: 'ws2', role: 'agent' },
       ]);
 
       mockWorkspaceModel.find = jest.fn().mockResolvedValue([
@@ -225,9 +225,17 @@ describe('AuthService', () => {
         { _id: 'ws2', name: 'WS 2', slug: 'ws-2' },
       ]);
 
-      await expect(
-        service.login({ email: 'multi@corp.com', password: 'password123' }),
-      ).rejects.toThrow(ConflictException);
+      try {
+        await service.login({ email: 'multi@corp.com', password: 'password123' });
+        fail('Should have thrown ConflictException');
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(ConflictException);
+        const resp = err.getResponse();
+        expect(resp.error).toBe('MultipleWorkspacesFound');
+        expect(resp.workspaces).toHaveLength(2);
+        expect(resp.workspaces[0]).toEqual({ id: 'ws1', name: 'WS 1', slug: 'ws-1', role: 'admin' });
+        expect(resp.workspaces[1]).toEqual({ id: 'ws2', name: 'WS 2', slug: 'ws-2', role: 'agent' });
+      }
     });
   });
 

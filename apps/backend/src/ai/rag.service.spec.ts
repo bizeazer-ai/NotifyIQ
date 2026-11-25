@@ -25,6 +25,12 @@ describe('RagService', () => {
 
   const mockKnowledgeModel: any = {
     create: jest.fn().mockImplementation((doc) => Promise.resolve({ ...doc, _id: 'k_123' })),
+    findOne: jest.fn().mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue(null),
+      }),
+      exec: jest.fn().mockResolvedValue(null),
+    }),
     find: jest.fn().mockReturnValue({
       sort: jest.fn().mockReturnValue({
         select: jest.fn().mockReturnValue({
@@ -68,9 +74,10 @@ describe('RagService', () => {
 
   const mockChunkingService: any = {
     splitText: jest.fn().mockReturnValue([
-      { chunkIndex: 0, content: 'Chunk 0 content' },
-      { chunkIndex: 1, content: 'Chunk 1 content' },
+      { chunkIndex: 0, content: 'Chunk 0 content', contentHash: 'hash_0' },
+      { chunkIndex: 1, content: 'Chunk 1 content', contentHash: 'hash_1' },
     ]),
+    hashContent: jest.fn().mockReturnValue('hash_doc_123'),
   };
 
   beforeEach(async () => {
@@ -180,6 +187,13 @@ describe('RagService', () => {
 
   describe('Document Ingestion', () => {
     it('should parse, chunk, vectorize and index document chunks', async () => {
+      mockKnowledgeModel.findOne.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue(null),
+        }),
+        exec: jest.fn().mockResolvedValue(null),
+      });
+
       const buffer = Buffer.from('PDF File binary content');
       const res = await service.ingestDocument('ws_123', buffer, 'UserManual.pdf', 'pdf');
 
@@ -189,6 +203,40 @@ describe('RagService', () => {
       expect(mockChunkingService.splitText).toHaveBeenCalled();
       expect(mockGeminiService.generateEmbedding).toHaveBeenCalledTimes(2);
       expect(mockKnowledgeModel.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('should skip duplicate chunk hashes during document ingestion', async () => {
+      // Mock first chunk exists, second chunk is new
+      mockKnowledgeModel.findOne
+        .mockReturnValueOnce({
+          select: jest.fn().mockReturnValue({
+            lean: jest.fn().mockResolvedValue({ _id: 'existing_chunk_0' }),
+          }),
+        })
+        .mockReturnValueOnce({
+          select: jest.fn().mockReturnValue({
+            lean: jest.fn().mockResolvedValue(null),
+          }),
+        });
+
+      const buffer = Buffer.from('PDF File binary content');
+      const res = await service.ingestDocument('ws_123', buffer, 'DuplicateCheck.pdf', 'pdf');
+
+      expect(res.totalChunks).toBe(1); // Only 1 new chunk ingested
+      expect(mockKnowledgeModel.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('should return existing document without re-embedding if raw content hash already exists in uploadKnowledgeDoc', async () => {
+      const existingDoc = { _id: 'k_existing', contentHash: 'hash_doc_123' };
+      mockKnowledgeModel.findOne.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue(existingDoc),
+      });
+
+      const res = await service.uploadKnowledgeDoc('ws_123', 'Test Doc', 'Identical content body');
+
+      expect(res).toBe(existingDoc);
+      expect(mockGeminiService.generateEmbedding).not.toHaveBeenCalled();
+      expect(mockKnowledgeModel.create).not.toHaveBeenCalled();
     });
   });
 });

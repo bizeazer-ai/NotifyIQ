@@ -1,6 +1,7 @@
 import { Controller, Get, Post, Put, Patch, Delete, Body, Param, UseGuards, Req } from '@nestjs/common';
 import { FlowsService } from './flows.service.js';
 import { FlowExecutionEngine } from './flow-execution.engine.js';
+import { CampaignFlowService } from './campaign-flow.service.js';
 import { CreateFlowDto, UpdateFlowDto, ToggleActiveDto, TestSimulationDto } from './dto/index.js';
 import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
@@ -11,6 +12,7 @@ export class FlowsController {
   constructor(
     private readonly flowsService: FlowsService,
     private readonly flowExecutionEngine: FlowExecutionEngine,
+    private readonly campaignFlowService: CampaignFlowService,
   ) { }
 
   @Post()
@@ -131,6 +133,19 @@ export class FlowsController {
     return {
       message: 'Flow simulation completed',
       data: result,
+    };
+  }
+
+  @Get('campaign/:campaignId/analytics')
+  async getCampaignFlowAnalytics(
+    @Req() req: AuthenticatedRequest,
+    @Param('campaignId') campaignId: string,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const analytics = await this.campaignFlowService.getFlowAnalytics(campaignId, workspaceId);
+    return {
+      message: 'Campaign flow analytics retrieved successfully',
+      data: analytics,
     };
   }
 }

@@ -15,6 +15,7 @@ import { RagService } from '../../../ai/rag.service.js';
 import { LeadExtractionService } from '../../../contacts/lead-extraction.service.js';
 import { SubscriptionLockService, PlatformFeature } from '../../../common/services/subscription-lock.service.js';
 import { RedisService } from '../../../common/services/redis.service.js';
+import { CampaignFlowService } from '../../../flows/campaign-flow.service.js';
 
 interface MessageDebounceBuffer {
   workspace: WorkspaceDocument;
@@ -61,6 +62,7 @@ export class InboundMessageListener {
     private readonly leadExtractionService: LeadExtractionService,
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
     @Optional() private readonly redisService?: RedisService,
+    @Optional() private readonly campaignFlowService?: CampaignFlowService,
   ) {}
 
   /**
@@ -287,7 +289,25 @@ export class InboundMessageListener {
       }
     }
 
-    // ── 7. Debounced flow / auto-reply ──────────────────────────────
+    // ── 7. Check Active Conversational Campaign Flows ─────────────
+    if (this.campaignFlowService && messageBody) {
+      let buttonId: string | undefined;
+      if (msg.type === 'interactive') {
+        buttonId = msg.interactive?.button_reply?.id || msg.interactive?.list_reply?.id;
+      }
+      const handledByCampaignFlow = await this.campaignFlowService.handleFlowInboundReply(
+        workspaceId,
+        phone,
+        messageBody,
+        buttonId,
+      );
+      if (handledByCampaignFlow) {
+        this.logger.log(`[InboundMessage] Inbound reply from ${phone} handled by active Campaign Flow. Suppressing generic AI auto-reply.`);
+        return;
+      }
+    }
+
+    // ── 8. Debounced flow / auto-reply ──────────────────────────────
     if (messageBody) {
       this.bufferAndExecute(workspace, conversation, contact, messageBody);
     }

@@ -5,6 +5,7 @@ interface ErrorAlertProps {
   message: string;
   onRetry?: () => void;
   minHeight?: string;
+  style?: React.CSSProperties;
 }
 
 export function ErrorAlert({
@@ -12,6 +13,7 @@ export function ErrorAlert({
   message,
   onRetry,
   minHeight,
+  style,
 }: ErrorAlertProps) {
   return (
     <div
@@ -29,6 +31,7 @@ export function ErrorAlert({
         minHeight,
         gap: 'var(--space-3)',
         animation: 'fadeIn 0.3s ease',
+        ...style,
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
