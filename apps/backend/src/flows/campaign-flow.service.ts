@@ -115,7 +115,12 @@ export class CampaignFlowService {
     );
 
     // Resolve template components for the initial step
-    const resolvedComponents = this.resolveFlowComponents(startStep.components || [], recipientName, {});
+    const resolvedComponents = this.resolveFlowComponents(
+      startStep.components || [],
+      recipientName,
+      {},
+      startStep.variableMappings,
+    );
 
     let wamid = `wamid.mock_flow_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     try {
@@ -376,6 +381,7 @@ export class CampaignFlowService {
           nextStep.components || [],
           session.contactName,
           session.collectedAnswers,
+          nextStep.variableMappings,
         );
 
         let nextWamid = `wamid.flow_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
@@ -467,50 +473,256 @@ export class CampaignFlowService {
 }
 
   /**
+   * Universal Campaign Inbound Interception:
+   * Prevents conflicts between all campaigns (conversational flows & blast/broadcast campaigns)
+   * and generic AI auto-replies.
+   *
+   * If any campaign has targeted this contact:
+   * 1. Active flow session -> progresses step via handleFlowInboundReply()
+   * 2. Completed / timed_out flow session within last 48h -> acknowledges, updates CRM, returns true (suppresses AI)
+   * 3. Active / Recent Broadcast campaign within last 48h -> records response, increments repliedCount, updates CRM, returns true (suppresses AI)
+   */
+  async handleCampaignInboundInterception(
+    workspaceId: string,
+    contactPhone: string,
+    contactId?: string,
+    messageBody?: string,
+    buttonId?: string,
+  ): Promise<boolean> {
+    const cleanPhone = contactPhone.replace(/[\s+\-()]/g, '');
+    const last10 = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : cleanPhone;
+    const cleanReply = (messageBody || '').trim();
+    const cleanButton = (buttonId || '').trim();
+    const answerValue = cleanButton || cleanReply;
+
+    // 1. Check Active Flow Session
+    const handledByActiveFlow = await this.handleFlowInboundReply(
+      workspaceId,
+      contactPhone,
+      cleanReply,
+      cleanButton || undefined,
+    );
+    if (handledByActiveFlow) {
+      return true;
+    }
+
+    // 2. Check Recently Completed or Timed-out Flow Session (within 48h)
+    const recentSession = await this.sessionModel
+      .findOne({
+        workspaceId,
+        contactPhone: { $regex: `${last10}$` },
+        status: { $in: ['completed', 'timed_out'] },
+        updatedAt: { $gt: new Date(Date.now() - 48 * 3600 * 1000) },
+      })
+      .sort({ updatedAt: -1 });
+
+    if (recentSession) {
+      this.logger.log(
+        `[CampaignFlowService] Inbound from ${cleanPhone} matches recent ${recentSession.status} flow session (${recentSession.campaignId}). Recording response and suppressing generic AI auto-reply.`,
+      );
+      await this.recordCampaignInboundToLead(
+        workspaceId,
+        last10,
+        String(recentSession.campaignId),
+        `Flow (${recentSession.status})`,
+        answerValue,
+      );
+      return true;
+    }
+
+    // 3. Check Active or Recent Broadcast / Blast Campaign (within 48h)
+    const contactQueryIds: string[] = [];
+    if (contactId) {
+      contactQueryIds.push(contactId);
+    }
+
+    try {
+      const matchingContacts = await this.contactModel
+        .find({
+          workspaceId,
+          phone: { $regex: `${last10}$` },
+        })
+        .select('_id')
+        .lean();
+
+      for (const mc of matchingContacts) {
+        const strId = mc._id.toString();
+        if (!contactQueryIds.includes(strId)) {
+          contactQueryIds.push(strId);
+        }
+      }
+    } catch (err: any) {
+      this.logger.debug(`[CampaignFlowService] Contact lookup query error: ${err.message}`);
+    }
+
+    if (contactQueryIds.length > 0) {
+      const recentBroadcastCampaign = await this.campaignModel
+        .findOne({
+          workspaceId,
+          contactIds: { $in: contactQueryIds },
+          status: { $in: ['processing', 'scheduled', 'completed'] },
+          updatedAt: { $gt: new Date(Date.now() - 48 * 3600 * 1000) },
+        })
+        .sort({ updatedAt: -1 });
+
+      if (recentBroadcastCampaign) {
+        this.logger.log(
+          `[CampaignFlowService] Contact ${cleanPhone} replied to broadcast campaign "${recentBroadcastCampaign.name}" (${recentBroadcastCampaign._id}). Intercepting response and suppressing generic AI auto-reply.`,
+        );
+
+        // Atomically increment repliedCount on the campaign
+        await this.campaignModel.findByIdAndUpdate(recentBroadcastCampaign._id, {
+          $inc: { repliedCount: 1 },
+        });
+
+        // Record response into CRM ExtractedLead
+        await this.recordCampaignInboundToLead(
+          workspaceId,
+          last10,
+          String(recentBroadcastCampaign._id),
+          recentBroadcastCampaign.name,
+          answerValue,
+        );
+
+        // Emit real-time campaign socket notification
+        this.socketGateway.emitToWorkspace(workspaceId, 'campaign:replied', {
+          campaignId: recentBroadcastCampaign._id.toString(),
+          contactPhone: cleanPhone,
+          response: answerValue,
+          repliedAt: new Date(),
+        });
+
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Helper to record inbound campaign reply in CRM ExtractedLead
+   */
+  private async recordCampaignInboundToLead(
+    workspaceId: string,
+    last10: string,
+    campaignId: string,
+    questionOrCampaignTitle: string,
+    response: string,
+  ): Promise<void> {
+    try {
+      const lead = await this.leadModel.findOne({
+        workspaceId,
+        contactPhone: { $regex: `${last10}$` },
+      });
+      if (lead) {
+        if (!lead.questionResponses) {
+          lead.questionResponses = [];
+        }
+        lead.questionResponses.push({
+          campaignId,
+          campaignName: questionOrCampaignTitle,
+          question: questionOrCampaignTitle,
+          response,
+          respondedAt: new Date(),
+        });
+        await lead.save();
+      }
+    } catch (err: any) {
+      this.logger.warn(`[CampaignFlowService] Failed to record lead response: ${err.message}`);
+    }
+  }
+
+  /**
    * Resolves template parameters with customer name or previous answers from collectedAnswers
+   * or builds parameters from variableMappings when components is empty.
    */
   resolveFlowComponents(
-    components: any[],
+    components: any[] = [],
     contactName?: string,
     collectedAnswers: Record<string, any> = {},
+    variableMappings?: Record<string, any>,
   ): any[] {
-    if (!components || components.length === 0) return [];
-
     const answerEntries = Object.entries(collectedAnswers);
     const lastAnswer = answerEntries.length > 0 ? answerEntries[answerEntries.length - 1][1]?.answer : undefined;
 
-    return (components || []).filter(Boolean).map((comp) => {
-      if (comp?.type === 'body' && Array.isArray(comp?.parameters)) {
-        const resolvedParams = comp.parameters.filter(Boolean).map((param: any, idx: number) => {
-          if (param?.type === 'text') {
-            let textVal = String(param.text || '').trim();
+    // 1. If explicit components are provided, resolve placeholders within them
+    if (Array.isArray(components) && components.length > 0) {
+      return components.filter(Boolean).map((comp) => {
+        if (comp?.type === 'body' && Array.isArray(comp?.parameters)) {
+          const resolvedParams = comp.parameters.filter(Boolean).map((param: any, idx: number) => {
+            if (param?.type === 'text') {
+              let textVal = String(param.text || '').trim();
 
-            const matchAnswerKey = textVal.match(/\{\{answers\.([a-zA-Z0-9_-]+)\}\}/);
-            if (matchAnswerKey && matchAnswerKey[1]) {
-              const stepId = matchAnswerKey[1];
-              if (collectedAnswers[stepId]?.answer) {
-                textVal = String(collectedAnswers[stepId].answer).trim();
-              } else if (lastAnswer) {
-                textVal = String(lastAnswer).trim();
-              } else {
+              const matchAnswerKey = textVal.match(/\{\{answers\.([a-zA-Z0-9_-]+)\}\}/);
+              if (matchAnswerKey && matchAnswerKey[1]) {
+                const stepId = matchAnswerKey[1];
+                if (collectedAnswers[stepId]?.answer) {
+                  textVal = String(collectedAnswers[stepId].answer).trim();
+                } else if (lastAnswer) {
+                  textVal = String(lastAnswer).trim();
+                } else {
+                  textVal = contactName || 'Customer';
+                }
+              } else if (textVal === '{{name}}' || textVal === '{{contact.name}}') {
+                textVal = contactName || 'Customer';
+              } else if (textVal.includes('{{answers') || textVal === '{{last_answer}}' || textVal === '') {
+                textVal = lastAnswer ? String(lastAnswer).trim() : contactName || 'Customer';
+              } else if (idx === 0 && (!textVal || textVal.toLowerCase().includes('default'))) {
                 textVal = contactName || 'Customer';
               }
-            } else if (textVal.includes('{{answers') || textVal === '') {
-              textVal = lastAnswer ? String(lastAnswer).trim() : contactName || 'Customer';
-            } else if (idx === 0 && (!textVal || textVal.toLowerCase().includes('default'))) {
-              textVal = contactName || 'Customer';
+
+              textVal = textVal.replace(/[{}]/g, '').trim() || contactName || 'Customer';
+
+              return { ...param, text: textVal };
             }
+            return param;
+          });
+          return { ...comp, parameters: resolvedParams };
+        }
+        return comp;
+      });
+    }
 
-            textVal = textVal.replace(/[{}]/g, '').trim() || contactName || 'Customer';
+    // 2. If components is empty but variableMappings is provided (e.g. { '1': '{{name}}', '2': '{{answers.step_1}}' })
+    if (variableMappings && Object.keys(variableMappings).length > 0) {
+      const sortedKeys = Object.keys(variableMappings).sort((a, b) => {
+        const numA = parseInt(a, 10);
+        const numB = parseInt(b, 10);
+        if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
+        return a.localeCompare(b);
+      });
 
-            return { ...param, text: textVal };
-          }
-          return param;
-        });
-        return { ...comp, parameters: resolvedParams };
-      }
-      return comp;
-    });
+      const parameters = sortedKeys.map((key) => {
+        const rawVal = String(variableMappings[key] || '').trim();
+        let textVal = rawVal;
+
+        const matchAnswerKey = rawVal.match(/\{\{answers\.([a-zA-Z0-9_-]+)\}\}/);
+        if (matchAnswerKey && matchAnswerKey[1]) {
+          const stepId = matchAnswerKey[1];
+          textVal = collectedAnswers[stepId]?.answer || lastAnswer || contactName || 'Customer';
+        } else if (rawVal === '{{name}}' || rawVal === '{{contact.name}}') {
+          textVal = contactName || 'Customer';
+        } else if (rawVal === '{{last_answer}}') {
+          textVal = lastAnswer || contactName || 'Customer';
+        }
+
+        textVal = String(textVal).replace(/[{}]/g, '').trim() || contactName || 'Customer';
+
+        return {
+          type: 'text',
+          text: textVal,
+        };
+      });
+
+      return [
+        {
+          type: 'body',
+          parameters,
+        },
+      ];
+    }
+
+    return [];
   }
 
   /**

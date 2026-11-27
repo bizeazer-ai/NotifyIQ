@@ -289,20 +289,21 @@ export class InboundMessageListener {
       }
     }
 
-    // ── 7. Check Active Conversational Campaign Flows ─────────────
+    // ── 7. Check Active Conversational Campaign Flows & Broadcast Interception ──
     if (this.campaignFlowService && messageBody) {
       let buttonId: string | undefined;
       if (msg.type === 'interactive') {
         buttonId = msg.interactive?.button_reply?.id || msg.interactive?.list_reply?.id;
       }
-      const handledByCampaignFlow = await this.campaignFlowService.handleFlowInboundReply(
+      const interceptedByCampaign = await this.campaignFlowService.handleCampaignInboundInterception(
         workspaceId,
         phone,
+        contact._id.toString(),
         messageBody,
         buttonId,
       );
-      if (handledByCampaignFlow) {
-        this.logger.log(`[InboundMessage] Inbound reply from ${phone} handled by active Campaign Flow. Suppressing generic AI auto-reply.`);
+      if (interceptedByCampaign) {
+        this.logger.log(`[InboundMessage] Inbound reply from ${phone} handled by Campaign. Suppressing generic AI auto-reply.`);
         return;
       }
     }

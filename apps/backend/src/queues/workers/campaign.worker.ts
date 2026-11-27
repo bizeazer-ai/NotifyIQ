@@ -289,6 +289,22 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
           });
         }
 
+        if (this.campaignModel && campaignId && /^[0-9a-fA-F]{24}$/.test(campaignId)) {
+          await this.campaignModel.findByIdAndUpdate(campaignId, {
+            status: 'completed',
+            sentCount: successCount,
+            failedCount: skipCount,
+            completedAt: new Date(),
+          });
+
+          this.socketGateway.emitToWorkspace(workspaceId, 'campaign:status', {
+            campaignId,
+            status: 'completed',
+            sentCount: successCount,
+            failedCount: skipCount,
+          });
+        }
+
         console.log(`[CampaignWorker] Campaign ${campaignId} execution complete. Sent: ${successCount}, Skipped: ${skipCount}`);
 
         return {

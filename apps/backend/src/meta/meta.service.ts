@@ -352,12 +352,130 @@ export class MetaService {
   }
 
   /**
-   * List WhatsApp Message Templates
+   * Standard Production Starter Templates.
+   * Returned as approved fallbacks whenever Meta WABA has no registered templates,
+   * is in mock/dev mode, or when Meta Graph API temporarily encounters empty states.
+   */
+  static readonly DEFAULT_APPROVED_TEMPLATES = [
+    {
+      name: 'welcome_and_qualification',
+      category: 'MARKETING',
+      language: 'en_US',
+      status: 'APPROVED',
+      components: [
+        { type: 'HEADER', format: 'TEXT', text: 'Welcome to NotifyIQ!' },
+        {
+          type: 'BODY',
+          text: 'Hello {{1}}, thank you for reaching out to {{2}}. Would you like to explore our automated WhatsApp messaging solutions today?',
+        },
+        {
+          type: 'BUTTONS',
+          buttons: [
+            { type: 'QUICK_REPLY', text: 'Yes, Interested' },
+            { type: 'QUICK_REPLY', text: 'Tell Me More' },
+            { type: 'QUICK_REPLY', text: 'Not Now' },
+          ],
+        },
+        { type: 'FOOTER', text: 'Reply STOP to opt out' },
+      ],
+    },
+    {
+      name: 'satisfaction_survey_step1',
+      category: 'UTILITY',
+      language: 'en_US',
+      status: 'APPROVED',
+      components: [
+        { type: 'HEADER', format: 'TEXT', text: 'Customer Feedback Survey' },
+        {
+          type: 'BODY',
+          text: 'Hi {{1}}, we value your feedback! How would you rate your overall experience with our service?',
+        },
+        {
+          type: 'BUTTONS',
+          buttons: [
+            { type: 'QUICK_REPLY', text: 'Very Satisfied' },
+            { type: 'QUICK_REPLY', text: 'Satisfied' },
+            { type: 'QUICK_REPLY', text: 'Needs Improvement' },
+          ],
+        },
+        { type: 'FOOTER', text: 'Step 1 of 2' },
+      ],
+    },
+    {
+      name: 'budget_inquiry_step2',
+      category: 'UTILITY',
+      language: 'en_US',
+      status: 'APPROVED',
+      components: [
+        { type: 'HEADER', format: 'TEXT', text: 'Requirements Scope' },
+        {
+          type: 'BODY',
+          text: 'Thank you {{1}}! Based on your feedback ({{2}}), what is your expected monthly messaging volume or budget?',
+        },
+        {
+          type: 'BUTTONS',
+          buttons: [
+            { type: 'QUICK_REPLY', text: 'Under 10K msgs' },
+            { type: 'QUICK_REPLY', text: '10K - 50K msgs' },
+            { type: 'QUICK_REPLY', text: '50K+ msgs' },
+          ],
+        },
+        { type: 'FOOTER', text: 'Step 2 of 2' },
+      ],
+    },
+    {
+      name: 'lead_followup_question',
+      category: 'MARKETING',
+      language: 'en_US',
+      status: 'APPROVED',
+      components: [
+        { type: 'HEADER', format: 'TEXT', text: 'Next Steps' },
+        {
+          type: 'BODY',
+          text: 'Hi {{1}}, thanks for choosing {{2}}. Would you like our senior consultant to schedule a 15-minute onboarding demo?',
+        },
+        {
+          type: 'BUTTONS',
+          buttons: [
+            { type: 'QUICK_REPLY', text: 'Book Demo' },
+            { type: 'QUICK_REPLY', text: 'Send Docs' },
+          ],
+        },
+        { type: 'FOOTER', text: 'NotifyIQ Automated Workflow' },
+      ],
+    },
+    {
+      name: 'vip_offer_broadcast',
+      category: 'MARKETING',
+      language: 'en_US',
+      status: 'APPROVED',
+      components: [
+        { type: 'HEADER', format: 'IMAGE' },
+        {
+          type: 'BODY',
+          text: 'Exclusive offer for {{1}}! Use code {{2}} to unlock 20% off your enterprise tier. Valid this week only.',
+        },
+        {
+          type: 'BUTTONS',
+          buttons: [
+            { type: 'QUICK_REPLY', text: 'Claim 20% Discount' },
+            { type: 'QUICK_REPLY', text: 'Talk to Sales' },
+          ],
+        },
+        { type: 'FOOTER', text: 'Terms & conditions apply' },
+      ],
+    },
+  ];
+
+  /**
+   * List WhatsApp Message Templates.
+   * Fetches approved templates from Meta Graph API, gracefully falling back to
+   * standard production starter templates if Meta returns empty, unconfigured, or errors.
    */
   async getTemplates(workspaceId: string): Promise<any[]> {
     const workspace = await this.workspaceModel.findById(workspaceId);
     if (!workspace || !workspace.waba?.businessAccountId) {
-      return [];
+      return MetaService.DEFAULT_APPROVED_TEMPLATES;
     }
 
     const token = this.getDecryptedToken(workspace);
@@ -368,15 +486,14 @@ export class MetaService {
       const res = await this.metaFetch(url, { headers: { Authorization: `Bearer ${token}` } });
       const data = (await res.json()) as any;
 
-      if (res.ok && data.data) {
+      if (res.ok && Array.isArray(data.data) && data.data.length > 0) {
         return data.data;
       }
     } catch (err: any) {
-      console.error(err);
       this.logger.warn(`[MetaService] Failed fetching templates from Meta: ${err.message}`);
     }
 
-    return [];
+    return MetaService.DEFAULT_APPROVED_TEMPLATES;
   }
 
   /**

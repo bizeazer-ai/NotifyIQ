@@ -113,6 +113,9 @@ describe('CampaignFlowService', () => {
   const mockCampaignModel: any = {
     findById: jest.fn().mockResolvedValue(mockCampaign),
     findByIdAndUpdate: jest.fn().mockResolvedValue(true),
+    findOne: jest.fn().mockReturnValue({
+      sort: jest.fn().mockResolvedValue(null),
+    }),
   };
 
   const mockLeadModel: any = {
@@ -121,6 +124,11 @@ describe('CampaignFlowService', () => {
 
   const mockContactModel: any = {
     findOne: jest.fn().mockResolvedValue(null),
+    find: jest.fn().mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue([]),
+      }),
+    }),
   };
 
   const mockMessagesService: any = {
@@ -405,6 +413,185 @@ describe('CampaignFlowService', () => {
 
       const resolved = service.resolveFlowComponents(components, 'Aarav Sharma', {});
       expect(resolved[0].parameters[0].text).toBe('Aarav Sharma');
+    });
+    it('should construct body parameters from variableMappings when components is empty', () => {
+      const variableMappings = {
+        '1': '{{name}}',
+        '2': '{{last_answer}}',
+      };
+
+      const collectedAnswers = {
+        step_1: {
+          stepId: 'step_1',
+          questionSnippet: 'Plan Choice',
+          answer: 'Enterprise Plan',
+          answeredAt: new Date(),
+        },
+      };
+
+      const resolved = service.resolveFlowComponents([], 'Alex Morgan', collectedAnswers, variableMappings);
+      expect(resolved).toHaveLength(1);
+      expect(resolved[0].type).toBe('body');
+      expect(resolved[0].parameters).toHaveLength(2);
+      expect(resolved[0].parameters[0].text).toBe('Alex Morgan');
+      expect(resolved[0].parameters[1].text).toBe('Enterprise Plan');
+    });
+
+    it('should resolve specific step answer in variableMappings {{answers.<stepId>}}', () => {
+      const variableMappings = {
+        '1': '{{answers.step_welcome}}',
+      };
+
+      const collectedAnswers = {
+        step_welcome: {
+          stepId: 'step_welcome',
+          questionSnippet: 'Welcome',
+          answer: 'Ready To Scale',
+          answeredAt: new Date(),
+        },
+      };
+
+      const resolved = service.resolveFlowComponents([], 'Alex', collectedAnswers, variableMappings);
+      expect(resolved[0].parameters[0].text).toBe('Ready To Scale');
+    });
+  });
+
+  describe('handleCampaignInboundInterception', () => {
+    it('should intercept and advance active flow session, returning true to suppress AI', async () => {
+      mockSession.status = 'active';
+      mockSessionModel.findOne.mockReturnValue({
+        sort: jest.fn().mockResolvedValue(mockSession),
+      });
+
+      const intercepted = await service.handleCampaignInboundInterception(
+        'ws_123',
+        '+919876543210',
+        'contact_123',
+        'btn_satisfied',
+        'btn_satisfied',
+      );
+
+      expect(intercepted).toBe(true);
+      expect(mockMessagesService.sendTemplateMessage).toHaveBeenCalledWith(
+        'ws_123',
+        expect.objectContaining({
+          templateName: 'survey_q2',
+        }),
+      );
+    });
+
+    it('should intercept recent completed flow session within 48h and suppress AI', async () => {
+      // 1st call for active session returns null
+      mockSessionModel.findOne
+        .mockReturnValueOnce({
+          sort: jest.fn().mockResolvedValue(null),
+        })
+        // 2nd call for recent completed/timed_out session returns completed session
+        .mockReturnValueOnce({
+          sort: jest.fn().mockResolvedValue({
+            _id: 'session_comp_1',
+            campaignId: 'camp_123',
+            status: 'completed',
+            updatedAt: new Date(),
+          }),
+        });
+
+      const intercepted = await service.handleCampaignInboundInterception(
+        'ws_123',
+        '+919876543210',
+        'contact_123',
+        'Thank you so much!',
+      );
+
+      expect(intercepted).toBe(true);
+      expect(mockLeadModel.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: 'ws_123',
+        }),
+      );
+    });
+
+    it('should intercept recent broadcast campaign targeted to contact and suppress AI', async () => {
+      // No active session
+      mockSessionModel.findOne
+        .mockReturnValueOnce({
+          sort: jest.fn().mockResolvedValue(null),
+        })
+        // No completed session
+        .mockReturnValueOnce({
+          sort: jest.fn().mockResolvedValue(null),
+        });
+
+      // Contact lookup matches contact ID
+      mockContactModel.find.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue([{ _id: 'contact_broadcast_1' }]),
+        }),
+      });
+
+      const mockBroadcastCampaign = {
+        _id: 'camp_broadcast_999',
+        name: 'VIP Festive Blast',
+        workspaceId: 'ws_123',
+        campaignMode: 'broadcast',
+        status: 'completed',
+        contactIds: ['contact_broadcast_1'],
+        updatedAt: new Date(),
+      };
+
+      mockCampaignModel.findOne.mockReturnValue({
+        sort: jest.fn().mockResolvedValue(mockBroadcastCampaign),
+      });
+
+      const intercepted = await service.handleCampaignInboundInterception(
+        'ws_123',
+        '+919876543210',
+        'contact_broadcast_1',
+        'I want to claim the discount!',
+      );
+
+      expect(intercepted).toBe(true);
+      expect(mockCampaignModel.findByIdAndUpdate).toHaveBeenCalledWith(
+        mockBroadcastCampaign._id,
+        { $inc: { repliedCount: 1 } },
+      );
+      expect(mockSocketGateway.emitToWorkspace).toHaveBeenCalledWith(
+        'ws_123',
+        'campaign:replied',
+        expect.objectContaining({
+          campaignId: 'camp_broadcast_999',
+          response: 'I want to claim the discount!',
+        }),
+      );
+    });
+
+    it('should return false if recipient is not part of any active or recent campaign', async () => {
+      mockSessionModel.findOne
+        .mockReturnValueOnce({
+          sort: jest.fn().mockResolvedValue(null),
+        })
+        .mockReturnValueOnce({
+          sort: jest.fn().mockResolvedValue(null),
+        });
+
+      mockContactModel.find.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue([]),
+        }),
+      });
+
+      mockCampaignModel.findOne.mockReturnValue({
+        sort: jest.fn().mockResolvedValue(null),
+      });
+
+      const intercepted = await service.handleCampaignInboundInterception(
+        'ws_123',
+        '+919999999999',
+        undefined,
+        'Random general message',
+      );
+
+      expect(intercepted).toBe(false);
     });
   });
 });

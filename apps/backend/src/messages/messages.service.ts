@@ -74,7 +74,7 @@ export class MessagesService {
 
     const isInvalidOrWabaId =
       !phoneNumberId ||
-      phoneNumberId === businessAccountId 
+      phoneNumberId === businessAccountId
 
     if (isInvalidOrWabaId) {
       const targetWabaId = businessAccountId;
@@ -222,96 +222,96 @@ export class MessagesService {
     let waMessageId = '';
 
     // if (!isMock) {
-      try {
-        console.log(`[MessagesService] Sending outbound message to Meta Cloud API for phone: ${phone} via PhoneID: ${phoneNumberId}`);
-        const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
+    try {
+      console.log(`[MessagesService] Sending outbound message to Meta Cloud API for phone: ${phone} via PhoneID: ${phoneNumberId}`);
+      const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
 
-        const response = await this.metaFetch(metaUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${decryptedToken}`,
-            'Content-Type': 'application/json',
+      const response = await this.metaFetch(metaUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${decryptedToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: phone.replace('+', ''),
+          type: 'text',
+          text: {
+            body: dto.body,
           },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: phone.replace('+', ''),
+        }),
+      });
+
+      const data = await response.json() as any;
+
+      if (!response.ok || !data.messages?.[0]?.id) {
+        const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
+        console.error('[MessagesService] Meta Cloud API outbound transmission failed:', data);
+
+        const isTransient =
+          response.status === 429 ||
+          response.status >= 500 ||
+          data.error?.code === 131056 ||
+          data.error?.code === 130429;
+
+        if (isTransient) {
+          console.warn('[MessagesService] Transient Meta error encountered. Scheduling background retry...');
+          const pendingMsg = await this.messageModel.create({
+            workspaceId,
+            conversationId: conversation._id.toString(),
+            waMessageId: `wamid.retry_${crypto.randomBytes(8).toString('hex')}`,
+            direction: 'outbound',
             type: 'text',
-            text: {
+            status: 'pending',
+            body: dto.body,
+          });
+
+          const errorLog = await this.errorRetryLogModel.create({
+            workspaceId,
+            messageId: pendingMsg._id.toString(),
+            payload: {
+              phoneNumberId,
+              to: phone,
+              type: 'text',
               body: dto.body,
             },
-          }),
-        });
+            attemptCount: 1,
+            maxAttempts: 4,
+            status: 'pending',
+            nextRetryAt: new Date(Date.now() + 60000),
+            lastError: errMsg,
+            errorTrace: data,
+          });
 
-        const data = await response.json() as any;
+          await this.queueService.addJob(
+            QueueName.ERROR_RETRY,
+            'retry-failed-meta-call',
+            { errorRetryLogId: errorLog._id.toString() },
+            undefined,
+            { delay: 60000 },
+          );
 
-        if (!response.ok || !data.messages?.[0]?.id) {
-          const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
-          console.error('[MessagesService] Meta Cloud API outbound transmission failed:', data);
+          this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+            message: pendingMsg,
+            contact,
+            conversation,
+          });
 
-          const isTransient =
-            response.status === 429 ||
-            response.status >= 500 ||
-            data.error?.code === 131056 ||
-            data.error?.code === 130429;
-
-          if (isTransient) {
-            console.warn('[MessagesService] Transient Meta error encountered. Scheduling background retry...');
-            const pendingMsg = await this.messageModel.create({
-              workspaceId,
-              conversationId: conversation._id.toString(),
-              waMessageId: `wamid.retry_${crypto.randomBytes(8).toString('hex')}`,
-              direction: 'outbound',
-              type: 'text',
-              status: 'pending',
-              body: dto.body,
-            });
-
-            const errorLog = await this.errorRetryLogModel.create({
-              workspaceId,
-              messageId: pendingMsg._id.toString(),
-              payload: {
-                phoneNumberId,
-                to: phone,
-                type: 'text',
-                body: dto.body,
-              },
-              attemptCount: 1,
-              maxAttempts: 4,
-              status: 'pending',
-              nextRetryAt: new Date(Date.now() + 60000),
-              lastError: errMsg,
-              errorTrace: data,
-            });
-
-            await this.queueService.addJob(
-              QueueName.ERROR_RETRY,
-              'retry-failed-meta-call',
-              { errorRetryLogId: errorLog._id.toString() },
-              undefined,
-              { delay: 60000 },
-            );
-
-            this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
-              message: pendingMsg,
-              contact,
-              conversation,
-            });
-
-            return pendingMsg;
-          }
-
-          throw new BadRequestException(errMsg);
+          return pendingMsg;
         }
 
-        waMessageId = data.messages[0].id;
-      } catch (err: any) {
-        if (err instanceof BadRequestException) {
-          throw err;
-        }
-        console.error('[MessagesService] Outbound dispatch error:', err);
-        throw new BadRequestException(err instanceof Error ? err.message : 'Meta dispatch failed');
+        throw new BadRequestException(errMsg);
       }
+
+      waMessageId = data.messages[0].id;
+    } catch (err: any) {
+      if (err instanceof BadRequestException) {
+        throw err;
+      }
+      console.error('[MessagesService] Outbound dispatch error:', err);
+      throw new BadRequestException(err instanceof Error ? err.message : 'Meta dispatch failed');
+    }
     // } else {
     //   waMessageId = `wamid.mock_outbound_${crypto.randomBytes(16).toString('hex')}`;
     //   console.log(`[MessagesService] Mock Mode. Simulated message dispatch. ID: ${waMessageId}`);
@@ -406,7 +406,7 @@ export class MessagesService {
               await fs.promises.rename(filePath, cachePath);
             } catch {
               await fs.promises.copyFile(filePath, cachePath);
-              await fs.promises.unlink(filePath).catch(() => {});
+              await fs.promises.unlink(filePath).catch(() => { });
             }
           } catch (cacheErr: any) {
             console.warn('[MessagesService] Could not move streamed media to persistent cache:', cacheErr.message);
@@ -453,7 +453,7 @@ export class MessagesService {
       await fs.promises.rename(filePath, targetPath);
     } catch {
       await fs.promises.copyFile(filePath, targetPath);
-      await fs.promises.unlink(filePath).catch(() => {});
+      await fs.promises.unlink(filePath).catch(() => { });
     }
 
     console.log(`[MessagesService] Media saved locally (stream fallback): ${targetPath}`);
@@ -664,7 +664,8 @@ export class MessagesService {
         if (dto.components && dto.components.length > 0) {
           templatePayload.components = dto.components;
         }
-
+        console.log("DTO: ", dto);
+        console.log("TEMPLATE PAYLOAD:v ", templatePayload.components?.[0]?.parameters);
         const response = await this.metaFetch(metaUrl, {
           method: 'POST',
           headers: {

@@ -22,7 +22,102 @@ interface FlowStepDraft {
   conditionType: 'button_click' | 'keyword_contains' | 'any_reply' | 'default';
   matchValue: string;
   actionTag: string;
+  variableMappings?: Record<string, string>;
 }
+
+export const DEFAULT_STARTER_TEMPLATES = [
+  {
+    name: 'welcome_and_qualification',
+    language: 'en_US',
+    category: 'MARKETING',
+    bodyText: 'Hello {{1}}, thank you for reaching out to us! How can our team help you scale your business today?',
+    components: [
+      {
+        type: 'BODY',
+        text: 'Hello {{1}}, thank you for reaching out to us! How can our team help you scale your business today?',
+      },
+      {
+        type: 'BUTTONS',
+        buttons: [
+          { type: 'QUICK_REPLY', text: 'Interested' },
+          { type: 'QUICK_REPLY', text: 'More Info' },
+          { type: 'QUICK_REPLY', text: 'Not Now' },
+        ],
+      },
+    ],
+  },
+  {
+    name: 'satisfaction_survey_step1',
+    language: 'en_US',
+    category: 'MARKETING',
+    bodyText: 'Hi {{1}}, could you please rate your recent support experience with our team?',
+    components: [
+      {
+        type: 'BODY',
+        text: 'Hi {{1}}, could you please rate your recent support experience with our team?',
+      },
+      {
+        type: 'BUTTONS',
+        buttons: [
+          { type: 'QUICK_REPLY', text: '⭐⭐⭐⭐⭐ Excellent' },
+          { type: 'QUICK_REPLY', text: '⭐⭐⭐ Average' },
+          { type: 'QUICK_REPLY', text: '⭐ Needs Work' },
+        ],
+      },
+    ],
+  },
+  {
+    name: 'budget_inquiry_step2',
+    language: 'en_US',
+    category: 'MARKETING',
+    bodyText: 'Great to hear! Based on your answer "{{1}}", what is your approximate monthly budget for this project?',
+    components: [
+      {
+        type: 'BODY',
+        text: 'Great to hear! Based on your answer "{{1}}", what is your approximate monthly budget for this project?',
+      },
+      {
+        type: 'BUTTONS',
+        buttons: [
+          { type: 'QUICK_REPLY', text: '< $1,000' },
+          { type: 'QUICK_REPLY', text: '$1,000 - $5,000' },
+          { type: 'QUICK_REPLY', text: '$5,000+' },
+        ],
+      },
+    ],
+  },
+  {
+    name: 'lead_followup_question',
+    language: 'en_US',
+    category: 'MARKETING',
+    bodyText: 'Hi {{1}}, are you ready to schedule your 15-minute onboarding walkthrough with our product specialist?',
+    components: [
+      {
+        type: 'BODY',
+        text: 'Hi {{1}}, are you ready to schedule your 15-minute onboarding walkthrough with our product specialist?',
+      },
+      {
+        type: 'BUTTONS',
+        buttons: [
+          { type: 'QUICK_REPLY', text: 'Schedule Now' },
+          { type: 'QUICK_REPLY', text: 'Later' },
+        ],
+      },
+    ],
+  },
+  {
+    name: 'vip_offer_broadcast',
+    language: 'en_US',
+    category: 'MARKETING',
+    bodyText: 'Hello {{1}}, an exclusive 25% VIP discount has been unlocked for your account. Reply CLAIM to activate!',
+    components: [
+      {
+        type: 'BODY',
+        text: 'Hello {{1}}, an exclusive 25% VIP discount has been unlocked for your account. Reply CLAIM to activate!',
+      },
+    ],
+  },
+];
 
 export default function CreateCampaignPage() {
   const navigate = useNavigate();
@@ -47,7 +142,7 @@ export default function CreateCampaignPage() {
   const [broadcastTemplate, setBroadcastTemplate] = useState('');
   const [languageCode, setLanguageCode] = useState('en');
   const [headerUrl, setHeaderUrl] = useState('');
-  const [bodyParams, setBodyParams] = useState<Record<string, string>>({ '{{1}}': '{{name}}' });
+  const [bodyParams, setBodyParams] = useState<Record<string, string>>({});
 
   // Conversational Flow Multi-Step Steps
   const [steps, setSteps] = useState<FlowStepDraft[]>([
@@ -71,6 +166,8 @@ export default function CreateCampaignPage() {
     },
   ]);
 
+  const [previewStepIndex, setPreviewStepIndex] = useState<number>(0);
+
   // Load Contacts and Templates on mount
   useEffect(() => {
     async function loadData() {
@@ -89,21 +186,39 @@ export default function CreateCampaignPage() {
         setSelectedContactIds(eligible.map((c) => c._id));
 
         const rawTemplates = templatesRes?.data || [];
-        setTemplates(rawTemplates);
+        const combinedTemplates = rawTemplates.length > 0 ? rawTemplates : DEFAULT_STARTER_TEMPLATES;
+        setTemplates(combinedTemplates);
 
-        if (rawTemplates.length > 0) {
-          const first = rawTemplates[0].name;
+        if (combinedTemplates.length > 0) {
+          const first = combinedTemplates[0].name;
           setBroadcastTemplate(first);
-          if (rawTemplates[0].language) {
-            setLanguageCode(rawTemplates[0].language);
+          if (combinedTemplates[0].language) {
+            setLanguageCode(combinedTemplates[0].language);
           }
-          // Seed steps with available template if empty
+
+          // Initialize broadcast bodyParams strictly from first template's components
+          const firstBodyC = combinedTemplates[0].components?.find((c: any) => c?.type?.toUpperCase() === 'BODY');
+          const firstTxt = firstBodyC?.text || combinedTemplates[0].bodyText || '';
+          const firstMatches = firstTxt.match(/\{\{(\d+)\}\}/g) || [];
+          const firstVars = Array.from(new Set(firstMatches)) as string[];
+          const initialBodyParams: Record<string, string> = {};
+          firstVars.forEach((v) => {
+            initialBodyParams[v] = '{{name}}';
+          });
+          setBodyParams(initialBodyParams);
+
+          // Seed steps with available templates and sanitized variable mappings based strictly on template components
           setSteps((prev) =>
-            prev.map((s) => ({
-              ...s,
-              templateName: s.templateName || first,
-              languageCode: rawTemplates[0].language || 'en',
-            })),
+            prev.map((s, idx) => {
+              const matchedTpl = combinedTemplates[idx % combinedTemplates.length] || combinedTemplates[0];
+              const tplName = s.templateName || matchedTpl.name;
+              return {
+                ...s,
+                templateName: tplName,
+                languageCode: matchedTpl.language || 'en_US',
+                variableMappings: buildDefaultVariableMappings(tplName, idx, s.variableMappings, combinedTemplates),
+              };
+            }),
           );
         }
       } catch (err: any) {
@@ -126,6 +241,84 @@ export default function CreateCampaignPage() {
   const buttonsComp = selectedTemplateObj?.components?.find((c: any) => c.type === 'BUTTONS');
   const buttonsList = buttonsComp?.buttons || [];
   const templateVariables: string[] = Array.from(new Set(bodyText.match(/\{\{(\d+)\}\}/g) || []));
+
+  /**
+   * Extracts distinct dynamic variables defined in the template components (e.g. ['{{1}}', '{{2}}'])
+   */
+  const getTemplateVariables = (tplName: string, tplsList: any[] = templates): string[] => {
+    const tpl = tplsList.find((t) => t.name === tplName);
+    if (!tpl) return [];
+    const bodyC = tpl.components?.find((c: any) => c?.type?.toUpperCase() === 'BODY');
+    const txt = bodyC?.text || tpl.bodyText || '';
+    const matches = (txt.match(/\{\{(\d+)\}\}/g) || []) as string[];
+    const uniqueVars: string[] = Array.from(new Set(matches));
+    return uniqueVars.sort((a: string, b: string) => {
+      const numA = parseInt(a.replace(/[{}]/g, ''), 10);
+      const numB = parseInt(b.replace(/[{}]/g, ''), 10);
+      return numA - numB;
+    });
+  };
+
+  /**
+   * Sanitizes variableMappings to ONLY hold variables that actually exist in the template components.
+   * If template has no variables, returns undefined.
+   */
+  const buildDefaultVariableMappings = (
+    tplName: string,
+    stepIndex: number,
+    existingMappings?: Record<string, string>,
+    tplsList: any[] = templates,
+  ): Record<string, string> | undefined => {
+    const allowedVarKeys = getTemplateVariables(tplName, tplsList).map((v) => v.replace(/[{}]/g, ''));
+    if (allowedVarKeys.length === 0) {
+      return undefined;
+    }
+
+    const mappings: Record<string, string> = {};
+    for (const varNum of allowedVarKeys) {
+      if (existingMappings && existingMappings[varNum] && existingMappings[varNum].trim() !== '') {
+        mappings[varNum] = existingMappings[varNum];
+      } else {
+        if (varNum === '1') {
+          mappings[varNum] = stepIndex === 0 ? '{{name}}' : '{{last_answer}}';
+        } else if (varNum === '2') {
+          mappings[varNum] = stepIndex === 0 ? 'Customer' : '{{last_answer}}';
+        } else {
+          mappings[varNum] = 'Customer';
+        }
+      }
+    }
+    return mappings;
+  };
+
+  const handleUpdateStepVariable = (stepIndex: number, varNum: string, value: string) => {
+    const updated = [...steps];
+    const currentStep = updated[stepIndex];
+    const allowedVars = getTemplateVariables(currentStep.templateName).map((v) => v.replace(/[{}]/g, ''));
+
+    // Strictly enforce: variable matching must only hold what template components have
+    if (!allowedVars.includes(varNum)) {
+      return;
+    }
+
+    const currentMappings = currentStep.variableMappings || {};
+    const newMappings: Record<string, string> = {};
+    for (const vKey of allowedVars) {
+      if (vKey === varNum) {
+        newMappings[vKey] = value;
+      } else if (currentMappings[vKey]) {
+        newMappings[vKey] = currentMappings[vKey];
+      } else {
+        newMappings[vKey] = vKey === '1' && stepIndex === 0 ? '{{name}}' : '{{last_answer}}';
+      }
+    }
+
+    updated[stepIndex] = {
+      ...currentStep,
+      variableMappings: newMappings,
+    };
+    setSteps(updated);
+  };
 
   // Contacts handlers
   const handleToggleContact = (id: string) => {
@@ -151,16 +344,20 @@ export default function CreateCampaignPage() {
   // Step Management for Conversational Flows
   const handleAddStep = () => {
     const nextNum = steps.length + 1;
+    const fallbackTpl = templates[(nextNum - 1) % templates.length] || templates[0];
+    const tplName = fallbackTpl?.name || '';
+    const initialMappings = buildDefaultVariableMappings(tplName, nextNum - 1);
     setSteps([
       ...steps,
       {
         id: `step_${nextNum}_question`,
         title: `Step ${nextNum}: Follow-up Question`,
-        templateName: templates[0]?.name || '',
-        languageCode: templates[0]?.language || 'en',
+        templateName: tplName,
+        languageCode: fallbackTpl?.language || 'en',
         conditionType: 'button_click',
         matchValue: '',
         actionTag: '',
+        variableMappings: initialMappings,
       },
     ]);
   };
@@ -171,11 +368,26 @@ export default function CreateCampaignPage() {
       return;
     }
     setSteps(steps.filter((_, i) => i !== index));
+    if (previewStepIndex >= steps.length - 1) {
+      setPreviewStepIndex(Math.max(0, steps.length - 2));
+    }
   };
 
-  const handleUpdateStep = (index: number, field: keyof FlowStepDraft, value: string) => {
+  const handleUpdateStep = (index: number, field: keyof FlowStepDraft, value: any) => {
     const updated = [...steps];
-    updated[index] = { ...updated[index], [field]: value };
+    if (field === 'templateName') {
+      const matchedTpl = templates.find((t) => t.name === value);
+      // Re-sanitize variableMappings to ONLY hold what the new template components have
+      const newMappings = buildDefaultVariableMappings(value, index, updated[index].variableMappings);
+      updated[index] = {
+        ...updated[index],
+        templateName: value,
+        languageCode: matchedTpl?.language || updated[index].languageCode || 'en_US',
+        variableMappings: newMappings,
+      };
+    } else {
+      updated[index] = { ...updated[index], [field]: value };
+    }
     setSteps(updated);
   };
 
@@ -216,11 +428,26 @@ export default function CreateCampaignPage() {
       if (campaignMode === 'conversational_flow') {
         const flowSteps = steps.map((s, index) => {
           const nextStep = steps[index + 1];
+          // Determine the EXACT variables defined in this template's components
+          const allowedVars = getTemplateVariables(s.templateName).map((v) => v.replace(/[{}]/g, ''));
+
+          let stepVariableMappings: Record<string, string> | undefined = undefined;
+          // Variable matching strictly holds ONLY what template components have:
+          if (allowedVars.length > 0) {
+            stepVariableMappings = {};
+            for (const vKey of allowedVars) {
+              stepVariableMappings[vKey] =
+                s.variableMappings?.[vKey] ||
+                (vKey === '1' && index === 0 ? '{{name}}' : '{{last_answer}}');
+            }
+          }
+
           return {
             id: s.id,
             title: s.title,
             templateName: s.templateName,
             languageCode: s.languageCode || 'en',
+            ...(stepVariableMappings ? { variableMappings: stepVariableMappings } : {}),
             transitions: [
               {
                 id: `trans_${s.id}`,
@@ -249,6 +476,15 @@ export default function CreateCampaignPage() {
 
         toast.success(`Conversational flow questionnaire "${campaignName}" launched successfully!`);
       } else {
+        const payloadParams: any = {};
+        if (['IMAGE', 'DOCUMENT', 'VIDEO'].includes(headerFormat) && headerUrl.trim()) {
+          payloadParams.headerUrl = headerUrl.trim();
+        }
+        // ONLY hold parameters that template components actually have
+        if (templateVariables.length > 0) {
+          payloadParams.bodyParams = templateVariables.map((v) => bodyParams[v] || '{{name}}');
+        }
+
         await apiClient.post('/api/messages/campaigns/launch', {
           name: campaignName.trim(),
           campaignMode: 'broadcast',
@@ -256,10 +492,7 @@ export default function CreateCampaignPage() {
           languageCode,
           contactIds: selectedContactIds,
           scheduledAt: dispatchType === 'scheduled' ? scheduledAt : undefined,
-          templateParameters: {
-            headerUrl: headerUrl || undefined,
-            bodyParams: templateVariables.map((v) => bodyParams[v] || v),
-          },
+          ...(Object.keys(payloadParams).length > 0 ? { templateParameters: payloadParams } : {}),
         });
 
         toast.success(`Broadcast campaign "${campaignName}" launched successfully!`);
@@ -429,9 +662,17 @@ export default function CreateCampaignPage() {
                       className="input"
                       value={broadcastTemplate}
                       onChange={(e) => {
-                        setBroadcastTemplate(e.target.value);
-                        const match = templates.find((t) => t.name === e.target.value);
+                        const newTplName = e.target.value;
+                        setBroadcastTemplate(newTplName);
+                        const match = templates.find((t) => t.name === newTplName);
                         if (match?.language) setLanguageCode(match.language);
+                        // Re-sanitize broadcast bodyParams to ONLY contain variables declared in the template components
+                        const newVars = getTemplateVariables(newTplName, templates);
+                        const newParams: Record<string, string> = {};
+                        newVars.forEach((v) => {
+                          newParams[v] = bodyParams[v] || '{{name}}';
+                        });
+                        setBodyParams(newParams);
                       }}
                       style={{ width: '100%', height: '40px' }}
                     >
@@ -648,6 +889,83 @@ export default function CreateCampaignPage() {
                           />
                         </div>
                       </div>
+
+                      {/* Dynamic Variable Mappings for this Step */}
+                      {getTemplateVariables(step.templateName).length > 0 && (
+                        <div
+                          style={{
+                            marginTop: '12px',
+                            padding: '12px 14px',
+                            backgroundColor: 'var(--color-surface)',
+                            borderRadius: '8px',
+                            border: '1px solid var(--color-border)',
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              color: 'var(--color-foreground)',
+                              marginBottom: '8px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                            }}
+                          >
+                            <span style={{ color: 'var(--color-primary)' }}>✦</span>
+                            <span>Dynamic Template Variables for Step {idx + 1}:</span>
+                          </div>
+                          <div
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                              gap: '10px',
+                            }}
+                          >
+                            {getTemplateVariables(step.templateName).map((varKey) => {
+                              const varNum = varKey.replace(/[{}]/g, '');
+                              const currentVal =
+                                step.variableMappings?.[varNum] ||
+                                (varNum === '1' && idx === 0 ? '{{name}}' : idx > 0 ? '{{last_answer}}' : 'Customer');
+                              return (
+                                <div key={varKey}>
+                                  <label
+                                    style={{
+                                      display: 'block',
+                                      fontSize: '11px',
+                                      fontWeight: 600,
+                                      color: 'var(--color-foreground-secondary)',
+                                      marginBottom: '4px',
+                                    }}
+                                  >
+                                    Parameter {varKey}:
+                                  </label>
+                                  <select
+                                    className="input"
+                                    value={currentVal}
+                                    onChange={(e) => handleUpdateStepVariable(idx, varNum, e.target.value)}
+                                    style={{ width: '100%', height: '34px', fontSize: '12px' }}
+                                  >
+                                    <option value="{{name}}">Recipient Name ({"{{name}}"})</option>
+                                    {idx > 0 && (
+                                      <option value="{{last_answer}}">
+                                        Previous Step Answer ({"{{last_answer}}"})
+                                      </option>
+                                    )}
+                                    {steps.slice(0, idx).map((prevStep, pIdx) => (
+                                      <option key={prevStep.id} value={`{{answers.${prevStep.id}}}`}>
+                                        Answer from Step {pIdx + 1} ({prevStep.title})
+                                      </option>
+                                    ))}
+                                    <option value="Customer">Static: "Customer"</option>
+                                    <option value="Valued Partner">Static: "Valued Partner"</option>
+                                  </select>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -846,6 +1164,31 @@ export default function CreateCampaignPage() {
                 gap: '12px',
               }}
             >
+              {campaignMode === 'conversational_flow' && (
+                <div style={{ display: 'flex', gap: '4px', overflowX: 'auto', paddingBottom: '4px' }}>
+                  {steps.map((st, i) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setPreviewStepIndex(i)}
+                      style={{
+                        padding: '4px 8px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        borderRadius: '6px',
+                        border: 'none',
+                        backgroundColor: previewStepIndex === i ? '#075E54' : '#FFFFFF',
+                        color: previewStepIndex === i ? '#FFFFFF' : '#334155',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      Step {i + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <div
                 style={{
                   backgroundColor: '#FFFFFF',
@@ -859,27 +1202,47 @@ export default function CreateCampaignPage() {
                 }}
               >
                 {/* Header Media / Text */}
-                {['IMAGE', 'DOCUMENT', 'VIDEO'].includes(headerFormat) && headerUrl ? (
-                  <div style={{ width: '100%', height: '120px', borderRadius: '6px', overflow: 'hidden', backgroundColor: '#e2e8f0', marginBottom: '8px' }}>
-                    <img src={headerUrl} alt="Header Preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} onError={(e) => { (e.currentTarget as any).src = 'https://placehold.co/400x200?text=Header+Media'; }} />
-                  </div>
-                ) : headerFormat === 'TEXT' && (
-                  <div style={{ fontWeight: 800, fontSize: '14px', marginBottom: '6px', color: '#075E54' }}>
-                    {selectedTemplateObj?.headerText || 'Announcement'}
+                {campaignMode === 'broadcast' ? (
+                  ['IMAGE', 'DOCUMENT', 'VIDEO'].includes(headerFormat) && headerUrl ? (
+                    <div style={{ width: '100%', height: '120px', borderRadius: '6px', overflow: 'hidden', backgroundColor: '#e2e8f0', marginBottom: '8px' }}>
+                      <img src={headerUrl} alt="Header Preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} onError={(e) => { (e.currentTarget as any).src = 'https://placehold.co/400x200?text=Header+Media'; }} />
+                    </div>
+                  ) : headerFormat === 'TEXT' && (
+                    <div style={{ fontWeight: 800, fontSize: '14px', marginBottom: '6px', color: '#075E54' }}>
+                      {selectedTemplateObj?.headerText || 'Announcement'}
+                    </div>
+                  )
+                ) : (
+                  <div style={{ fontWeight: 800, fontSize: '12px', marginBottom: '6px', color: '#075E54' }}>
+                    {steps[previewStepIndex]?.title || `Question Step ${previewStepIndex + 1}`}
                   </div>
                 )}
 
                 {/* Body Text with Parameters */}
                 <div>
-                  {bodyText
-                    ? bodyText.replace(/\{\{(\d+)\}\}/g, (_: any, n: string) => bodyParams[`{{${n}}}`] || `{{${n}}}`)
-                    : 'Hello {{1}}, welcome to our WhatsApp channel!'}
+                  {campaignMode === 'broadcast'
+                    ? (bodyText
+                        ? bodyText.replace(/\{\{(\d+)\}\}/g, (_: any, n: string) => bodyParams[`{{${n}}}`] || `{{${n}}}`)
+                        : 'Hello {{1}}, welcome to our WhatsApp channel!')
+                    : (() => {
+                        const activeStep = steps[previewStepIndex] || steps[0];
+                        const stepTpl = templates.find((t) => t.name === activeStep?.templateName) || templates[0];
+                        const stepBodyC = stepTpl?.components?.find((c: any) => c.type?.toUpperCase() === 'BODY');
+                        const rawStepText = stepBodyC?.text || stepTpl?.bodyText || 'Welcome! How can our team help you today?';
+                        return rawStepText.replace(/\{\{(\d+)\}\}/g, (_: any, n: string) => {
+                          const mapped = activeStep?.variableMappings?.[n];
+                          if (mapped === '{{name}}') return 'Alex Morgan';
+                          if (mapped === '{{last_answer}}') return 'Enterprise Tier';
+                          if (mapped?.startsWith('{{answers.')) return 'Selected Service';
+                          return mapped || (n === '1' ? 'Alex Morgan' : `{{${n}}}`);
+                        });
+                      })()}
                 </div>
 
                 {/* Footer Text */}
-                {footerText && (
+                {((campaignMode === 'broadcast' ? footerText : undefined) || 'Reply with an option below') && (
                   <div style={{ fontSize: '10px', color: '#6B7280', marginTop: '6px' }}>
-                    {footerText}
+                    {campaignMode === 'broadcast' ? footerText : 'Reply with an option below'}
                   </div>
                 )}
 
@@ -912,23 +1275,57 @@ export default function CreateCampaignPage() {
                   </div>
                 )
               ) : (
-                /* Flow Preview: Simulated Sequential Question Progression */
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <div style={{ fontSize: '11px', color: '#4B5563', fontWeight: 700, margin: '4px 0 2px' }}>
-                    Flow Steps Preview ({steps.length} Steps):
+                /* Flow Preview: Quick Reply Buttons for Current Step + Simulated Progression */
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {(() => {
+                    const activeStep = steps[previewStepIndex] || steps[0];
+                    const stepTpl = templates.find((t) => t.name === activeStep?.templateName) || templates[0];
+                    const stepButtonsC = stepTpl?.components?.find((c: any) => c.type?.toUpperCase() === 'BUTTONS');
+                    const stepButtons = stepButtonsC?.buttons || [
+                      { text: activeStep?.matchValue || 'Interested' },
+                      { text: 'More Information' },
+                    ];
+
+                    return (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {stepButtons.map((btn: any, i: number) => (
+                          <div
+                            key={i}
+                            style={{
+                              backgroundColor: '#FFFFFF',
+                              borderRadius: '8px',
+                              padding: '10px',
+                              textAlign: 'center',
+                              color: '#00A884',
+                              fontWeight: 700,
+                              fontSize: '13px',
+                              boxShadow: '0 1px 2px rgba(0,0,0,0.1)',
+                            }}
+                          >
+                            {btn.text || `Option ${i + 1}`}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+
+                  <div style={{ fontSize: '11px', color: '#4B5563', fontWeight: 700, margin: '8px 0 2px' }}>
+                    Sequence Pipeline ({steps.length} Steps):
                   </div>
                   {steps.map((st, i) => (
                     <div
                       key={st.id}
+                      onClick={() => setPreviewStepIndex(i)}
                       style={{
-                        backgroundColor: i === 0 ? '#DCF8C6' : '#FFFFFF',
+                        backgroundColor: previewStepIndex === i ? '#DCF8C6' : '#FFFFFF',
                         borderRadius: '8px',
                         padding: '8px 10px',
                         fontSize: '11px',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
-                        border: i === 0 ? '1px solid #10B981' : '1px dashed #CBD5E1',
+                        border: previewStepIndex === i ? '1px solid #10B981' : '1px dashed #CBD5E1',
+                        cursor: 'pointer',
                       }}
                     >
                       <span style={{ fontWeight: 600 }}>
