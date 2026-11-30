@@ -9,7 +9,7 @@ import { WorkspacesService } from './workspaces.service.js';
 import { Workspace } from '../database/schemas/workspace.schema.js';
 import { AuditLog } from '../database/schemas/audit-log.schema.js';
 import { User } from '../database/schemas/user.schema.js';
-import { NotFoundException } from '@nestjs/common';
+import { NotFoundException, ConflictException } from '@nestjs/common';
 
 describe('WorkspacesService Whitelabel Architecture', () => {
   let service: WorkspacesService;
@@ -55,6 +55,8 @@ describe('WorkspacesService Whitelabel Architecture', () => {
     jest.clearAllMocks();
     process.env.MOCK_SERVICES = 'true';
 
+    mockWorkspaceModel.findOne.mockResolvedValue(null);
+
     mockSubWorkspace.whitelabel = {
       parentAgencyId: 'parent_agency_123',
     };
@@ -76,14 +78,31 @@ describe('WorkspacesService Whitelabel Architecture', () => {
       mockWorkspaceModel.findById.mockResolvedValue(mockSubWorkspace);
 
       const result = await service.updateWhitelabelBranding('sub_ws_456', {
+        brandName: 'Acme Portal',
         logoUrl: 'https://client.com/logo.png',
         brandColor: '#ea580c',
+        accentColor: '#10b981',
+        themeMode: 'dark',
         customDomain: 'portal.client.com',
       });
 
       expect(mockSubWorkspace.markModified).toHaveBeenCalledWith('whitelabel');
       expect(mockSubWorkspace.save).toHaveBeenCalled();
       expect(result.whitelabel?.logoUrl).toBe('https://client.com/logo.png');
+      expect(result.whitelabel?.brandName).toBe('Acme Portal');
+      expect(result.whitelabel?.accentColor).toBe('#10b981');
+      expect(result.whitelabel?.themeMode).toBe('dark');
+    });
+
+    it('should throw ConflictException if custom domain is already registered to another workspace', async () => {
+      mockWorkspaceModel.findById.mockResolvedValue(mockSubWorkspace);
+      mockWorkspaceModel.findOne.mockResolvedValue({ _id: 'other_workspace_999' });
+
+      await expect(
+        service.updateWhitelabelBranding('sub_ws_456', {
+          customDomain: 'taken.domain.com',
+        }),
+      ).rejects.toThrow(ConflictException);
     });
   });
 

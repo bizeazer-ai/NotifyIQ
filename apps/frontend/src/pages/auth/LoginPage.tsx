@@ -6,6 +6,7 @@ import { setCurrentWorkspace } from '../../store/slices/workspaceSlice';
 import { apiClient, ApiError } from '../../lib/api/apiClient';
 import { AppFooter } from '../../components/layout/AppFooter';
 import { Icon } from '../../components/ui/Icon';
+import { useWhiteLabel } from '../../app/WhiteLabelProvider';
 
 interface LoginResponse {
   data: {
@@ -36,6 +37,7 @@ interface MatchedWorkspace {
 export default function LoginPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
+  const { branding, isWhiteLabeled } = useWhiteLabel();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -141,20 +143,37 @@ export default function LoginPage() {
       <div className="auth-card">
         {/* Brand Logo Header */}
         <div className="auth-header" style={{ textAlign: 'center', marginBottom: '24px' }}>
-          <img
-            src="/logos/NotifyIQ.png"
-            alt="NotifyIQ"
-            style={{ height: '42px', margin: '0 auto 12px', display: 'block', objectFit: 'contain' }}
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).src = '/logos/NotifyIQ.svg';
-            }}
-          />
+          {branding.logoUrl ? (
+            <img
+              src={branding.logoUrl}
+              alt={branding.brandName || 'Portal Logo'}
+              style={{ height: '46px', margin: '0 auto 12px', display: 'block', objectFit: 'contain' }}
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).src = '/logos/NotifyIQ.png';
+              }}
+            />
+          ) : (
+            <img
+              src="/logos/NotifyIQ.png"
+              alt="NotifyIQ"
+              style={{ height: '42px', margin: '0 auto 12px', display: 'block', objectFit: 'contain' }}
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).src = '/logos/NotifyIQ.svg';
+              }}
+            />
+          )}
           <h2 className="auth-title" style={{ margin: '0 0 4px', fontSize: '20px', fontWeight: 800 }}>
-            {matchingWorkspaces ? 'Select Workspace' : 'Welcome back'}
+            {matchingWorkspaces
+              ? 'Select Workspace'
+              : isWhiteLabeled && branding.brandName
+              ? `Sign in to ${branding.brandName}`
+              : 'Welcome back'}
           </h2>
           <p className="auth-subtitle" style={{ margin: 0, fontSize: '13px', color: 'var(--color-foreground-secondary)' }}>
             {matchingWorkspaces
               ? 'Multiple workspaces found with matching credentials. Choose one to continue:'
+              : isWhiteLabeled
+              ? 'Enter your credentials to access your dedicated communications console'
               : 'Sign in to manage your WABA automations'}
           </p>
         </div>

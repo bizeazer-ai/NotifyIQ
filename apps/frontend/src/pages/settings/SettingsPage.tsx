@@ -4,6 +4,7 @@ import { Icon } from '../../components/ui/Icon';
 import { LoadingState } from '../../components/ui/LoadingState';
 import { ErrorAlert } from '../../components/ui/ErrorAlert';
 import { toast, swal } from '../../lib/alerts';
+import { useWhiteLabel } from '../../app/WhiteLabelProvider';
 
 interface AutoReplySettings {
   enabled: boolean;
@@ -34,16 +35,26 @@ interface ApiKeyItem {
 
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<'branding' | 'autoReply' | 'apiKeys'>('autoReply');
+  const { applyTheme, refreshBranding } = useWhiteLabel();
 
-  // Branding States
-  const [brandingAccent, setBrandingAccent] = useState('#2563eb');
-  const [customCname, setCustomCname] = useState('support.bizeazer.in');
+  // White-Label Branding & Custom Domain States
+  const [brandColor, setBrandColor] = useState('#2563EB');
+  const [accentColor, setAccentColor] = useState('#EA580C');
+  const [themeMode, setThemeMode] = useState<'light' | 'dark' | 'system'>('light');
+  const [customCname, setCustomCname] = useState('mydomain.console.app');
   const [customLogoUrl, setCustomLogoUrl] = useState('');
+  const [customFaviconUrl, setCustomFaviconUrl] = useState('');
   const [portalBrandName, setPortalBrandName] = useState('BizEazer Communications');
   const [customSupportUrl, setCustomSupportUrl] = useState('https://support.bizeazer.in');
+  const [customCopyrightText, setCustomCopyrightText] = useState('All rights reserved.');
+  const [customCssCode, setCustomCssCode] = useState('');
   const [savingBranding, setSavingBranding] = useState(false);
   const [verifyingDns, setVerifyingDns] = useState(false);
-  const [dnsVerified, setDnsVerified] = useState(false);
+  const [dnsStatus, setDnsStatus] = useState<'unconfigured' | 'pending' | 'verified' | 'failed'>('unconfigured');
+  const [dnsVerifiedAt, setDnsVerifiedAt] = useState<string | null>(null);
+  const [resolvedTargets, setResolvedTargets] = useState<string[]>([]);
+  const [previewMockupView, setPreviewMockupView] = useState<'dashboard' | 'login'>('dashboard');
+  const [copiedCnameTarget, setCopiedCnameTarget] = useState(false);
 
   // Auto-Reply States
   const [autoReply, setAutoReply] = useState<AutoReplySettings>({
@@ -188,14 +199,33 @@ export default function SettingsPage() {
       const res = await apiClient.get<{ data: any }>('/api/workspaces/whitelabel/settings');
       if (res.data) {
         if (res.data.brandColor) {
-          setBrandingAccent(res.data.brandColor);
-          document.documentElement.style.setProperty('--accent', res.data.brandColor);
+          setBrandColor(res.data.brandColor);
+        }
+        if (res.data.accentColor) {
+          setAccentColor(res.data.accentColor);
+        }
+        if (res.data.themeMode) {
+          setThemeMode(res.data.themeMode);
+        }
+        if (res.data.brandName) {
+          setPortalBrandName(res.data.brandName);
         }
         if (res.data.customDomain) {
           setCustomCname(res.data.customDomain);
-          setDnsVerified(true);
+        }
+        if (res.data.domainStatus) {
+          setDnsStatus(res.data.domainStatus);
+        } else if (res.data.customDomain) {
+          setDnsStatus('verified');
+        }
+        if (res.data.domainVerifiedAt) {
+          setDnsVerifiedAt(new Date(res.data.domainVerifiedAt).toLocaleString());
         }
         if (res.data.logoUrl) setCustomLogoUrl(res.data.logoUrl);
+        if (res.data.faviconUrl) setCustomFaviconUrl(res.data.faviconUrl);
+        if (res.data.supportUrl) setCustomSupportUrl(res.data.supportUrl);
+        if (res.data.copyrightText) setCustomCopyrightText(res.data.copyrightText);
+        if (res.data.customCss) setCustomCssCode(res.data.customCss);
       }
     } catch {
       // Branding unconfigured
@@ -292,32 +322,41 @@ export default function SettingsPage() {
     setTimeout(() => setCopiedKey(false), 2500);
   };
 
+  const handleUpdateBrandColor = (color: string) => {
+    setBrandColor(color);
+    applyTheme({ brandColor: color });
+  };
+
   const handleUpdateAccentColor = (color: string) => {
-    setBrandingAccent(color);
-    document.documentElement.style.setProperty('--accent', color);
+    setAccentColor(color);
+    applyTheme({ accentColor: color });
   };
 
   const handleVerifyCname = async () => {
     if (!customCname.trim()) {
-      toast.warning('Please enter a valid domain or CNAME');
+      toast.warning('Please enter a valid domain (e.g. mydomain.console.app)');
       return;
     }
     setVerifyingDns(true);
-    setStatusMessage('Querying DNS TXT/CNAME records...');
+    setStatusMessage(`Verifying DNS CNAME record for ${customCname.trim()} -> console.notifyiq.app...`);
     try {
       const res = await apiClient.post<{ message: string; data: any }>('/api/workspaces/verify-domain', {
         domain: customCname.trim(),
       });
-      setDnsVerified(true);
-      toast.success(res.message || 'CNAME verified successfully!');
-      setStatusMessage('CNAME verified successfully! Domain is properly configured.');
+      setDnsStatus('verified');
+      const nowStr = new Date().toLocaleString();
+      setDnsVerifiedAt(nowStr);
+      setResolvedTargets(res.data?.cnameTargets || ['console.notifyiq.app']);
+      toast.success(res.message || `CNAME verified successfully for ${customCname.trim()}!`);
+      setStatusMessage(`CNAME verified! Requests on ${customCname.trim()} will display your branded portal.`);
+      await refreshBranding();
     } catch (err: any) {
-      setDnsVerified(false);
+      setDnsStatus('failed');
       toast.error(err.message || 'CNAME verification failed. Check DNS propagation.');
-      setStatusMessage('CNAME verification failed. Please point your domain to cname.notifyiq.app.');
+      setStatusMessage(`CNAME verification failed. Please point a DNS CNAME record to console.notifyiq.app.`);
     } finally {
       setVerifyingDns(false);
-      setTimeout(() => setStatusMessage(''), 4000);
+      setTimeout(() => setStatusMessage(''), 5000);
     }
   };
 
@@ -325,16 +364,45 @@ export default function SettingsPage() {
     setSavingBranding(true);
     try {
       await apiClient.put('/api/workspaces/whitelabel', {
-        brandColor: brandingAccent,
+        brandName: portalBrandName.trim() || undefined,
+        brandColor,
+        accentColor,
+        themeMode,
         customDomain: customCname.trim() || undefined,
         logoUrl: customLogoUrl.trim() || undefined,
+        faviconUrl: customFaviconUrl.trim() || undefined,
+        supportUrl: customSupportUrl.trim() || undefined,
+        copyrightText: customCopyrightText.trim() || undefined,
+        customCss: customCssCode.trim() || undefined,
       });
-      toast.success('White-label branding settings saved successfully!');
+
+      // Apply across live DOM
+      applyTheme({
+        brandName: portalBrandName.trim(),
+        brandColor,
+        accentColor,
+        themeMode,
+        logoUrl: customLogoUrl.trim() || null,
+        faviconUrl: customFaviconUrl.trim() || null,
+        customCss: customCssCode.trim() || null,
+        customDomain: customCname.trim() || null,
+        supportUrl: customSupportUrl.trim() || null,
+        copyrightText: customCopyrightText.trim() || null,
+      });
+
+      toast.success('White-label branding & custom theme deployed successfully!');
     } catch (err: any) {
       toast.error(err.message || 'Failed to save white-label branding.');
     } finally {
       setSavingBranding(false);
     }
+  };
+
+  const handleCopyTarget = (textToCopy: string) => {
+    navigator.clipboard.writeText(textToCopy);
+    setCopiedCnameTarget(true);
+    toast.success(`Copied "${textToCopy}" to clipboard`);
+    setTimeout(() => setCopiedCnameTarget(false), 2000);
   };
 
   const hostUrl = window.location.origin;
@@ -1058,280 +1126,759 @@ print(history.json())`
           </div>
         </div>
       ) : (
-        /* White-Label Branding Tab */
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.25fr)', gap: 'var(--space-6)', alignItems: 'start', width: '100%' }}>
-          {/* Column 1: Configuration */}
-          <div className="section-card" style={{ width: '100%' }}>
-            <h3 className="section-title">
-              <Icon name="shield" className="section-title-icon" style={{ color: 'var(--color-primary)' }} />
-              <span>White-Label Branding Settings</span>
-            </h3>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)' }}>
-              <div className="form-group">
-                <label className="form-label-styled">Accent Color Theme</label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
-                  <input
-                    type="color"
-                    value={brandingAccent}
-                    onChange={(e) => handleUpdateAccentColor(e.target.value)}
-                    style={{ width: '44px', height: '44px', border: 'none', background: 'transparent', cursor: 'pointer' }}
-                  />
-                  <input
-                    type="text"
-                    className="form-input-styled"
-                    value={brandingAccent}
-                    onChange={(e) => handleUpdateAccentColor(e.target.value)}
-                    style={{ textTransform: 'uppercase' }}
-                  />
+        /* White-Label Branding & Custom Domain Hub */
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)', width: '100%' }}>
+          {/* CNAME DNS Configuration Guide Banner */}
+          <div
+            className="section-card"
+            style={{
+              padding: '20px 24px',
+              backgroundColor: 'var(--color-surface)',
+              borderRadius: 'var(--radius-lg)',
+              border: '1px solid var(--color-border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div
+                  style={{
+                    width: '36px',
+                    height: '36px',
+                    borderRadius: '8px',
+                    backgroundColor: 'rgba(37, 99, 235, 0.1)',
+                    color: 'var(--color-primary)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Icon name="globe" size={20} />
                 </div>
-
-                {/* Quick Color Presets */}
-                <div style={{ display: 'flex', gap: '8px', marginTop: 'var(--space-2)' }}>
-                  {[
-                    { color: '#2563eb', label: 'Blue' },
-                    { color: '#4f46e5', label: 'Indigo' },
-                    { color: '#059669', label: 'Emerald' },
-                    { color: '#7c3aed', label: 'Violet' },
-                    { color: '#ea580c', label: 'Orange' },
-                    { color: '#e11d48', label: 'Rose' },
-                  ].map((preset) => (
-                    <button
-                      key={preset.color}
-                      type="button"
-                      onClick={() => handleUpdateAccentColor(preset.color)}
-                      style={{
-                        width: '24px',
-                        height: '24px',
-                        borderRadius: '50%',
-                        backgroundColor: preset.color,
-                        border: brandingAccent === preset.color ? '2px solid #fff' : 'none',
-                        outline: brandingAccent === preset.color ? `2px solid ${preset.color}` : 'none',
-                        cursor: 'pointer',
-                      }}
-                      title={preset.label}
-                    />
-                  ))}
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--color-foreground)' }}>
+                    Custom Domain & CNAME Redirection Setup
+                  </h3>
+                  <p style={{ margin: '2px 0 0', fontSize: '13px', color: 'var(--color-foreground-secondary)' }}>
+                    Host the platform on your own address (e.g. <code>mydomain.console.app</code>). Our system automatically detects your domain and keeps your clients on your address with your customized theme.
+                  </p>
                 </div>
               </div>
 
-              <div className="form-group">
-                <label className="form-label-styled">Reseller Custom Domain CNAME</label>
-                <div style={{ display: 'flex', gap: 'var(--space-3)' }}>
-                  <input
-                    type="text"
-                    className="form-input-styled"
-                    value={customCname}
-                    onChange={(e) => setCustomCname(e.target.value)}
-                    placeholder="e.g. support.bizeazer.in"
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '4px 12px',
+                    borderRadius: '20px',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    backgroundColor:
+                      dnsStatus === 'verified'
+                        ? 'rgba(16, 185, 129, 0.1)'
+                        : dnsStatus === 'failed'
+                        ? 'rgba(239, 68, 68, 0.1)'
+                        : 'rgba(245, 158, 11, 0.1)',
+                    color:
+                      dnsStatus === 'verified'
+                        ? 'var(--color-success)'
+                        : dnsStatus === 'failed'
+                        ? 'var(--color-error)'
+                        : 'var(--color-warning)',
+                    border: `1px solid ${
+                      dnsStatus === 'verified'
+                        ? 'rgba(16, 185, 129, 0.3)'
+                        : dnsStatus === 'failed'
+                        ? 'rgba(239, 68, 68, 0.3)'
+                        : 'rgba(245, 158, 11, 0.3)'
+                    }`,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: '7px',
+                      height: '7px',
+                      borderRadius: '50%',
+                      backgroundColor:
+                        dnsStatus === 'verified'
+                          ? 'var(--color-success)'
+                          : dnsStatus === 'failed'
+                          ? 'var(--color-error)'
+                          : 'var(--color-warning)',
+                    }}
                   />
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={handleVerifyCname}
-                    disabled={verifyingDns}
-                  >
-                    {verifyingDns ? 'Verifying...' : 'Verify DNS'}
-                  </button>
-                </div>
-                <span className="form-hint" style={{ color: dnsVerified ? 'var(--color-success)' : 'var(--text-muted)' }}>
-                  {dnsVerified ? '✓ CNAME verified: pointing to cname.notifyiq.app' : 'Point a DNS CNAME record to cname.notifyiq.app'}
+                  {dnsStatus === 'verified'
+                    ? 'CNAME Verified & Routing Active'
+                    : dnsStatus === 'failed'
+                    ? 'DNS Verification Required'
+                    : 'DNS Pending Verification'}
                 </span>
               </div>
+            </div>
 
-              <div className="form-group">
-                <label className="form-label-styled">Custom Logo URL</label>
-                <input
-                  type="text"
-                  className="form-input-styled"
-                  placeholder="https://example.com/logo.png"
-                  value={customLogoUrl}
-                  onChange={(e) => setCustomLogoUrl(e.target.value)}
-                />
+            {/* DNS CNAME Configuration Table */}
+            <div
+              style={{
+                borderRadius: '8px',
+                border: '1px solid var(--color-border)',
+                backgroundColor: 'var(--color-surface-secondary)',
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '120px minmax(140px, 1.2fr) minmax(220px, 2fr) 120px 140px',
+                  padding: '10px 16px',
+                  backgroundColor: 'var(--color-surface)',
+                  borderBottom: '1px solid var(--color-border)',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  color: 'var(--color-foreground-secondary)',
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.05em',
+                }}
+              >
+                <div>Record Type</div>
+                <div>Host / Name</div>
+                <div>Target / Points To</div>
+                <div>TTL</div>
+                <div style={{ textAlign: 'right' }}>Action</div>
               </div>
 
-              <div className="form-group">
-                <label className="form-label-styled">Portal Header Brand Name</label>
-                <input
-                  type="text"
-                  className="form-input-styled"
-                  placeholder="e.g. BizEazer Communications"
-                  value={portalBrandName}
-                  onChange={(e) => setPortalBrandName(e.target.value)}
-                />
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '120px minmax(140px, 1.2fr) minmax(220px, 2fr) 120px 140px',
+                  padding: '12px 16px',
+                  alignItems: 'center',
+                  fontSize: '13px',
+                }}
+              >
+                <div>
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      padding: '2px 8px',
+                      borderRadius: '4px',
+                      backgroundColor: 'rgba(37, 99, 235, 0.12)',
+                      color: 'var(--color-primary)',
+                      fontFamily: 'monospace',
+                      fontWeight: 700,
+                    }}
+                  >
+                    CNAME
+                  </span>
+                </div>
+                <div style={{ fontFamily: 'monospace', fontWeight: 600 }}>
+                  {customCname.includes('.') ? customCname.split('.')[0] : 'portal'}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <code style={{ fontSize: '13px', color: 'var(--color-primary)', fontWeight: 700 }}>
+                    console.notifyiq.app
+                  </code>
+                </div>
+                <div style={{ color: 'var(--color-foreground-secondary)', fontSize: '12px' }}>
+                  300 (Auto)
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => handleCopyTarget('console.notifyiq.app')}
+                    style={{ fontSize: '11px', padding: '4px 8px' }}
+                  >
+                    {copiedCnameTarget ? 'Copied!' : 'Copy Target'}
+                  </button>
+                </div>
               </div>
+            </div>
 
-              <div className="form-group">
-                <label className="form-label-styled">Custom Support URL / Email</label>
-                <input
-                  type="text"
-                  className="form-input-styled"
-                  placeholder="https://support.bizeazer.in"
-                  value={customSupportUrl}
-                  onChange={(e) => setCustomSupportUrl(e.target.value)}
-                />
-              </div>
-
-              <div style={{ marginTop: 'var(--space-4)' }}>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleSaveBranding}
-                  disabled={savingBranding}
-                >
-                  <Icon name="check" size={14} />
-                  <span>{savingBranding ? 'Saving...' : 'Save White-Label Branding'}</span>
-                </button>
-              </div>
+            <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)' }}>
+              ✦ Add this CNAME record with your DNS provider (e.g. Cloudflare, GoDaddy, AWS Route 53, Namecheap). Once added, enter your domain below and click <strong>Verify DNS CNAME</strong>.
             </div>
           </div>
 
-          {/* Column 2: Live Agency Portal Mockup */}
-          <div className="section-card" style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <h3 className="section-title" style={{ margin: 0 }}>
-                  <Icon name="globe" className="section-title-icon" style={{ color: brandingAccent }} />
-                  <span>White-Label Client Portal Preview</span>
+          {/* Main Grid: Left Configuration (48%) | Right Live Interactive Mockup (52%) */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.05fr) minmax(0, 1fr)', gap: 'var(--space-6)', alignItems: 'start', width: '100%' }}>
+            
+            {/* Column 1: Domain & Theme Settings */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)' }}>
+              
+              {/* Card 1: Custom Domain Mapping */}
+              <div className="section-card" style={{ width: '100%' }}>
+                <h3 className="section-title">
+                  <Icon name="external-link" className="section-title-icon" style={{ color: brandColor }} />
+                  <span>Domain Registration & Verification</span>
                 </h3>
-                <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', margin: 0 }}>
-                  Live visual demonstration of how your end-clients experience your branded WhatsApp platform.
-                </p>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+                  <div className="form-group">
+                    <label className="form-label-styled">Custom Subdomain / FQDN *</label>
+                    <div style={{ display: 'flex', gap: 'var(--space-3)' }}>
+                      <input
+                        type="text"
+                        className="form-input-styled"
+                        value={customCname}
+                        onChange={(e) => setCustomCname(e.target.value)}
+                        placeholder="e.g. mydomain.console.app or support.bizeazer.in"
+                        style={{ fontFamily: 'monospace', fontSize: '13px' }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={handleVerifyCname}
+                        disabled={verifyingDns}
+                        style={{ whiteSpace: 'nowrap', backgroundColor: brandColor, borderColor: brandColor }}
+                      >
+                        {verifyingDns ? (
+                          <>
+                            <Icon name="spinner" size={14} className="animate-spin" />
+                            <span>Checking DNS...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Icon name="check" size={14} />
+                            <span>Verify CNAME</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <span className="form-hint" style={{ color: dnsStatus === 'verified' ? 'var(--color-success)' : 'var(--text-muted)' }}>
+                      {dnsStatus === 'verified'
+                        ? `✓ CNAME active! Verified pointing to console.notifyiq.app${dnsVerifiedAt ? ` (${dnsVerifiedAt})` : ''}.`
+                        : 'Points your domain traffic to console.notifyiq.app while keeping your domain in the URL bar.'}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <span className="badge badge-primary" style={{ backgroundColor: brandingAccent, color: '#fff', fontSize: '10px' }}>
-                LIVE PREVIEW
-              </span>
+
+              {/* Card 2: Theme & Visual Styling Studio */}
+              <div className="section-card" style={{ width: '100%' }}>
+                <h3 className="section-title">
+                  <Icon name="sliders" className="section-title-icon" style={{ color: brandColor }} />
+                  <span>Application Theme & Appearance Studio</span>
+                </h3>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+                  {/* Primary Color Picker */}
+                  <div className="form-group">
+                    <label className="form-label-styled">Primary Brand Theme Color</label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
+                      <input
+                        type="color"
+                        value={brandColor}
+                        onChange={(e) => handleUpdateBrandColor(e.target.value)}
+                        style={{ width: '44px', height: '44px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '8px' }}
+                      />
+                      <input
+                        type="text"
+                        className="form-input-styled"
+                        value={brandColor}
+                        onChange={(e) => handleUpdateBrandColor(e.target.value)}
+                        style={{ textTransform: 'uppercase', fontFamily: 'monospace', fontWeight: 700 }}
+                      />
+                    </div>
+
+                    {/* Designer Color Swatches */}
+                    <div style={{ display: 'flex', gap: '8px', marginTop: 'var(--space-2)', flexWrap: 'wrap' }}>
+                      {[
+                        { color: '#2563EB', label: 'Trust Blue' },
+                        { color: '#6366F1', label: 'Electric Indigo' },
+                        { color: '#059669', label: 'Emerald Green' },
+                        { color: '#7C3AED', label: 'Vibrant Violet' },
+                        { color: '#EA580C', label: 'Sunset Orange' },
+                        { color: '#E11D48', label: 'Crimson Rose' },
+                        { color: '#0891B2', label: 'Cyan Teal' },
+                        { color: '#334155', label: 'Charcoal Slate' },
+                      ].map((preset) => (
+                        <button
+                          key={preset.color}
+                          type="button"
+                          onClick={() => handleUpdateBrandColor(preset.color)}
+                          style={{
+                            width: '28px',
+                            height: '28px',
+                            borderRadius: '50%',
+                            backgroundColor: preset.color,
+                            border: brandColor.toUpperCase() === preset.color ? '2px solid #fff' : 'none',
+                            outline: brandColor.toUpperCase() === preset.color ? `2px solid ${preset.color}` : 'none',
+                            cursor: 'pointer',
+                            transition: 'transform 0.15s ease',
+                          }}
+                          title={preset.label}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Accent Highlight Color */}
+                  <div className="form-group">
+                    <label className="form-label-styled">Accent / Interactive Highlight Color</label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
+                      <input
+                        type="color"
+                        value={accentColor}
+                        onChange={(e) => handleUpdateAccentColor(e.target.value)}
+                        style={{ width: '44px', height: '44px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: '8px' }}
+                      />
+                      <input
+                        type="text"
+                        className="form-input-styled"
+                        value={accentColor}
+                        onChange={(e) => handleUpdateAccentColor(e.target.value)}
+                        style={{ textTransform: 'uppercase', fontFamily: 'monospace', fontWeight: 700 }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Theme Mode Selector */}
+                  <div className="form-group">
+                    <label className="form-label-styled">Default Theme Mode</label>
+                    <select
+                      className="form-input-styled"
+                      value={themeMode}
+                      onChange={(e) => setThemeMode(e.target.value as any)}
+                    >
+                      <option value="light">Light Mode (Clean White Surfaces)</option>
+                      <option value="dark">Dark Mode (Deep Slate High-Contrast)</option>
+                      <option value="system">System Preference Synchronization</option>
+                    </select>
+                  </div>
+
+                  {/* Portal Brand Name */}
+                  <div className="form-group">
+                    <label className="form-label-styled">Portal Header Brand Name</label>
+                    <input
+                      type="text"
+                      className="form-input-styled"
+                      placeholder="e.g. BizEazer Communications"
+                      value={portalBrandName}
+                      onChange={(e) => setPortalBrandName(e.target.value)}
+                    />
+                    <span className="form-hint">Displayed in browser title bar, login header, and navigation bar.</span>
+                  </div>
+
+                  {/* Custom Logo URL */}
+                  <div className="form-group">
+                    <label className="form-label-styled">Custom Logo Image URL</label>
+                    <input
+                      type="url"
+                      className="form-input-styled"
+                      placeholder="https://yourcompany.com/assets/logo.png"
+                      value={customLogoUrl}
+                      onChange={(e) => setCustomLogoUrl(e.target.value)}
+                    />
+                    <span className="form-hint">Recommended: Transparent PNG or SVG (height 38px to 48px).</span>
+                  </div>
+
+                  {/* Custom Favicon URL */}
+                  <div className="form-group">
+                    <label className="form-label-styled">Custom Browser Favicon URL</label>
+                    <input
+                      type="url"
+                      className="form-input-styled"
+                      placeholder="https://yourcompany.com/favicon.ico"
+                      value={customFaviconUrl}
+                      onChange={(e) => setCustomFaviconUrl(e.target.value)}
+                    />
+                  </div>
+
+                  {/* Custom Support URL */}
+                  <div className="form-group">
+                    <label className="form-label-styled">Support Helpdesk URL or Support Email</label>
+                    <input
+                      type="text"
+                      className="form-input-styled"
+                      placeholder="https://support.bizeazer.in or support@bizeazer.in"
+                      value={customSupportUrl}
+                      onChange={(e) => setCustomSupportUrl(e.target.value)}
+                    />
+                  </div>
+
+                  {/* Custom Copyright */}
+                  <div className="form-group">
+                    <label className="form-label-styled">Footer Copyright Notice</label>
+                    <input
+                      type="text"
+                      className="form-input-styled"
+                      placeholder="e.g. All rights reserved. Proprietary enterprise communications."
+                      value={customCopyrightText}
+                      onChange={(e) => setCustomCopyrightText(e.target.value)}
+                    />
+                  </div>
+
+                  {/* Custom CSS */}
+                  <div className="form-group">
+                    <label className="form-label-styled">Custom CSS Styling Overrides (Optional)</label>
+                    <textarea
+                      rows={3}
+                      className="form-input-styled"
+                      placeholder=".sidebar { border-radius: 12px; } /* Custom CSS applied to white-labeled portal */"
+                      value={customCssCode}
+                      onChange={(e) => setCustomCssCode(e.target.value)}
+                      style={{ fontFamily: 'monospace', fontSize: '12px' }}
+                    />
+                  </div>
+
+                  {/* Save Button */}
+                  <div style={{ marginTop: 'var(--space-2)' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={handleSaveBranding}
+                      disabled={savingBranding}
+                      style={{
+                        width: '100%',
+                        backgroundColor: brandColor,
+                        borderColor: brandColor,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '8px',
+                        padding: '12px 20px',
+                        fontSize: '14px',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {savingBranding ? (
+                        <>
+                          <Icon name="spinner" size={16} className="animate-spin" />
+                          <span>Deploying Branding & Theme...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Icon name="check" size={16} />
+                          <span>Save & Deploy White-Label Branding</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
 
-            {/* Browser Mockup Window */}
-            <div style={{
-              borderRadius: 'var(--radius-lg)',
-              border: '1px solid var(--color-border)',
-              backgroundColor: 'var(--color-surface-secondary)',
-              overflow: 'hidden',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.15)',
-            }}>
-              {/* Browser Address Bar */}
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '8px 12px',
-                backgroundColor: 'var(--color-surface)',
-                borderBottom: '1px solid var(--color-border)',
-              }}>
-                <div style={{ display: 'flex', gap: '5px' }}>
-                  <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#ef4444' }} />
-                  <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#f59e0b' }} />
-                  <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#10b981' }} />
+            {/* Column 2: Live Agency Portal Mockup */}
+            <div className="section-card" style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 'var(--space-4)', position: 'sticky', top: '24px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <h3 className="section-title" style={{ margin: 0 }}>
+                    <Icon name="globe" className="section-title-icon" style={{ color: brandColor }} />
+                    <span>Live White-Label Client Portal Preview</span>
+                  </h3>
+                  <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', margin: 0 }}>
+                    Simulates your end-clients accessing <code>https://{customCname || 'mydomain.console.app'}</code>.
+                  </p>
                 </div>
-                <div style={{
-                  flex: 1,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  backgroundColor: 'var(--color-surface-secondary)',
-                  padding: '3px 10px',
-                  borderRadius: '12px',
-                  fontSize: '11px',
-                  fontFamily: 'monospace',
-                  color: 'var(--color-foreground-secondary)',
-                }}>
-                  <Icon name="shield" size={11} style={{ color: '#10b981' }} />
-                  <span>https://{customCname}</span>
+
+                {/* View Switcher: Dashboard vs Login */}
+                <div style={{ display: 'flex', backgroundColor: 'var(--color-surface-secondary)', borderRadius: '8px', padding: '3px', border: '1px solid var(--color-border)' }}>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMockupView('dashboard')}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      border: 'none',
+                      cursor: 'pointer',
+                      backgroundColor: previewMockupView === 'dashboard' ? brandColor : 'transparent',
+                      color: previewMockupView === 'dashboard' ? '#fff' : 'var(--color-foreground-secondary)',
+                    }}
+                  >
+                    Console View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMockupView('login')}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      border: 'none',
+                      cursor: 'pointer',
+                      backgroundColor: previewMockupView === 'login' ? brandColor : 'transparent',
+                      color: previewMockupView === 'login' ? '#fff' : 'var(--color-foreground-secondary)',
+                    }}
+                  >
+                    Sign-In View
+                  </button>
                 </div>
               </div>
 
-              {/* Portal Content Screen */}
-              <div style={{ padding: 'var(--space-5)', display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-                {/* Branded Topbar */}
-                <div style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  paddingBottom: 'var(--space-3)',
-                  borderBottom: '1px solid var(--color-border)',
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <div style={{
-                      width: '24px',
-                      height: '24px',
-                      borderRadius: '6px',
-                      backgroundColor: brandingAccent,
+              {/* Browser Mockup Window */}
+              <div
+                style={{
+                  borderRadius: 'var(--radius-lg)',
+                  border: '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-surface-secondary)',
+                  overflow: 'hidden',
+                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.12)',
+                }}
+              >
+                {/* Browser Address Bar - Shows actual custom domain */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '8px 12px',
+                    backgroundColor: 'var(--color-surface)',
+                    borderBottom: '1px solid var(--color-border)',
+                  }}
+                >
+                  <div style={{ display: 'flex', gap: '5px' }}>
+                    <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#ef4444' }} />
+                    <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#f59e0b' }} />
+                    <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#10b981' }} />
+                  </div>
+                  <div
+                    style={{
+                      flex: 1,
                       display: 'flex',
                       alignItems: 'center',
-                      justifyContent: 'center',
-                      color: '#fff',
-                      fontSize: '12px',
-                      fontWeight: 800,
-                    }}>
-                      B
-                    </div>
-                    <span style={{ fontWeight: 700, fontSize: 'var(--text-sm)' }}>BizEazer Communications</span>
-                  </div>
-
-                  <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
-                    <span style={{
-                      backgroundColor: brandingAccent,
-                      color: '#fff',
-                      padding: '3px 10px',
+                      gap: '6px',
+                      backgroundColor: 'var(--color-surface-secondary)',
+                      padding: '4px 12px',
                       borderRadius: '12px',
                       fontSize: '11px',
-                      fontWeight: 600,
-                    }}>
-                      Campaigns
-                    </span>
-                    <span style={{
-                      backgroundColor: 'var(--color-surface)',
+                      fontFamily: 'monospace',
+                      color: 'var(--color-foreground)',
                       border: '1px solid var(--color-border)',
-                      padding: '3px 10px',
-                      borderRadius: '12px',
-                      fontSize: '11px',
-                    }}>
-                      Inbox
+                    }}
+                  >
+                    <Icon name="shield" size={11} style={{ color: '#10b981' }} />
+                    <span style={{ fontWeight: 700, color: 'var(--color-foreground)' }}>
+                      https://{customCname || 'mydomain.console.app'}
+                    </span>
+                    <span style={{ color: 'var(--color-foreground-muted)', marginLeft: 'auto', fontSize: '10px' }}>
+                      CNAME Routing Active
                     </span>
                   </div>
                 </div>
 
-                {/* Simulated Mini Stats */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-3)' }}>
-                  <div style={{
-                    padding: 'var(--space-3)',
-                    borderRadius: 'var(--radius-md)',
-                    backgroundColor: 'var(--color-surface)',
-                    border: '1px solid var(--color-border)',
-                  }}>
-                    <div style={{ fontSize: '10px', color: 'var(--color-foreground-muted)' }}>MESSAGES SENT</div>
-                    <div style={{ fontSize: 'var(--text-md)', fontWeight: 700, color: brandingAccent }}>128,400</div>
-                  </div>
-                  <div style={{
-                    padding: 'var(--space-3)',
-                    borderRadius: 'var(--radius-md)',
-                    backgroundColor: 'var(--color-surface)',
-                    border: '1px solid var(--color-border)',
-                  }}>
-                    <div style={{ fontSize: '10px', color: 'var(--color-foreground-muted)' }}>DELIVERY RATE</div>
-                    <div style={{ fontSize: 'var(--text-md)', fontWeight: 700, color: 'var(--color-success)' }}>99.2%</div>
-                  </div>
-                  <div style={{
-                    padding: 'var(--space-3)',
-                    borderRadius: 'var(--radius-md)',
-                    backgroundColor: 'var(--color-surface)',
-                    border: '1px solid var(--color-border)',
-                  }}>
-                    <div style={{ fontSize: '10px', color: 'var(--color-foreground-muted)' }}>AI AUTO-REPLIES</div>
-                    <div style={{ fontSize: 'var(--text-md)', fontWeight: 700, color: brandingAccent }}>14,920</div>
-                  </div>
-                </div>
+                {/* Portal Content Screen */}
+                {previewMockupView === 'dashboard' ? (
+                  /* Dashboard View */
+                  <div style={{ padding: 'var(--space-5)', display: 'flex', flexDirection: 'column', gap: 'var(--space-4)', backgroundColor: 'var(--color-background)' }}>
+                    {/* Branded Topbar */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        paddingBottom: 'var(--space-3)',
+                        borderBottom: '1px solid var(--color-border)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        {customLogoUrl ? (
+                          <img
+                            src={customLogoUrl}
+                            alt="Logo"
+                            style={{ height: '24px', maxWidth: '120px', objectFit: 'contain' }}
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).style.display = 'none';
+                            }}
+                          />
+                        ) : (
+                          <div
+                            style={{
+                              width: '26px',
+                              height: '26px',
+                              borderRadius: '6px',
+                              backgroundColor: brandColor,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              color: '#fff',
+                              fontSize: '12px',
+                              fontWeight: 800,
+                            }}
+                          >
+                            {portalBrandName.charAt(0) || 'B'}
+                          </div>
+                        )}
+                        <span style={{ fontWeight: 700, fontSize: 'var(--text-sm)', color: 'var(--color-foreground)' }}>
+                          {portalBrandName}
+                        </span>
+                      </div>
 
-                <div style={{
-                  fontSize: '11px',
-                  color: 'var(--color-foreground-muted)',
-                  textAlign: 'center',
-                  paddingTop: 'var(--space-2)',
-                }}>
-                  Powered by {customCname} • Zero NotifyIQ branding visible to clients
-                </div>
+                      <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
+                        <span
+                          style={{
+                            backgroundColor: brandColor,
+                            color: '#fff',
+                            padding: '3px 10px',
+                            borderRadius: '12px',
+                            fontSize: '11px',
+                            fontWeight: 600,
+                          }}
+                        >
+                          Campaigns
+                        </span>
+                        <span
+                          style={{
+                            backgroundColor: 'var(--color-surface)',
+                            border: '1px solid var(--color-border)',
+                            padding: '3px 10px',
+                            borderRadius: '12px',
+                            fontSize: '11px',
+                            color: 'var(--color-foreground)',
+                          }}
+                        >
+                          Inbox
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Simulated Mini Stats */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-3)' }}>
+                      <div
+                        style={{
+                          padding: 'var(--space-3)',
+                          borderRadius: 'var(--radius-md)',
+                          backgroundColor: 'var(--color-surface)',
+                          border: '1px solid var(--color-border)',
+                        }}
+                      >
+                        <div style={{ fontSize: '10px', color: 'var(--color-foreground-muted)' }}>MESSAGES SENT</div>
+                        <div style={{ fontSize: 'var(--text-md)', fontWeight: 700, color: brandColor }}>128,400</div>
+                      </div>
+                      <div
+                        style={{
+                          padding: 'var(--space-3)',
+                          borderRadius: 'var(--radius-md)',
+                          backgroundColor: 'var(--color-surface)',
+                          border: '1px solid var(--color-border)',
+                        }}
+                      >
+                        <div style={{ fontSize: '10px', color: 'var(--color-foreground-muted)' }}>DELIVERY RATE</div>
+                        <div style={{ fontSize: 'var(--text-md)', fontWeight: 700, color: 'var(--color-success)' }}>99.2%</div>
+                      </div>
+                      <div
+                        style={{
+                          padding: 'var(--space-3)',
+                          borderRadius: 'var(--radius-md)',
+                          backgroundColor: 'var(--color-surface)',
+                          border: '1px solid var(--color-border)',
+                        }}
+                      >
+                        <div style={{ fontSize: '10px', color: 'var(--color-foreground-muted)' }}>ACTIVE AGENTS</div>
+                        <div style={{ fontSize: 'var(--text-md)', fontWeight: 700, color: accentColor }}>12 Staff</div>
+                      </div>
+                    </div>
+
+                    {/* Footer */}
+                    <div
+                      style={{
+                        fontSize: '11px',
+                        color: 'var(--color-foreground-muted)',
+                        textAlign: 'center',
+                        paddingTop: 'var(--space-2)',
+                        borderTop: '1px dashed var(--color-border)',
+                      }}
+                    >
+                      &copy; {new Date().getFullYear()} {portalBrandName}. {customCopyrightText} • Zero NotifyIQ branding visible
+                    </div>
+                  </div>
+                ) : (
+                  /* Client Login Screen View */
+                  <div
+                    style={{
+                      padding: '32px 24px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: 'var(--color-background)',
+                      minHeight: '260px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: '100%',
+                        maxWidth: '280px',
+                        padding: '20px',
+                        backgroundColor: 'var(--color-surface)',
+                        borderRadius: '12px',
+                        border: '1px solid var(--color-border)',
+                        boxShadow: '0 4px 12px rgba(0,0,0,0.06)',
+                        textAlign: 'center',
+                      }}
+                    >
+                      {customLogoUrl ? (
+                        <img
+                          src={customLogoUrl}
+                          alt="Logo"
+                          style={{ height: '32px', margin: '0 auto 10px', objectFit: 'contain' }}
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).style.display = 'none';
+                          }}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            width: '36px',
+                            height: '36px',
+                            borderRadius: '8px',
+                            backgroundColor: brandColor,
+                            color: '#fff',
+                            fontWeight: 800,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            margin: '0 auto 10px',
+                          }}
+                        >
+                          {portalBrandName.charAt(0) || 'B'}
+                        </div>
+                      )}
+                      <div style={{ fontSize: '13px', fontWeight: 800, color: 'var(--color-foreground)' }}>
+                        Sign in to {portalBrandName}
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', margin: '4px 0 12px' }}>
+                        Enterprise WhatsApp Platform
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
+                        <div style={{ height: '28px', borderRadius: '6px', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface-secondary)', padding: '0 8px', fontSize: '11px', display: 'flex', alignItems: 'center', color: 'var(--color-foreground-muted)' }}>
+                          user@{customCname.includes('.') ? customCname.split('.')[0] : 'company'}.com
+                        </div>
+                        <div style={{ height: '28px', borderRadius: '6px', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface-secondary)', padding: '0 8px', fontSize: '11px', display: 'flex', alignItems: 'center', color: 'var(--color-foreground-muted)' }}>
+                          ••••••••••••
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        style={{
+                          width: '100%',
+                          padding: '7px',
+                          borderRadius: '6px',
+                          border: 'none',
+                          backgroundColor: brandColor,
+                          color: '#fff',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Sign In
+                      </button>
+                    </div>
+
+                    <div style={{ fontSize: '10px', color: 'var(--color-foreground-muted)', marginTop: '12px' }}>
+                      Hosted on {customCname}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

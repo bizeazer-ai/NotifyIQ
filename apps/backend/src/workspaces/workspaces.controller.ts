@@ -43,15 +43,11 @@ export class WorkspacesController {
     @Body() dto: UpdateBrandingDto,
   ) {
     const workspaceId = req.workspaceId as string;
-    const workspace = await this.workspacesService.updateWhitelabelBranding(workspaceId, dto);
+    await this.workspacesService.updateWhitelabelBranding(workspaceId, dto);
+    const branding = await this.workspacesService.resolveBranding(workspaceId);
     return {
       message: 'Whitelabel branding settings updated successfully',
-      data: {
-        logoUrl: workspace.whitelabel?.logoUrl,
-        brandColor: workspace.whitelabel?.brandColor,
-        customCss: workspace.whitelabel?.customCss,
-        customDomain: workspace.whitelabel?.customDomain,
-      },
+      data: branding,
     };
   }
 

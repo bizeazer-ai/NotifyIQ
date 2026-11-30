@@ -12,4 +12,13 @@ export class LoginDto {
   @IsString()
   @IsOptional()
   passwordLegacy?: string;
+
+  @IsString()
+  @IsOptional()
+  workspaceId?: string;
+
+  
+  @IsString()
+  @IsOptional()
+  workspaceSlug?: string;
 }

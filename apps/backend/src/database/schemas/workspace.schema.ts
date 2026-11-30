@@ -160,19 +160,37 @@ export class Workspace {
   @Prop({
     type: {
       parentAgencyId: { type: MongooseSchema.Types.ObjectId, ref: 'Workspace', default: null },
-      customDomain: { type: String, default: null },
+      customDomain: { type: String, default: null, trim: true, lowercase: true },
+      cnameTarget: { type: String, default: 'console.notifyiq.app' },
+      domainStatus: { type: String, enum: ['unconfigured', 'pending', 'verified', 'failed'], default: 'unconfigured' },
+      domainVerifiedAt: { type: Date, default: null },
+      brandName: { type: String, default: null },
       logoUrl: { type: String, default: null },
+      faviconUrl: { type: String, default: null },
       brandColor: { type: String, default: null },
+      accentColor: { type: String, default: null },
+      themeMode: { type: String, enum: ['light', 'dark', 'system'], default: 'light' },
       customCss: { type: String, default: null },
+      supportUrl: { type: String, default: null },
+      copyrightText: { type: String, default: null },
     },
     default: null,
   })
   whitelabel: {
     parentAgencyId?: string | MongooseSchema.Types.ObjectId;
     customDomain?: string;
+    cnameTarget?: string;
+    domainStatus?: 'unconfigured' | 'pending' | 'verified' | 'failed';
+    domainVerifiedAt?: Date | null;
+    brandName?: string;
     logoUrl?: string;
+    faviconUrl?: string;
     brandColor?: string;
+    accentColor?: string;
+    themeMode?: 'light' | 'dark' | 'system';
     customCss?: string;
+    supportUrl?: string;
+    copyrightText?: string;
   } | null;
 
   // Compliance settings (DPDP / GDPR)

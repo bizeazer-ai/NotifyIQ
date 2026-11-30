@@ -37,7 +37,7 @@ export class AuthService implements OnModuleInit {
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     @InjectModel(AuditLog.name) private readonly auditLogModel: Model<AuditLogDocument>,
     private readonly emailService: EmailService,
-  ) {}
+  ) { }
 
   onModuleInit() {
     if (!env.JWT_SECRET || env.JWT_SECRET.trim() === '') {
@@ -271,14 +271,13 @@ export class AuthService implements OnModuleInit {
   }
 
   async login(
-    dto: LoginPayload & { workspaceId?: string; workspaceSlug?: string },
+    dto: LoginPayload,
   ): Promise<{ token: string; user: any; workspace: any }> {
     const emailLower = dto.email.toLowerCase().trim();
     const rawPassword = dto.password || dto.passwordLegacy || '';
 
     // 1. Find User by Email (workspace-aware to prevent multi-tenant login collisions)
     let user: UserDocument | null = null;
-
     if (dto.workspaceId) {
       user = await this.userModel.findOne({ email: emailLower, workspaceId: dto.workspaceId });
     } else if (dto.workspaceSlug) {
@@ -288,6 +287,7 @@ export class AuthService implements OnModuleInit {
       }
     } else {
       // Find all matching accounts for this email across workspaces
+
       const candidates = (await (this.userModel as any).find?.({ email: emailLower })) || [];
       if (candidates.length === 1) {
         user = candidates[0];
@@ -405,12 +405,12 @@ export class AuthService implements OnModuleInit {
       createdAt: (user as any).createdAt,
       workspace: workspace
         ? {
-            id: workspace._id.toString(),
-            name: workspace.name,
-            slug: workspace.slug,
-            plan: workspace.plan,
-            currency: workspace.currency,
-          }
+          id: workspace._id.toString(),
+          name: workspace.name,
+          slug: workspace.slug,
+          plan: workspace.plan,
+          currency: workspace.currency,
+        }
         : null,
     };
   }

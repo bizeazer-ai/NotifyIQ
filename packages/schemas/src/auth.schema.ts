@@ -16,6 +16,8 @@ export const LoginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1).optional(),
   passwordLegacy: z.string().optional(),
+  workspaceId: z.string().optional(),
+  workspaceSlug: z.string().optional()
 });
 
 export type LoginPayload = z.infer<typeof LoginSchema>;

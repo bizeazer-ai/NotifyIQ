@@ -7,6 +7,7 @@ import { useSocket } from '../../app/SocketProvider';
 import { useTranslation, type LanguageCode } from '../../i18n';
 import { Icon } from '../ui/Icon';
 import GlobalSearchDialog from '../common/GlobalSearchDialog';
+import { useWhiteLabel } from '../../app/WhiteLabelProvider';
 
 export default function DashboardLayout() {
   const navigate = useNavigate();
@@ -14,6 +15,7 @@ export default function DashboardLayout() {
   const dispatch = useAppDispatch();
   const { isConnected } = useSocket();
   const { t, lang, changeLanguage } = useTranslation();
+  const { branding, isWhiteLabeled } = useWhiteLabel();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Submenu expansion states
@@ -76,14 +78,30 @@ export default function DashboardLayout() {
       {/* Sidebar Navigation */}
       <aside className={`sidebar ${mobileMenuOpen ? 'mobile-open' : ''}`}>
         <div className="brand-section" style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px' }}>
-          <img
-            src="/logos/NotifyIQ-white.svg"
-            alt="NotifyIQ"
-            style={{ height: '38px', maxWidth: '170px', objectFit: 'contain' }}
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).src = '/logos/NotifyIQ-white.png';
-            }}
-          />
+          {branding.logoUrl ? (
+            <img
+              src={branding.logoUrl}
+              alt={branding.brandName || 'Portal Logo'}
+              style={{ height: '38px', maxWidth: '170px', objectFit: 'contain' }}
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).src = '/logos/NotifyIQ-white.svg';
+              }}
+            />
+          ) : (
+            <img
+              src="/logos/NotifyIQ-white.svg"
+              alt="NotifyIQ"
+              style={{ height: '38px', maxWidth: '170px', objectFit: 'contain' }}
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).src = '/logos/NotifyIQ-white.png';
+              }}
+            />
+          )}
+          {isWhiteLabeled && branding.brandName && branding.brandName !== 'NotifyIQ' && (
+            <span style={{ fontSize: '13px', fontWeight: 700, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {branding.brandName}
+            </span>
+          )}
         </div>
 
         <div className="workspace-badge">
