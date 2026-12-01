@@ -84,46 +84,65 @@ export class MetaService {
   /**
    * Meta Embedded Signup OAuth Callback Exchange
    */
-  async handleEmbeddedSignupCallback(workspaceId: string, code: string, userId?: string) {
+  async handleEmbeddedSignupCallback(
+    workspaceId: string,
+    code: string,
+    userId?: string,
+    sessionWabaId?: string,
+    sessionPhoneNumberId?: string,
+  ) {
     const isMock = process.env.MOCK_SERVICES === 'true';
+    if (!isMock && (!code || !code.trim())) {
+      throw new BadRequestException('Meta authorization code is required.');
+    }
+
     let permanentToken = `mock_perm_token_${crypto.randomBytes(12).toString('hex')}`;
-    let phoneNumberId = `mock_phone_id_${Date.now()}`;
-    let businessAccountId = `mock_waba_id_${Date.now()}`;
-    console.log("[META SERVICE] handleEmbeddedSignupCallback", isMock, workspaceId, code, userId);
+    let phoneNumberId = sessionPhoneNumberId || `mock_phone_id_${Date.now()}`;
+    let businessAccountId = sessionWabaId || `mock_waba_id_${Date.now()}`;
 
     if (!isMock && env.META_APP_ID && env.META_APP_SECRET) {
       try {
-        this.logger.log('[MetaService] Exchanging Embedded Signup code for permanent token...');
+        this.logger.log('[MetaService] Exchanging Embedded Signup code for system user token...');
 
-        // 1. Exchange authorization code for system user token
-        const exchangeUrl = `https://graph.facebook.com/v20.0/oauth/access_token?client_id=${env.META_APP_ID}&client_secret=${env.META_APP_SECRET}&code=${code}`;
-        const res = await this.metaFetch(exchangeUrl);
+        // 1. Exchange authorization code for system user token (POST form body avoids query-string leakage)
+        const tokenParams = new URLSearchParams({
+          client_id: env.META_APP_ID,
+          client_secret: env.META_APP_SECRET,
+          code: code.trim(),
+        });
+        const res = await this.metaFetch('https://graph.facebook.com/v20.0/oauth/access_token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: tokenParams.toString(),
+        });
         const data = (await res.json()) as any;
 
         if (!res.ok || !data.access_token) {
-          throw new BadRequestException(data.error?.message || 'Failed to exchange Meta authorization code');
+          throw new BadRequestException(
+            data.error?.message || 'Failed to exchange Meta authorization code. Ensure META_APP_ID and META_APP_SECRET match your Embedded Signup app.',
+          );
         }
 
         permanentToken = data.access_token;
 
-        console.log("[RECEIVED PERMANENT TOKEN] ", permanentToken);
+        // 2. Resolve WABA ID (prefer sessionInfoVersion v3 postMessage waba_id if present, otherwise inspect token scopes)
+        if (!sessionWabaId) {
+          const debugUrl = `https://graph.facebook.com/v20.0/debug_token?input_token=${permanentToken}&access_token=${env.META_APP_ID}|${env.META_APP_SECRET}`;
+          const debugRes = await this.metaFetch(debugUrl);
+          const debugData = (await debugRes.json()) as any;
 
-        // 2. Query attached WABA assets
-        const debugUrl = `https://graph.facebook.com/v20.0/debug_token?input_token=${permanentToken}&access_token=${env.META_APP_ID}|${env.META_APP_SECRET}`;
-        const debugRes = await this.metaFetch(debugUrl);
-        const debugData = (await debugRes.json()) as any;
-
-        if (debugData.data?.granular_scopes) {
-          const wabaScope = debugData.data.granular_scopes.find((s: any) => s.scope === 'whatsapp_business_management');
-          if (wabaScope?.target_ids?.[0]) {
-            businessAccountId = wabaScope.target_ids[0];
+          if (debugData.data?.granular_scopes) {
+            const wabaScope = debugData.data.granular_scopes.find(
+              (s: any) => s.scope === 'whatsapp_business_management',
+            );
+            if (wabaScope?.target_ids?.[0]) {
+              businessAccountId = wabaScope.target_ids[0];
+            }
           }
         }
 
-        console.log("[BUSINESS ACCOUNT ID]", businessAccountId);
-
-        // 3. Query phone numbers list attached to WABA and default to first available
-        if (businessAccountId && !businessAccountId.startsWith('mock_')) {
+        // 3. Query phone numbers attached to WABA if phone_number_id was not captured via WA_EMBEDDED_SIGNUP
+        if (!sessionPhoneNumberId && businessAccountId && !businessAccountId.startsWith('mock_')) {
           const phoneUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/phone_numbers?access_token=${permanentToken}`;
           const phoneRes = await this.metaFetch(phoneUrl);
           const phoneData = (await phoneRes.json()) as any;
@@ -133,12 +152,17 @@ export class MetaService {
           }
         }
       } catch (err: any) {
-        console.error(err);
         this.logger.error(`[MetaService] Embedded signup exchange failed: ${err.message}`);
+        throw err instanceof BadRequestException
+          ? err
+          : new BadRequestException(err?.message || 'Meta Embedded Signup code exchange failed');
       }
     }
 
-    return this.connectWaba({ workspaceId, accessToken: permanentToken, phoneNumberId, businessAccountId }, userId);
+    return this.connectWaba(
+      { workspaceId, accessToken: permanentToken, phoneNumberId, businessAccountId },
+      userId,
+    );
   }
 
   async connectWaba(dto: ConnectWabaDto, userId?: string): Promise<{ success: boolean; webhookSecret: string }> {
@@ -159,11 +183,13 @@ export class MetaService {
           permanentToken = data.access_token;
         }
 
-        const subscribeUrl = `https://graph.facebook.com/v20.0/${dto.phoneNumberId}/subscribed_apps`;
-        await this.metaFetch(subscribeUrl, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${permanentToken}`, 'Content-Type': 'application/json' },
-        });
+        if (dto.businessAccountId && !dto.businessAccountId.startsWith('mock_')) {
+          const subscribeWabaUrl = `https://graph.facebook.com/v20.0/${dto.businessAccountId}/subscribed_apps`;
+          await this.metaFetch(subscribeWabaUrl, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${permanentToken}`, 'Content-Type': 'application/json' },
+          });
+        }
       } catch (err: any) {
         this.logger.error(`[MetaService] Error during Meta Graph API integration: ${err.message}`);
       }

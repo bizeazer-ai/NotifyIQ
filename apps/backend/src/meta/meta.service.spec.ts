@@ -143,4 +143,36 @@ describe('MetaService', () => {
       expect(mockAuditLogModel.create).toHaveBeenCalled();
     });
   });
+
+  describe('handleEmbeddedSignupCallback', () => {
+    it('should prefer session WABA ID and phone number ID from WA_EMBEDDED_SIGNUP when provided', async () => {
+      const result = await service.handleEmbeddedSignupCallback(
+        'ws_123',
+        'auth_code_123',
+        'user_1',
+        'waba_session_999',
+        'phone_session_888',
+      );
+
+      expect(result.success).toBe(true);
+      expect(mockWorkspace.waba.businessAccountId).toBe('waba_session_999');
+      expect(mockWorkspace.waba.phoneNumberId).toBe('phone_session_888');
+      expect(mockAuditLogModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'waba.connect',
+          details: expect.objectContaining({
+            businessAccountId: 'waba_session_999',
+            phoneNumberId: 'phone_session_888',
+          }),
+        }),
+      );
+    });
+
+    it('should throw BadRequestException if code is missing in non-mock mode', async () => {
+      process.env.MOCK_SERVICES = 'false';
+      await expect(service.handleEmbeddedSignupCallback('ws_123', '')).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+  });
 });

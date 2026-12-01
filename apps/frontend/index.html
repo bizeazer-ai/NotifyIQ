@@ -10,15 +10,20 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <script>
     window.fbAsyncInit = function () {
+      var metaAppId = '%VITE_META_APP_ID%';
+      if (!metaAppId || metaAppId.indexOf('VITE_META_APP_ID') !== -1) {
+        metaAppId = '1828361721642091';
+      }
       FB.init({
-        appId: `1115775421400639`,
+        appId: metaAppId,
+        autoLogAppEvents: true,
         cookie: true,
         xfbml: true,
         version: 'v24.0'
       });
+      window.__fbInitializedAppId = metaAppId;
 
       FB.AppEvents.logPageView();
-
     };
 
     (function (d, s, id) {

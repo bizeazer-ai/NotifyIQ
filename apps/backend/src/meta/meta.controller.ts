@@ -49,12 +49,18 @@ export class MetaController {
   @UseGuards(AuthGuard, WorkspaceGuard)
   async handleEmbeddedSignupCallback(
     @Req() req: AuthenticatedRequest,
-    @Body('code') code: string,
+    @Body() body: { code: string; wabaId?: string; phoneNumberId?: string },
   ) {
     const workspaceId = req.workspaceId as string;
     const userId = req.user?.userId;
 
-    const result = await this.metaService.handleEmbeddedSignupCallback(workspaceId, code, userId);
+    const result = await this.metaService.handleEmbeddedSignupCallback(
+      workspaceId,
+      body.code,
+      userId,
+      body.wabaId,
+      body.phoneNumberId,
+    );
     return {
       message: 'Meta Embedded Signup completed successfully',
       data: result,
