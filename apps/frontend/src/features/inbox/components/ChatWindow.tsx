@@ -959,9 +959,9 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                         boxShadow: '0 1px 2px rgba(0,0,0,0.05)',
                         fontSize: '13.5px',
                         lineHeight: '1.45',
-                        wordBreak: 'break-word',
-                        overflowWrap: 'anywhere',
-                        wordWrap: 'break-word',
+                        wordBreak: 'auto-phrase',
+                        overflowWrap: 'normal',
+                        // wordWrap: '',
                         boxSizing: 'border-box',
                       }}
                     >
@@ -995,7 +995,7 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                             </a>
                           )}
                           {msg.body && msg.body !== '[Image]' && (
-                            <div style={{ fontSize: '13.5px', wordBreak: 'break-word', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
+                            <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'normal', whiteSpace: 'pre-wrap' }}>
                               {msg.body}
                             </div>
                           )}
@@ -1011,7 +1011,7 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                             />
                           )}
                           {msg.body && msg.body !== '[Video]' && (
-                            <div style={{ fontSize: '13.5px', wordBreak: 'break-word', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
+                            <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'normal', whiteSpace: 'pre-wrap' }}>
                               {msg.body}
                             </div>
                           )}
@@ -1055,13 +1055,13 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                               style={{ width: '100%', maxHeight: '200px', objectFit: 'cover', borderRadius: '6px', marginBottom: '8px' }}
                             />
                           )}
-                          <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+                          <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'normal' }}>
                             {renderTemplateMessageBody(msg.body, wabaTemplates)}
                           </div>
                         </div>
                       ) : (
                         /* 6. Standard Text Message (with full break-word wrapping) */
-                        <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowWrap: 'anywhere', wordWrap: 'break-word' }}>
+                        <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'normal' }}>
                           {msg.body}
                         </div>
                       )}
