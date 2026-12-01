@@ -11,6 +11,7 @@ import { encrypt, decrypt } from '../lib/utils/encryption.js';
 import {
   ConnectWabaDto,
   RegisterPhoneNumberDto,
+  RegisterCloudPhoneDto,
   WabaProfileDto,
   CreateTemplateDto,
   TemplateButtonDto,
@@ -26,6 +27,10 @@ export class MetaService {
     @InjectModel(AuditLog.name) private readonly auditLogModel: Model<AuditLogDocument>,
     @InjectModel(MetaApiLog.name) private readonly metaApiLogModel: Model<MetaApiLogDocument>,
   ) { }
+
+  private getMetaApiVersion(): string {
+    return process.env.META_API_VERSION || 'v20.0';
+  }
 
   /**
    * Persists Meta Graph API Request & Response details into MongoDB
@@ -90,12 +95,14 @@ export class MetaService {
     userId?: string,
     sessionWabaId?: string,
     sessionPhoneNumberId?: string,
+    pin?: string,
   ) {
     const isMock = process.env.MOCK_SERVICES === 'true';
     if (!isMock && (!code || !code.trim())) {
       throw new BadRequestException('Meta authorization code is required.');
     }
 
+    const version = this.getMetaApiVersion();
     let permanentToken = `mock_perm_token_${crypto.randomBytes(12).toString('hex')}`;
     let phoneNumberId = sessionPhoneNumberId || `mock_phone_id_${Date.now()}`;
     let businessAccountId = sessionWabaId || `mock_waba_id_${Date.now()}`;
@@ -110,7 +117,7 @@ export class MetaService {
           client_secret: env.META_APP_SECRET,
           code: code.trim(),
         });
-        const res = await this.metaFetch('https://graph.facebook.com/v20.0/oauth/access_token', {
+        const res = await this.metaFetch(`https://graph.facebook.com/${version}/oauth/access_token`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: tokenParams.toString(),
@@ -127,7 +134,7 @@ export class MetaService {
 
         // 2. Resolve WABA ID (prefer sessionInfoVersion v3 postMessage waba_id if present, otherwise inspect token scopes)
         if (!sessionWabaId) {
-          const debugUrl = `https://graph.facebook.com/v20.0/debug_token?input_token=${permanentToken}&access_token=${env.META_APP_ID}|${env.META_APP_SECRET}`;
+          const debugUrl = `https://graph.facebook.com/${version}/debug_token?input_token=${permanentToken}&access_token=${env.META_APP_ID}|${env.META_APP_SECRET}`;
           const debugRes = await this.metaFetch(debugUrl);
           const debugData = (await debugRes.json()) as any;
 
@@ -143,7 +150,7 @@ export class MetaService {
 
         // 3. Query phone numbers attached to WABA if phone_number_id was not captured via WA_EMBEDDED_SIGNUP
         if (!sessionPhoneNumberId && businessAccountId && !businessAccountId.startsWith('mock_')) {
-          const phoneUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/phone_numbers?access_token=${permanentToken}`;
+          const phoneUrl = `https://graph.facebook.com/${version}/${businessAccountId}/phone_numbers?access_token=${permanentToken}`;
           const phoneRes = await this.metaFetch(phoneUrl);
           const phoneData = (await phoneRes.json()) as any;
           if (phoneRes.ok && phoneData.data && phoneData.data.length > 0) {
@@ -160,13 +167,30 @@ export class MetaService {
     }
 
     return this.connectWaba(
-      { workspaceId, accessToken: permanentToken, phoneNumberId, businessAccountId },
+      {
+        workspaceId,
+        accessToken: permanentToken,
+        phoneNumberId,
+        businessAccountId,
+        ...(pin ? { pin } : {}),
+      },
       userId,
     );
   }
 
-  async connectWaba(dto: ConnectWabaDto, userId?: string): Promise<{ success: boolean; webhookSecret: string }> {
+  async connectWaba(
+    dto: ConnectWabaDto,
+    userId?: string,
+  ): Promise<{
+    success: boolean;
+    webhookSecret: string;
+    cloudRegistered: boolean;
+    cloudRegistrationRequired: boolean;
+    cloudRegistrationError?: string;
+    phoneNumberId?: string;
+  }> {
     const isMock = process.env.MOCK_SERVICES === 'true';
+    const version = this.getMetaApiVersion();
     let permanentToken = dto.accessToken;
     let webhookSecret = crypto.randomBytes(24).toString('hex');
 
@@ -175,7 +199,7 @@ export class MetaService {
         const appId = env.META_APP_ID;
         const appSecret = env.META_APP_SECRET;
 
-        const exchangeUrl = `https://graph.facebook.com/v20.0/oauth/access_token?grant_type=fb_exchange_token&client_id=${appId}&client_secret=${appSecret}&fb_exchange_token=${dto.accessToken}`;
+        const exchangeUrl = `https://graph.facebook.com/${version}/oauth/access_token?grant_type=fb_exchange_token&client_id=${appId}&client_secret=${appSecret}&fb_exchange_token=${dto.accessToken}`;
         const response = await this.metaFetch(exchangeUrl);
         const data = (await response.json()) as any;
 
@@ -184,7 +208,7 @@ export class MetaService {
         }
 
         if (dto.businessAccountId && !dto.businessAccountId.startsWith('mock_')) {
-          const subscribeWabaUrl = `https://graph.facebook.com/v20.0/${dto.businessAccountId}/subscribed_apps`;
+          const subscribeWabaUrl = `https://graph.facebook.com/${version}/${dto.businessAccountId}/subscribed_apps`;
           await this.metaFetch(subscribeWabaUrl, {
             method: 'POST',
             headers: { Authorization: `Bearer ${permanentToken}`, 'Content-Type': 'application/json' },
@@ -225,7 +249,35 @@ export class MetaService {
       details: { phoneNumberId: dto.phoneNumberId, businessAccountId: dto.businessAccountId, isMock },
     });
 
-    return { success: true, webhookSecret };
+    // Register phone number on WhatsApp Cloud API (POST /{version}/{phoneNumberId}/register) if PIN provided
+    let cloudRegistered = false;
+    let cloudRegistrationError: string | undefined;
+
+    if (dto.pin && dto.phoneNumberId) {
+      try {
+        await this.registerPhoneNumberToCloud(
+          dto.workspaceId,
+          dto.phoneNumberId,
+          { pin: dto.pin },
+          userId,
+        );
+        cloudRegistered = true;
+      } catch (err: any) {
+        cloudRegistrationError = err?.message || 'Cloud phone registration failed';
+        this.logger.warn(
+          `[MetaService] WABA connected, but automatic Cloud API /register failed for ${dto.phoneNumberId}: ${cloudRegistrationError}`,
+        );
+      }
+    }
+
+    return {
+      success: true,
+      webhookSecret,
+      cloudRegistered,
+      cloudRegistrationRequired: !cloudRegistered,
+      ...(cloudRegistrationError ? { cloudRegistrationError } : {}),
+      phoneNumberId: dto.phoneNumberId,
+    };
   }
 
   /**
@@ -519,7 +571,7 @@ export class MetaService {
       this.logger.warn(`[MetaService] Failed fetching templates from Meta: ${err.message}`);
     }
 
-    return MetaService.DEFAULT_APPROVED_TEMPLATES;
+    return [];
   }
 
   /**
@@ -724,10 +776,11 @@ export class MetaService {
 
     const token = this.getDecryptedToken(workspace);
     const wabaId = workspace.waba.businessAccountId;
+    const version = this.getMetaApiVersion();
 
     if (!wabaId.startsWith('mock_')) {
       try {
-        const url = `https://graph.facebook.com/v20.0/${wabaId}/phone_numbers?access_token=${token}`;
+        const url = `https://graph.facebook.com/${version}/${wabaId}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type&access_token=${token}`;
         const res = await this.metaFetch(url);
         const data = (await res.json()) as any;
 
@@ -738,6 +791,8 @@ export class MetaService {
             verified_name: p.verified_name || 'WhatsApp Business Number',
             quality_rating: p.quality_rating || 'GREEN',
             code_verification_status: p.code_verification_status || 'VERIFIED',
+            status: p.status || 'PENDING',
+            platform_type: p.platform_type || 'CLOUD_API',
           }));
         }
       } catch (err: any) {
@@ -754,6 +809,8 @@ export class MetaService {
           verified_name: workspace.name || 'WABA Line',
           quality_rating: 'GREEN',
           code_verification_status: 'VERIFIED',
+          status: 'PENDING',
+          platform_type: 'CLOUD_API',
         },
       ];
     }
@@ -897,7 +954,151 @@ export class MetaService {
       details: { phoneNumberId: newPhoneId, phoneNumber: dto.phoneNumber, displayName: dto.displayName },
     });
 
-    return { success: true, phoneNumberId: newPhoneId, displayPhoneNumber: dto.phoneNumber, verifiedName: dto.displayName };
+    let cloudRegistered = false;
+    if (dto.pin) {
+      await this.registerPhoneNumberToCloud(
+        workspaceId,
+        newPhoneId,
+        { pin: dto.pin },
+        userId,
+      );
+      cloudRegistered = true;
+    }
+
+    return {
+      success: true,
+      phoneNumberId: newPhoneId,
+      displayPhoneNumber: dto.phoneNumber,
+      verifiedName: dto.displayName,
+      cloudRegistered,
+    };
+  }
+
+  /**
+   * Register an existing WABA phone number on WhatsApp Cloud API via:
+   * POST https://graph.facebook.com/{version}/{phoneNumberId}/register
+   */
+  async registerPhoneNumberToCloud(
+    workspaceId: string,
+    phoneNumberId: string,
+    dto: RegisterCloudPhoneDto,
+    userId?: string,
+  ): Promise<{ success: boolean; phoneNumberId: string; status: string }> {
+    if (!phoneNumberId || !phoneNumberId.trim()) {
+      throw new BadRequestException('Phone Number ID is required for Cloud API registration');
+    }
+
+    if (!dto?.pin || !/^\d{6}$/.test(dto.pin)) {
+      throw new BadRequestException('A valid 6-digit two-step verification PIN is required');
+    }
+
+    const workspace = await this.workspaceModel.findById(workspaceId);
+    if (!workspace || !workspace.waba || !workspace.waba.businessAccountId) {
+      throw new BadRequestException('WABA is not connected to this workspace');
+    }
+
+    const token = this.getDecryptedToken(workspace);
+    const wabaId = workspace.waba.businessAccountId;
+    const isMock = process.env.MOCK_SERVICES === 'true';
+    const version = this.getMetaApiVersion();
+    const url = `https://graph.facebook.com/${version}/${phoneNumberId}/register`;
+
+    const requestBody = {
+      messaging_product: 'whatsapp',
+      pin: dto.pin,
+    };
+
+    const sanitizedAuditPayload = {
+      ...requestBody,
+      pin: '******',
+    };
+
+    if (!isMock && token && !phoneNumberId.startsWith('mock_')) {
+      let resStatus = 500;
+      let resData: any = null;
+      try {
+        const res = await this.metaFetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(requestBody),
+        });
+        resStatus = res.status;
+        resData = (await res.json()) as any;
+
+        await this.logMetaApiCall({
+          workspaceId,
+          userId,
+          businessAccountId: wabaId,
+          phoneNumberId,
+          endpointUrl: url,
+          httpMethod: 'POST',
+          requestPayload: sanitizedAuditPayload,
+          responseStatus: resStatus,
+          responseData: resData,
+          errorMessage: !res.ok || resData?.error ? resData?.error?.message || 'Meta Cloud register failed' : undefined,
+        });
+
+        if (!res.ok || resData?.error) {
+          throw new BadRequestException(
+            resData?.error?.message || `Failed to register phone number on WhatsApp Cloud API (${resStatus})`,
+          );
+        }
+      } catch (err: any) {
+        if (err instanceof BadRequestException) throw err;
+        this.logger.error(`[MetaService] Error calling ${url}: ${err.message}`);
+        await this.logMetaApiCall({
+          workspaceId,
+          userId,
+          businessAccountId: wabaId,
+          phoneNumberId,
+          endpointUrl: url,
+          httpMethod: 'POST',
+          requestPayload: sanitizedAuditPayload,
+          responseStatus: resStatus,
+          errorMessage: err.message,
+        });
+        throw new BadRequestException(`WhatsApp Cloud registration failed: ${err.message}`);
+      }
+    } else {
+      await this.logMetaApiCall({
+        workspaceId,
+        userId,
+        businessAccountId: wabaId,
+        phoneNumberId,
+        endpointUrl: `${url} (MOCK)`,
+        httpMethod: 'POST',
+        requestPayload: sanitizedAuditPayload,
+        responseStatus: 200,
+        responseData: { success: true },
+      });
+    }
+
+    // Ensure registered phone number is set as active if none selected
+    if (!workspace.waba.phoneNumberId) {
+      workspace.waba.phoneNumberId = phoneNumberId;
+      await workspace.save();
+    }
+
+    await this.auditLogModel.create({
+      workspaceId: workspace._id.toString(),
+      userId: userId || null,
+      action: 'waba.register_phone_cloud',
+      resource: 'Workspace',
+      resourceId: workspace._id.toString(),
+      details: {
+        phoneNumberId,
+        businessAccountId: wabaId,
+      },
+    });
+
+    return {
+      success: true,
+      phoneNumberId,
+      status: 'CONNECTED',
+    };
   }
 
   /**

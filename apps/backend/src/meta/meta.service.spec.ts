@@ -155,6 +155,8 @@ describe('MetaService', () => {
       );
 
       expect(result.success).toBe(true);
+      expect(result.cloudRegistered).toBe(false);
+      expect(result.cloudRegistrationRequired).toBe(true);
       expect(mockWorkspace.waba.businessAccountId).toBe('waba_session_999');
       expect(mockWorkspace.waba.phoneNumberId).toBe('phone_session_888');
       expect(mockAuditLogModel.create).toHaveBeenCalledWith(
@@ -168,11 +170,96 @@ describe('MetaService', () => {
       );
     });
 
+    it('should automatically register phone number on WhatsApp Cloud API when PIN is provided during signup', async () => {
+      const result = await service.handleEmbeddedSignupCallback(
+        'ws_123',
+        'auth_code_123',
+        'user_1',
+        'waba_session_999',
+        'phone_session_888',
+        '654321',
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.cloudRegistered).toBe(true);
+      expect(result.cloudRegistrationRequired).toBe(false);
+      expect(mockMetaApiLogModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          endpointUrl: expect.stringContaining('/phone_session_888/register'),
+          requestPayload: expect.objectContaining({
+            messaging_product: 'whatsapp',
+            pin: '******',
+          }),
+        }),
+      );
+      expect(mockAuditLogModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'waba.register_phone_cloud',
+        }),
+      );
+    });
+
     it('should throw BadRequestException if code is missing in non-mock mode', async () => {
       process.env.MOCK_SERVICES = 'false';
       await expect(service.handleEmbeddedSignupCallback('ws_123', '')).rejects.toThrow(
         BadRequestException,
       );
+    });
+  });
+
+  describe('registerPhoneNumberToCloud', () => {
+    it('should validate 6-digit PIN format', async () => {
+      await expect(
+        service.registerPhoneNumberToCloud('ws_123', 'phone_123', { pin: '123' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should call Graph API /{version}/{phoneNumberId}/register in live mode and redact PIN in logs', async () => {
+      process.env.MOCK_SERVICES = 'false';
+      process.env.META_API_VERSION = 'v20.0';
+      const originalFetch = global.fetch;
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true }),
+      });
+      global.fetch = mockFetch as any;
+
+      try {
+        const res = await service.registerPhoneNumberToCloud(
+          'ws_123',
+          '998877665544',
+          { pin: '123456' },
+          'user_1',
+        );
+
+        expect(res).toEqual({
+          success: true,
+          phoneNumberId: '998877665544',
+          status: 'CONNECTED',
+        });
+        expect(mockFetch).toHaveBeenCalledWith(
+          'https://graph.facebook.com/v20.0/998877665544/register',
+          expect.objectContaining({
+            method: 'POST',
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              pin: '123456',
+            }),
+          }),
+        );
+        expect(mockMetaApiLogModel.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            endpointUrl: 'https://graph.facebook.com/v20.0/998877665544/register',
+            requestPayload: {
+              messaging_product: 'whatsapp',
+              pin: '******',
+            },
+          }),
+        );
+      } finally {
+        global.fetch = originalFetch;
+      }
     });
   });
 });

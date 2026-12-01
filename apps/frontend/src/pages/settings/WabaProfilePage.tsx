@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { apiClient } from '../../lib/api/apiClient';
-import { EmbeddedSignupButton } from '../../components/waba/EmbeddedSignupButton';
+import { EmbeddedSignupButton, type EmbeddedSignupResult } from '../../components/waba/EmbeddedSignupButton';
 import { Icon } from '../../components/ui/Icon';
 import { LoadingState } from '../../components/ui/LoadingState';
 import { ErrorAlert } from '../../components/ui/ErrorAlert';
@@ -28,6 +28,8 @@ interface PhoneNumberOption {
   verified_name: string;
   quality_rating?: string;
   code_verification_status?: string;
+  status?: string;
+  platform_type?: string;
 }
 
 interface MetaApiLogItem {
@@ -71,7 +73,14 @@ export default function WabaProfilePage() {
   const [newPhoneNumber, setNewPhoneNumber] = useState('');
   const [newDisplayName, setNewDisplayName] = useState('');
   const [newCountryCode, setNewCountryCode] = useState('91');
+  const [newPhonePin, setNewPhonePin] = useState('');
   const [registeringPhone, setRegisteringPhone] = useState(false);
+
+  // Register Existing Phone Number to WhatsApp Cloud API Modal state
+  const [showCloudRegisterModal, setShowCloudRegisterModal] = useState(false);
+  const [cloudRegisterPhoneId, setCloudRegisterPhoneId] = useState('');
+  const [cloudRegisterPin, setCloudRegisterPin] = useState('');
+  const [registeringToCloud, setRegisteringToCloud] = useState(false);
 
   // Disconnect Modal state
   const [showDisconnectModal, setShowDisconnectModal] = useState(false);
@@ -167,6 +176,10 @@ export default function WabaProfilePage() {
   const handleRegisterPhoneSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!newPhoneNumber || !newDisplayName) return;
+    if (newPhonePin && !/^\d{6}$/.test(newPhonePin)) {
+      toast.error('Cloud registration PIN must be exactly 6 digits');
+      return;
+    }
 
     setRegisteringPhone(true);
     setStatusMessage('Registering new phone number on Meta Cloud API...');
@@ -175,18 +188,86 @@ export default function WabaProfilePage() {
         phoneNumber: newPhoneNumber,
         displayName: newDisplayName,
         countryCode: newCountryCode,
+        ...(newPhonePin ? { pin: newPhonePin } : {}),
       });
 
+      toast.success(`Phone number "${newDisplayName}" registered successfully on Meta API!`);
       setStatusMessage(`Phone number "${newDisplayName}" registered successfully on Meta API!`);
       setShowAddModal(false);
       setNewPhoneNumber('');
       setNewDisplayName('');
+      setNewPhonePin('');
       loadData();
       setTimeout(() => setStatusMessage(''), 4000);
     } catch (err: any) {
+      toast.error(err.message || 'Failed to register phone number');
       setStatusMessage(`Failed to register phone number: ${err.message || 'Error submitting to Meta API'}`);
     } finally {
       setRegisteringPhone(false);
+    }
+  };
+
+  const openCloudRegisterModal = (targetPhoneId?: string) => {
+    const targetId = targetPhoneId || selectedPhoneId || status.phoneNumberId || '';
+    if (!targetId) {
+      toast.warning('No Phone Number ID selected to register on WhatsApp Cloud API.');
+      return;
+    }
+    setCloudRegisterPhoneId(targetId);
+    setCloudRegisterPin('');
+    setShowCloudRegisterModal(true);
+  };
+
+  const handleRegisterToCloudSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!cloudRegisterPhoneId) {
+      toast.warning('Please select a Phone Number ID.');
+      return;
+    }
+    if (!/^\d{6}$/.test(cloudRegisterPin)) {
+      toast.error('Please enter a valid 6-digit numeric Two-Step Verification PIN.');
+      return;
+    }
+
+    setRegisteringToCloud(true);
+    setStatusMessage(`Registering Phone Number ID ${cloudRegisterPhoneId} to WhatsApp Cloud API...`);
+    try {
+      await apiClient.post(`/api/waba/phone-numbers/${cloudRegisterPhoneId}/register`, {
+        pin: cloudRegisterPin,
+      });
+      toast.success('Phone number registered to WhatsApp Cloud API successfully!');
+      setStatusMessage('Phone number registered to WhatsApp Cloud API successfully!');
+      setShowCloudRegisterModal(false);
+      setCloudRegisterPin('');
+      loadData();
+      loadApiLogs();
+      setTimeout(() => setStatusMessage(''), 4500);
+    } catch (err: any) {
+      toast.error(err.message || 'WhatsApp Cloud registration failed');
+      setStatusMessage(`Cloud registration failed: ${err.message || 'Check Meta API logs for details'}`);
+    } finally {
+      setRegisteringToCloud(false);
+    }
+  };
+
+  const handleEmbeddedSignupSuccess = async (result?: EmbeddedSignupResult) => {
+    await loadData();
+    if (result?.cloudRegistered) {
+      toast.success('WABA connected and phone number registered to WhatsApp Cloud API!');
+      setStatusMessage('WABA connected and phone number registered to WhatsApp Cloud API!');
+    } else if (result?.cloudRegistrationError) {
+      toast.warning(`WABA connected, but Cloud registration requires attention: ${result.cloudRegistrationError}`);
+      setStatusMessage(
+        `WABA connected, but automatic Cloud registration did not complete (${result.cloudRegistrationError}). Click "Register to WhatsApp Cloud" to complete activation.`,
+      );
+      if (result.phoneNumberId) {
+        openCloudRegisterModal(result.phoneNumberId);
+      }
+    } else if (result?.cloudRegistrationRequired) {
+      toast.info('WABA connected! Click "Register to WhatsApp Cloud" with your 6-digit PIN if your number is not yet live.');
+      setStatusMessage(
+        'WABA connected! If your number status is PENDING, click "Register to WhatsApp Cloud" to activate it with a 6-digit PIN.',
+      );
     }
   };
 
@@ -242,7 +323,7 @@ export default function WabaProfilePage() {
                     Connect your official Meta WhatsApp Business Account in under 2 minutes without leaving NotifyIQ. Exchanging tokens automatically registers webhooks and selects the first available phone number.
                   </p>
                 </div>
-                <EmbeddedSignupButton onSuccess={() => loadData()} />
+                <EmbeddedSignupButton onSuccess={handleEmbeddedSignupSuccess} />
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)' }}>
@@ -253,12 +334,21 @@ export default function WabaProfilePage() {
                       <span>Meta WABA Account Connected & Active</span>
                     </h3>
                     <p className="text-secondary" style={{ margin: 0, fontSize: 'var(--text-xs)' }}>
-                      Your workspace is linked to Meta Cloud API v20.0. Select active phone numbers or add a new phone number to your WABA.
+                      Your workspace is linked to Meta Cloud API. Select active phone numbers, register numbers to WhatsApp Cloud, or inspect API audit logs.
                     </p>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', flexWrap: 'wrap' }}>
-                    <button className="btn btn-primary btn-sm" onClick={() => setShowAddModal(true)}>
+                    <button
+                      className="btn btn-primary btn-sm"
+                      onClick={() => openCloudRegisterModal()}
+                      disabled={!selectedPhoneId && !status.phoneNumberId}
+                      title="Call POST /{version}/{phoneNumberId}/register on Meta Graph API"
+                    >
+                      <Icon name="check" size={12} />
+                      <span>Register to WhatsApp Cloud</span>
+                    </button>
+                    <button className="btn btn-secondary btn-sm" onClick={() => setShowAddModal(true)}>
                       <Icon name="plus" size={12} />
                       <span>Add New Phone Number</span>
                     </button>
@@ -293,21 +383,70 @@ export default function WabaProfilePage() {
                   </div>
                   <div>
                     <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-foreground-muted)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}>Active Phone Number ID</span>
-                    <div style={{ fontSize: 'var(--text-base)', fontWeight: 700, color: 'var(--color-primary)', marginTop: 'var(--space-1)', fontFamily: 'var(--font-mono)' }}>
-                      {status.phoneNumberId || 'None Selected'}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: 'var(--space-1)', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 'var(--text-base)', fontWeight: 700, color: 'var(--color-primary)', fontFamily: 'var(--font-mono)' }}>
+                        {status.phoneNumberId || 'None Selected'}
+                      </span>
+                      {(() => {
+                        const activePn = phoneNumbers.find((pn) => pn.id === (selectedPhoneId || status.phoneNumberId));
+                        if (!activePn?.status) return null;
+                        const isLive = activePn.status === 'CONNECTED';
+                        return (
+                          <span className={`badge ${isLive ? 'badge-success' : 'badge-warning'}`} style={{ fontSize: '10px' }}>
+                            CLOUD: {activePn.status}
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
 
+                {/* Cloud Registration Helper Banner when active number isn't CONNECTED yet */}
+                {(() => {
+                  const activePn = phoneNumbers.find((pn) => pn.id === (selectedPhoneId || status.phoneNumberId));
+                  if (activePn && activePn.status && activePn.status !== 'CONNECTED') {
+                    return (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '12px',
+                          flexWrap: 'wrap',
+                          padding: '12px 16px',
+                          borderRadius: 'var(--radius-md)',
+                          backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                          border: '1px solid rgba(245, 158, 11, 0.35)',
+                        }}
+                      >
+                        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-foreground)' }}>
+                          <strong>Cloud Registration Needed:</strong> Phone number{' '}
+                          <code>{activePn.display_phone_number}</code> currently has status{' '}
+                          <strong>{activePn.status}</strong>. Register it to WhatsApp Cloud API with a 6-digit PIN so you can send &amp; receive messages.
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => openCloudRegisterModal(activePn.id)}
+                        >
+                          Register Now
+                        </button>
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
+
                 {/* Phone Number Select Dropdown */}
                 <div className="form-group">
                   <label className="form-label-styled">Select Active WhatsApp Phone Number</label>
-                  <div style={{ display: 'flex', gap: 'var(--space-3)' }}>
+                  <div style={{ display: 'flex', gap: 'var(--space-3)', flexWrap: 'wrap' }}>
                     <select
                       className="form-select"
                       value={selectedPhoneId}
                       onChange={(e) => handleSelectPhone(e.target.value)}
                       disabled={switchingPhone}
+                      style={{ flex: 1, minWidth: '260px' }}
                     >
                       {phoneNumbers.length === 0 && (
                         <option value={status.phoneNumberId || ''}>
@@ -316,7 +455,7 @@ export default function WabaProfilePage() {
                       )}
                       {phoneNumbers.map((pn) => (
                         <option key={pn.id} value={pn.id}>
-                          {pn.display_phone_number} — {pn.verified_name} (ID: {pn.id}) {pn.id === status.phoneNumberId ? '[ACTIVE]' : ''}
+                          {pn.display_phone_number} — {pn.verified_name} (ID: {pn.id}) {pn.status ? `[${pn.status}]` : ''} {pn.id === status.phoneNumberId ? '[ACTIVE]' : ''}
                         </option>
                       ))}
                     </select>
@@ -329,14 +468,96 @@ export default function WabaProfilePage() {
                     >
                       {switchingPhone ? 'Switching...' : selectedPhoneId === status.phoneNumberId ? 'Active Number' : 'Set as Active Number'}
                     </button>
+
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => openCloudRegisterModal(selectedPhoneId)}
+                      disabled={!selectedPhoneId}
+                    >
+                      Register to Cloud
+                    </button>
                   </div>
                   <span className="form-hint">
-                    Querying attached phone numbers via Meta API: <code>GET /v20.0/{'{wabaId}'}/phone_numbers</code>.
+                    Querying attached phone numbers via Meta API: <code>GET /{'{wabaId}'}/phone_numbers</code> and registering via <code>POST /{'{phoneNumberId}'}/register</code>.
                   </span>
                 </div>
               </div>
             )}
           </div>
+
+          {/* Modal Dialog for Registering an Existing Phone Number to WhatsApp Cloud API */}
+          {showCloudRegisterModal && (
+            <div className="modal-overlay">
+              <div className="modal-card" style={{ maxWidth: '480px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-4)' }}>
+                  <h3 className="modal-title" style={{ marginBottom: 0 }}>Register Phone Number to WhatsApp Cloud</h3>
+                  <button className="btn-close" onClick={() => setShowCloudRegisterModal(false)} title="Close">
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
+
+                <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', marginBottom: 'var(--space-4)', lineHeight: '1.5' }}>
+                  Completes Meta Cloud API activation for your Embedded Signup phone number by calling{' '}
+                  <code>POST /{'{version}'}/{'{phoneNumberId}'}/register</code> with <code>messaging_product: &quot;whatsapp&quot;</code> and your 6-digit Two-Step Verification PIN.
+                </p>
+
+                <form onSubmit={handleRegisterToCloudSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+                  <div className="form-group">
+                    <label className="form-label-styled">Phone Number ID</label>
+                    <select
+                      className="form-select"
+                      value={cloudRegisterPhoneId}
+                      onChange={(e) => setCloudRegisterPhoneId(e.target.value)}
+                      required
+                    >
+                      {phoneNumbers.length === 0 && status.phoneNumberId && (
+                        <option value={status.phoneNumberId}>{status.phoneNumberId}</option>
+                      )}
+                      {phoneNumbers.map((pn) => (
+                        <option key={pn.id} value={pn.id}>
+                          {pn.display_phone_number} — {pn.verified_name} ({pn.id}) {pn.status ? `[${pn.status}]` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label-styled">6-Digit Two-Step Verification PIN *</label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      pattern="\d{6}"
+                      className="form-input-styled"
+                      placeholder="e.g. 123456"
+                      value={cloudRegisterPin}
+                      onChange={(e) => setCloudRegisterPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      style={{ fontFamily: 'monospace', letterSpacing: '3px' }}
+                      required
+                    />
+                    <span className="form-hint">
+                      Enter an existing 6-digit 2FA PIN if already set on this number, or choose a new 6-digit PIN for first-time Cloud registration.
+                    </span>
+                  </div>
+
+                  <div className="modal-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setShowCloudRegisterModal(false)}
+                      disabled={registeringToCloud}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className="btn btn-primary" disabled={registeringToCloud}>
+                      {registeringToCloud ? 'Registering on Cloud API...' : 'Register to WhatsApp Cloud'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
 
           {/* Modal Dialog for Registering a New Phone Number */}
           {showAddModal && (
@@ -383,6 +604,19 @@ export default function WabaProfilePage() {
                         required
                       />
                     </div>
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label-styled">6-Digit Cloud Registration PIN (Optional)</label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      className="form-input-styled"
+                      placeholder="6-digit PIN to immediately call /register"
+                      value={newPhonePin}
+                      onChange={(e) => setNewPhonePin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    />
                   </div>
 
                   <div className="modal-actions">

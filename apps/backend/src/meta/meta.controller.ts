@@ -1,6 +1,6 @@
 import { Controller, Get, Post, Delete, Body, Param, UseGuards, Req } from '@nestjs/common';
 import { MetaService } from './meta.service.js';
-import { ConnectWabaDto, WabaProfileDto, CreateTemplateDto, RegisterPhoneNumberDto } from './dto/index.js';
+import { ConnectWabaDto, WabaProfileDto, CreateTemplateDto, RegisterPhoneNumberDto, RegisterCloudPhoneDto } from './dto/index.js';
 import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
 
@@ -49,7 +49,13 @@ export class MetaController {
   @UseGuards(AuthGuard, WorkspaceGuard)
   async handleEmbeddedSignupCallback(
     @Req() req: AuthenticatedRequest,
-    @Body() body: { code: string; wabaId?: string; phoneNumberId?: string },
+    @Body()
+    body: {
+      code: string;
+      wabaId?: string;
+      phoneNumberId?: string;
+      pin?: string;
+    },
   ) {
     const workspaceId = req.workspaceId as string;
     const userId = req.user?.userId;
@@ -60,6 +66,7 @@ export class MetaController {
       userId,
       body.wabaId,
       body.phoneNumberId,
+      body.pin,
     );
     return {
       message: 'Meta Embedded Signup completed successfully',
@@ -100,6 +107,22 @@ export class MetaController {
     const result = await this.metaService.registerPhoneNumber(workspaceId, body, userId);
     return {
       message: 'New WhatsApp phone number registered successfully on Meta API',
+      data: result,
+    };
+  }
+
+  @Post('phone-numbers/:phoneNumberId/register')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async registerPhoneNumberToCloud(
+    @Req() req: AuthenticatedRequest,
+    @Param('phoneNumberId') phoneNumberId: string,
+    @Body() body: RegisterCloudPhoneDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const userId = req.user?.userId;
+    const result = await this.metaService.registerPhoneNumberToCloud(workspaceId, phoneNumberId, body, userId);
+    return {
+      message: 'WhatsApp phone number registered to Cloud API successfully',
       data: result,
     };
   }

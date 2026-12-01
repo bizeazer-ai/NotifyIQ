@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '../../lib/api/apiClient';
 
+export interface EmbeddedSignupResult {
+  success?: boolean;
+  cloudRegistered?: boolean;
+  cloudRegistrationRequired?: boolean;
+  cloudRegistrationError?: string;
+  phoneNumberId?: string;
+}
+
 interface EmbeddedSignupButtonProps {
-  onSuccess?: () => void;
+  onSuccess?: (result?: EmbeddedSignupResult) => void;
 }
 
 interface EmbeddedSessionInfo {
@@ -29,6 +37,7 @@ const ALLOWED_META_ORIGINS = new Set([
 export function EmbeddedSignupButton({ onSuccess }: EmbeddedSignupButtonProps) {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [registrationPin, setRegistrationPin] = useState('');
   const sessionInfoRef = useRef<EmbeddedSessionInfo | null>(null);
   const callbackDispatchedRef = useRef(false);
 
@@ -49,12 +58,17 @@ export function EmbeddedSignupButton({ onSuccess }: EmbeddedSignupButtonProps) {
     setErrorMsg('');
 
     try {
-      await apiClient.post('/api/waba/embedded-signup/callback', {
-        code,
-        ...(wabaId ? { wabaId } : {}),
-        ...(phoneNumberId ? { phoneNumberId } : {}),
-      });
-      if (onSuccess) onSuccess();
+      const cleanPin = registrationPin.trim();
+      const res = await apiClient.post<{ data?: EmbeddedSignupResult }>(
+        '/api/waba/embedded-signup/callback',
+        {
+          code,
+          ...(wabaId ? { wabaId } : {}),
+          ...(phoneNumberId ? { phoneNumberId } : {}),
+          ...(/^\d{6}$/.test(cleanPin) ? { pin: cleanPin } : {}),
+        },
+      );
+      if (onSuccess) onSuccess(res?.data);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Meta signup integration error');
     } finally {
@@ -125,6 +139,12 @@ export function EmbeddedSignupButton({ onSuccess }: EmbeddedSignupButtonProps) {
 
   const handleLaunchPopup = () => {
     setErrorMsg('');
+    const trimmedPin = registrationPin.trim();
+    if (trimmedPin && !/^\d{6}$/.test(trimmedPin)) {
+      setErrorMsg('Two-step verification PIN must be 6 digits (or leave it empty and register later).');
+      return;
+    }
+
     sessionInfoRef.current = null;
     callbackDispatchedRef.current = false;
 
@@ -180,48 +200,71 @@ export function EmbeddedSignupButton({ onSuccess }: EmbeddedSignupButtonProps) {
   };
 
   return (
-    <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', gap: '8px' }}>
-      <button
-        type="button"
-        onClick={handleLaunchPopup}
-        disabled={loading}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '10px',
-          padding: '12px 24px',
-          borderRadius: '8px',
-          backgroundColor: '#1877F2',
-          color: '#fff',
-          fontWeight: 'bold',
-          fontSize: '14px',
-          border: 'none',
-          cursor: loading ? 'not-allowed' : 'pointer',
-          boxShadow: '0 1px 2px rgba(0, 0, 0, 0.05)',
-          opacity: loading ? 0.75 : 1,
-        }}
-      >
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
-        </svg>
-        <span>{loading ? 'Connecting with Meta Facebook...' : 'Continue with Meta Embedded Signup'}</span>
-      </button>
+    <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', gap: '10px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+        <input
+          type="password"
+          inputMode="numeric"
+          maxLength={6}
+          value={registrationPin}
+          onChange={(e) => setRegistrationPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+          placeholder="6-digit Cloud PIN (optional)"
+          title="Optional 6-digit Two-Step Verification PIN to automatically register your phone number on WhatsApp Cloud API right after Embedded Signup"
+          className="form-input-styled"
+          style={{
+            width: '190px',
+            height: '42px',
+            fontSize: '13px',
+            fontFamily: 'monospace',
+          }}
+        />
+        <button
+          type="button"
+          onClick={handleLaunchPopup}
+          disabled={loading}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            padding: '12px 24px',
+            borderRadius: '8px',
+            backgroundColor: '#1877F2',
+            color: '#fff',
+            fontWeight: 'bold',
+            fontSize: '14px',
+            border: 'none',
+            cursor: loading ? 'not-allowed' : 'pointer',
+            boxShadow: '0 1px 2px rgba(0, 0, 0, 0.05)',
+            opacity: loading ? 0.75 : 1,
+          }}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
+          </svg>
+          <span>{loading ? 'Connecting with Meta Facebook...' : 'Continue with Meta Embedded Signup'}</span>
+        </button>
+      </div>
 
-      <a
-        href={hostedOnboardingUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        style={{
-          fontSize: '12px',
-          color: 'var(--color-foreground-muted)',
-          textDecoration: 'underline',
-        }}
-      >
-        Open Meta Hosted Onboarding Link ↗
-      </a>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+        <span style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>
+          Enter a 6-digit PIN to auto-register on Cloud API, or register anytime after signup.
+        </span>
+        <a
+          href={hostedOnboardingUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{
+            fontSize: '12px',
+            color: 'var(--color-foreground-muted)',
+            textDecoration: 'underline',
+          }}
+        >
+          Open Meta Hosted Onboarding Link ↗
+        </a>
+      </div>
 
       {errorMsg && (
-        <div style={{ color: 'var(--sentiment-urgent)', fontSize: '12px', maxWidth: '420px', textAlign: 'right' }}>
+        <div style={{ color: 'var(--sentiment-urgent)', fontSize: '12px', maxWidth: '460px', textAlign: 'right' }}>
           {errorMsg}
         </div>
       )}
