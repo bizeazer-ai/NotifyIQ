@@ -960,7 +960,7 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                         fontSize: '13.5px',
                         lineHeight: '1.45',
                         wordBreak: 'auto-phrase',
-                        overflowWrap: 'normal',
+                        overflowWrap: 'break-word',
                         // wordWrap: '',
                         boxSizing: 'border-box',
                       }}
@@ -976,95 +976,95 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                           )}
                         </div>
                       ) : /* 2. Image Message */
-                      msg.type === 'image' ? (
-                        <div className="image-message-wrapper" style={{ maxWidth: '100%' }}>
-                          {msg.mediaUrl && (
-                            <a href={resolveMediaUrl(msg.mediaUrl)} target="_blank" rel="noopener noreferrer">
-                              <img
-                                src={resolveMediaUrl(msg.mediaUrl)}
-                                alt="Shared media"
-                                style={{
-                                  maxWidth: '100%',
-                                  maxHeight: '280px',
-                                  borderRadius: '8px',
-                                  display: 'block',
-                                  objectFit: 'cover',
-                                  marginBottom: msg.body && msg.body !== '[Image]' ? '6px' : '0',
-                                }}
-                              />
-                            </a>
-                          )}
-                          {msg.body && msg.body !== '[Image]' && (
-                            <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'normal', whiteSpace: 'pre-wrap' }}>
-                              {msg.body}
+                        msg.type === 'image' ? (
+                          <div className="image-message-wrapper" style={{ maxWidth: '100%' }}>
+                            {msg.mediaUrl && (
+                              <a href={resolveMediaUrl(msg.mediaUrl)} target="_blank" rel="noopener noreferrer">
+                                <img
+                                  src={resolveMediaUrl(msg.mediaUrl)}
+                                  alt="Shared media"
+                                  style={{
+                                    maxWidth: '100%',
+                                    maxHeight: '280px',
+                                    borderRadius: '8px',
+                                    display: 'block',
+                                    objectFit: 'cover',
+                                    marginBottom: msg.body && msg.body !== '[Image]' ? '6px' : '0',
+                                  }}
+                                />
+                              </a>
+                            )}
+                            {msg.body && msg.body !== '[Image]' && (
+                              <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'break-word', whiteSpace: 'pre-wrap' }}>
+                                {msg.body}
+                              </div>
+                            )}
+                          </div>
+                        ) : /* 3. Video Message */
+                          msg.type === 'video' ? (
+                            <div className="video-message-wrapper" style={{ maxWidth: '100%' }}>
+                              {msg.mediaUrl && (
+                                <video
+                                  controls
+                                  src={resolveMediaUrl(msg.mediaUrl)}
+                                  style={{ maxWidth: '100%', maxHeight: '280px', borderRadius: '8px', display: 'block', marginBottom: '6px' }}
+                                />
+                              )}
+                              {msg.body && msg.body !== '[Video]' && (
+                                <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'break-word', whiteSpace: 'pre-wrap' }}>
+                                  {msg.body}
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                      ) : /* 3. Video Message */
-                      msg.type === 'video' ? (
-                        <div className="video-message-wrapper" style={{ maxWidth: '100%' }}>
-                          {msg.mediaUrl && (
-                            <video
-                              controls
-                              src={resolveMediaUrl(msg.mediaUrl)}
-                              style={{ maxWidth: '100%', maxHeight: '280px', borderRadius: '8px', display: 'block', marginBottom: '6px' }}
-                            />
-                          )}
-                          {msg.body && msg.body !== '[Video]' && (
-                            <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'normal', whiteSpace: 'pre-wrap' }}>
-                              {msg.body}
-                            </div>
-                          )}
-                        </div>
-                      ) : /* 4. Document Message */
-                      msg.type === 'document' ? (
-                        <div className="document-message-wrapper" style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: '180px' }}>
-                          <div style={{ width: '36px', height: '36px', borderRadius: '6px', backgroundColor: msg.direction === 'outbound' ? 'rgba(0,0,0,0.06)' : 'var(--color-primary-muted)', color: msg.direction === 'outbound' ? '#047857' : 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                            <Icon name="document" size={20} />
-                          </div>
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {msg.body || 'Document'}
-                            </div>
-                            <div style={{ fontSize: '11px', opacity: 0.8 }}>File Attachment</div>
-                          </div>
-                          {msg.mediaUrl && (
-                            <a
-                              href={resolveMediaUrl(msg.mediaUrl)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              download
-                              style={{ color: 'inherit', padding: '6px 8px', borderRadius: '4px', background: 'rgba(0,0,0,0.06)', flexShrink: 0 }}
-                              title="Download Document"
-                            >
-                              <Icon name="download" size={14} />
-                            </a>
-                          )}
-                        </div>
-                      ) : /* 5. WhatsApp Template Message */
-                      msg.type === 'template' ? (
-                        <div className="template-message-card" style={{ maxWidth: '100%' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '10.5px', fontWeight: 700, opacity: 0.85, marginBottom: '6px', letterSpacing: '0.4px', textTransform: 'uppercase' }}>
-                            <span className="badge badge-neutral" style={{ fontSize: '9.5px', padding: '1px 5px' }}>TEMPLATE</span>
-                            <span>Meta Approved Format</span>
-                          </div>
-                          {msg.mediaUrl && (
-                            <img
-                              src={resolveMediaUrl(msg.mediaUrl)}
-                              alt="Template Header"
-                              style={{ width: '100%', maxHeight: '200px', objectFit: 'cover', borderRadius: '6px', marginBottom: '8px' }}
-                            />
-                          )}
-                          <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'normal' }}>
-                            {renderTemplateMessageBody(msg.body, wabaTemplates)}
-                          </div>
-                        </div>
-                      ) : (
-                        /* 6. Standard Text Message (with full break-word wrapping) */
-                        <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'normal' }}>
-                          {msg.body}
-                        </div>
-                      )}
+                          ) : /* 4. Document Message */
+                            msg.type === 'document' ? (
+                              <div className="document-message-wrapper" style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: '180px' }}>
+                                <div style={{ width: '36px', height: '36px', borderRadius: '6px', backgroundColor: msg.direction === 'outbound' ? 'rgba(0,0,0,0.06)' : 'var(--color-primary-muted)', color: msg.direction === 'outbound' ? '#047857' : 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                  <Icon name="document" size={20} />
+                                </div>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <div style={{ fontWeight: 600, fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {msg.body || 'Document'}
+                                  </div>
+                                  <div style={{ fontSize: '11px', opacity: 0.8 }}>File Attachment</div>
+                                </div>
+                                {msg.mediaUrl && (
+                                  <a
+                                    href={resolveMediaUrl(msg.mediaUrl)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    download
+                                    style={{ color: 'inherit', padding: '6px 8px', borderRadius: '4px', background: 'rgba(0,0,0,0.06)', flexShrink: 0 }}
+                                    title="Download Document"
+                                  >
+                                    <Icon name="download" size={14} />
+                                  </a>
+                                )}
+                              </div>
+                            ) : /* 5. WhatsApp Template Message */
+                              msg.type === 'template' ? (
+                                <div className="template-message-card" style={{ maxWidth: '100%' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '10.5px', fontWeight: 700, opacity: 0.85, marginBottom: '6px', letterSpacing: '0.4px', textTransform: 'uppercase' }}>
+                                    <span className="badge badge-neutral" style={{ fontSize: '9.5px', padding: '1px 5px' }}>TEMPLATE</span>
+                                    <span>Meta Approved Format</span>
+                                  </div>
+                                  {msg.mediaUrl && (
+                                    <img
+                                      src={resolveMediaUrl(msg.mediaUrl)}
+                                      alt="Template Header"
+                                      style={{ width: '100%', maxHeight: '200px', objectFit: 'cover', borderRadius: '6px', marginBottom: '8px' }}
+                                    />
+                                  )}
+                                  <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'break-word' }}>
+                                    {renderTemplateMessageBody(msg.body, wabaTemplates)}
+                                  </div>
+                                </div>
+                              ) : (
+                                /* 6. Standard Text Message (with full break-word wrapping) */
+                                <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'break-word' }}>
+                                  {msg.body}
+                                </div>
+                              )}
                     </div>
 
                     {/* WhatsApp-Style Message Footer (Timestamp & Checkmarks) */}
