@@ -986,7 +986,7 @@ export default function WhatsappFlowsPage() {
           {submissions.length === 0 ? (
             <EmptyState
               title="No Flow Submissions Recorded Yet"
-              message="Dispatch a WhatsApp Flow inside the 24-hour window or via a FLOW template. Completed forms automatically populate here and in Contacts/Leads CRM."
+              description="Dispatch a WhatsApp Flow inside the 24-hour window or via a FLOW template. Completed forms automatically populate here and in Contacts/Leads CRM."
             />
           ) : (
             <div className="table-container">
@@ -1099,7 +1099,7 @@ export default function WhatsappFlowsPage() {
             <div className="section-card">
               <EmptyState
                 title="Create or Select a WhatsApp Flow"
-                message="Create a Static form or Encrypted Dynamic Flow directly against Meta Graph API without opening Meta Business Manager."
+                description="Create a Static form or Encrypted Dynamic Flow directly against Meta Graph API without opening Meta Business Manager."
                 actionLabel="Create WhatsApp Flow"
                 onAction={() => setShowCreateModal(true)}
               />
@@ -1617,5 +1617,5 @@ export default function WhatsappFlowsPage() {
         </div>
       )}
     </div>
-  );
+  )
 }

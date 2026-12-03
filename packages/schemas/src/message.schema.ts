@@ -28,7 +28,7 @@ export interface MessageContract {
   _id: string;
   waMessageId: string;
   direction: 'inbound' | 'outbound';
-  type: 'text' | 'audio' | 'image' | 'document' | 'video' | 'template';
+  type: 'text' | 'audio' | 'image' | 'document' | 'video' | 'template' | 'interactive';
   status: 'sent' | 'delivered' | 'read' | 'failed';
   body: string | null;
   mediaUrl?: string | null;
