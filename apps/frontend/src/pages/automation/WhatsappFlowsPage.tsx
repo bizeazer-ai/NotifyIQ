@@ -1617,5 +1617,5 @@ export default function WhatsappFlowsPage() {
         </div>
       )}
     </div>
-  )
+  );
 }
