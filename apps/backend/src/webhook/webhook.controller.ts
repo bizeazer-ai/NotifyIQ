@@ -39,6 +39,26 @@ export function extractMetaJobId(body: any): string | undefined {
       }
     }
 
+    // WhatsApp Flow lifecycle status update (PUBLISHED, THROTTLED, BLOCKED, DEPRECATED)
+    if (change?.field === 'flows') {
+      const flowId = val?.flow_id || '';
+      const newStatus = val?.new_status || val?.status || '';
+      const evt = val?.event || '';
+      if (flowId) {
+        return `meta_flow_${flowId}_${newStatus}_${evt}`;
+      }
+    }
+
+    // WhatsApp Flow lifecycle status update (PUBLISHED, THROTTLED, BLOCKED, DEPRECATED)
+    if (change?.field === 'flows') {
+      const flowId = val?.flow_id || '';
+      const newStatus = val?.new_status || val?.status || '';
+      const evt = val?.event || '';
+      if (flowId) {
+        return `meta_flow_${flowId}_${newStatus}_${evt}_${Date.now()}`;
+      }
+    }
+
     // Fallback: SHA-256 hash of payload ensures deterministic deduplication during Meta retry storms
     if (body) {
       const hash = crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex').substring(0, 32);

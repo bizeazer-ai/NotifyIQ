@@ -70,6 +70,18 @@ const EVENT_METADATA: Record<string, { label: string; group: string; desc: strin
     desc: 'Triggered when a visual flow automation step completes its execution.',
     color: '#6366F1',
   },
+  'whatsapp_flow.submitted': {
+    label: 'WhatsApp Flow Submitted',
+    group: 'AI & Automation',
+    desc: 'Triggered when a user submits an interactive Meta WhatsApp Flow form (nfm_reply).',
+    color: '#10B981',
+  },
+  'whatsapp_flow.status_changed': {
+    label: 'WhatsApp Flow Status Changed',
+    group: 'AI & Automation',
+    desc: 'Triggered when Meta changes a WhatsApp Flow status (PUBLISHED, THROTTLED, BLOCKED).',
+    color: '#0EA5E9',
+  },
   'lead.status_changed': {
     label: 'Lead Status Changed',
     group: 'CRM & Contacts',

@@ -15,11 +15,13 @@ import { InboundMessageListener } from './workers/listeners/inbound-message.list
 import { MessageStatusListener } from './workers/listeners/message-status.listener.js';
 import { TemplateStatusListener } from './workers/listeners/template-status.listener.js';
 import { AccountUpdateListener } from './workers/listeners/account-update.listener.js';
+import { FlowStatusListener } from './workers/listeners/flow-status.listener.js';
 import { ErrorRetryWorker } from './workers/error-retry.worker.js';
+import { WhatsappFlowsModule } from '../whatsapp-flows/whatsapp-flows.module.js';
 
 @Global() // Make QueueService globally available across all modules
 @Module({
-  imports: [AiModule, DatabaseModule, FlowsModule, MessagesModule, OutboundWebhooksModule, ContactsModule],
+  imports: [AiModule, DatabaseModule, FlowsModule, MessagesModule, OutboundWebhooksModule, ContactsModule, WhatsappFlowsModule],
   providers: [
     RedisService,
     QueueService,
@@ -32,6 +34,7 @@ import { ErrorRetryWorker } from './workers/error-retry.worker.js';
     MessageStatusListener,
     TemplateStatusListener,
     AccountUpdateListener,
+    FlowStatusListener,
   ],
   exports: [
     QueueService,
@@ -41,6 +44,7 @@ import { ErrorRetryWorker } from './workers/error-retry.worker.js';
     MessageStatusListener,
     TemplateStatusListener,
     AccountUpdateListener,
+    FlowStatusListener,
   ],
 })
 export class QueuesModule {}

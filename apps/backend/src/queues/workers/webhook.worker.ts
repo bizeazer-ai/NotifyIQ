@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { QueueService, QueueName, UnifiedWorker } from '../queue.service.js';
@@ -7,6 +7,7 @@ import { InboundMessageListener } from './listeners/inbound-message.listener.js'
 import { MessageStatusListener } from './listeners/message-status.listener.js';
 import { TemplateStatusListener } from './listeners/template-status.listener.js';
 import { AccountUpdateListener } from './listeners/account-update.listener.js';
+import { FlowStatusListener } from './listeners/flow-status.listener.js';
 
 /**
  * WebhookWorker
@@ -32,6 +33,7 @@ export class WebhookWorker implements OnModuleInit, OnModuleDestroy {
     private readonly messageStatusListener: MessageStatusListener,
     private readonly templateStatusListener: TemplateStatusListener,
     private readonly accountUpdateListener: AccountUpdateListener,
+    @Optional() private readonly flowStatusListener?: FlowStatusListener,
   ) {}
 
   onModuleInit() {
@@ -83,6 +85,11 @@ export class WebhookWorker implements OnModuleInit, OnModuleDestroy {
             // 4. WABA account health & quality updates
             if (change.field === 'account_update') {
               await this.accountUpdateListener.handle(change, workspace);
+            }
+
+            // 5. WhatsApp Flows lifecycle updates (PUBLISHED, THROTTLED, BLOCKED, DEPRECATED)
+            if (change.field === 'flows' && this.flowStatusListener) {
+              await this.flowStatusListener.handle(change, workspace);
             }
           }
         }

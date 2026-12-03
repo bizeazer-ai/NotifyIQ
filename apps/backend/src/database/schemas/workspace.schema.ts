@@ -144,6 +144,9 @@ export class Workspace {
       webhookSecret: { type: String, default: null }, // AES-256-GCM format
       qualityRating: { type: String, default: 'GREEN' },
       messagingLimit: { type: String, default: '10K' },
+      flowPublicKey: { type: String, default: null }, // RSA-2048 SPKI PEM for Dynamic Flows
+      flowPrivateKey: { type: String, default: null }, // AES-256-GCM encrypted RSA-2048 PKCS8 PEM
+      flowPublicKeyUploadedAt: { type: Date, default: null },
     },
     default: null,
   })
@@ -154,6 +157,9 @@ export class Workspace {
     webhookSecret?: string;
     qualityRating?: string;
     messagingLimit?: string;
+    flowPublicKey?: string | null;
+    flowPrivateKey?: string | null;
+    flowPublicKeyUploadedAt?: Date | null;
   } | null;
 
   // White-label settings

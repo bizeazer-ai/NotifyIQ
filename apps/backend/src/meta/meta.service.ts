@@ -681,6 +681,11 @@ export class MetaService {
             btn.url = b.url || b.value || '';
           } else if (b.type === 'PHONE_NUMBER') {
             btn.phone_number = b.phone_number || b.value || '';
+          } else if (b.type === 'FLOW') {
+            if (b.flow_id) btn.flow_id = b.flow_id;
+            else if (b.flow_name) btn.flow_name = b.flow_name;
+            btn.flow_action = b.flow_action || 'navigate';
+            if (b.navigate_screen) btn.navigate_screen = b.navigate_screen;
           }
           return btn;
         }),
@@ -749,6 +754,50 @@ export class MetaService {
     }
 
     return { success: true };
+  }
+
+  /**
+   * Explicitly subscribes or verifies WABA webhook subscription via POST /{WABA_ID}/subscribed_apps
+   * Required for receiving both `messages` (including nfm_reply) and `flows` webhook events.
+   */
+  async subscribeWabaWebhooks(workspaceId: string): Promise<{ success: boolean; businessAccountId: string }> {
+    const workspace = await this.workspaceModel.findById(workspaceId);
+    if (!workspace || !workspace.waba?.businessAccountId) {
+      throw new BadRequestException('WABA is not connected to this workspace');
+    }
+
+    const wabaId = workspace.waba.businessAccountId;
+    const token = this.getDecryptedToken(workspace);
+    const isMock = process.env.MOCK_SERVICES === 'true';
+    const version = this.getMetaApiVersion();
+
+    if (!isMock && token && !wabaId.startsWith('mock_')) {
+      const url = `https://graph.facebook.com/${version}/${wabaId}/subscribed_apps`;
+      const res = await this.metaFetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      const data = (await res.json()) as any;
+      await this.logMetaApiCall({
+        workspaceId,
+        businessAccountId: wabaId,
+        phoneNumberId: workspace.waba.phoneNumberId,
+        endpointUrl: url,
+        httpMethod: 'POST',
+        responseStatus: res.status,
+        responseData: data,
+        errorMessage: !res.ok || data?.error ? data?.error?.message || 'Subscription failed' : undefined,
+      });
+
+      if (!res.ok || data?.error) {
+        throw new BadRequestException(data?.error?.message || 'Failed subscribing WABA webhooks');
+      }
+    }
+
+    return { success: true, businessAccountId: wabaId };
   }
 
   /**

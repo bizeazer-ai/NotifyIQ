@@ -15,7 +15,21 @@ interface MessageTemplate {
   bodyText: string;
   headerText?: string;
   footerText?: string;
-  buttons?: Array<{ type: 'URL' | 'QUICK_REPLY' | 'PHONE_NUMBER'; text: string; url?: string }>;
+  buttons?: Array<{
+    type: 'URL' | 'QUICK_REPLY' | 'PHONE_NUMBER' | 'FLOW';
+    text: string;
+    url?: string;
+    flow_id?: string;
+    flow_action?: string;
+    navigate_screen?: string;
+  }>;
+}
+
+interface WhatsappFlowOption {
+  _id: string;
+  metaFlowId?: string;
+  name: string;
+  status: string;
 }
 
 export default function TemplateBuilderPage() {
@@ -37,6 +51,11 @@ export default function TemplateBuilderPage() {
   const [ctaText, setCtaText] = useState('');
   const [ctaUrl, setCtaUrl] = useState('');
   const [quickReply1, setQuickReply1] = useState('');
+  const [whatsappFlows, setWhatsappFlows] = useState<WhatsappFlowOption[]>([]);
+  const [flowId, setFlowId] = useState('');
+  const [flowButtonText, setFlowButtonText] = useState('');
+  const [flowAction, setFlowAction] = useState<'navigate' | 'data_exchange'>('navigate');
+  const [navigateScreen, setNavigateScreen] = useState('WELCOME');
   const [statusMessage, setStatusMessage] = useState('');
 
   const loadTemplates = async () => {
@@ -57,6 +76,12 @@ export default function TemplateBuilderPage() {
 
   useEffect(() => {
     loadTemplates();
+    apiClient
+      .get<{ data: WhatsappFlowOption[] }>('/api/whatsapp-flows')
+      .then((res) => {
+        if (res.data) setWhatsappFlows(res.data);
+      })
+      .catch(() => setWhatsappFlows([]));
   }, []);
 
   const handleCreateTemplate = async (e: FormEvent) => {
@@ -66,12 +91,23 @@ export default function TemplateBuilderPage() {
     setCreating(true);
     setStatusMessage('Submitting interactive template to Meta Cloud API for review...');
 
-    const buttons = [];
+    const buttons: NonNullable<MessageTemplate['buttons']> = [];
     if (ctaText.trim() && ctaUrl.trim()) {
-      buttons.push({ type: 'URL' as const, text: ctaText.trim(), url: ctaUrl.trim() });
+      buttons.push({ type: 'URL', text: ctaText.trim(), url: ctaUrl.trim() });
     }
     if (quickReply1.trim()) {
-      buttons.push({ type: 'QUICK_REPLY' as const, text: quickReply1.trim() });
+      buttons.push({ type: 'QUICK_REPLY', text: quickReply1.trim() });
+    }
+    if (flowId.trim() && flowButtonText.trim()) {
+      buttons.push({
+        type: 'FLOW',
+        text: flowButtonText.trim(),
+        flow_id: flowId.trim(),
+        flow_action: flowAction,
+        ...(flowAction === 'navigate' && navigateScreen.trim()
+          ? { navigate_screen: navigateScreen.trim() }
+          : {}),
+      });
     }
 
     try {
@@ -106,6 +142,10 @@ export default function TemplateBuilderPage() {
       setCtaText('');
       setCtaUrl('');
       setQuickReply1('');
+      setFlowId('');
+      setFlowButtonText('');
+      setFlowAction('navigate');
+      setNavigateScreen('WELCOME');
       loadTemplates();
       setTimeout(() => setStatusMessage(''), 3500);
     } catch (err: any) {
@@ -252,7 +292,61 @@ export default function TemplateBuilderPage() {
                 placeholder="Quick Reply Label (e.g. Talk to Agent)"
                 value={quickReply1}
                 onChange={(e) => setQuickReply1(e.target.value)}
+                style={{ marginBottom: 'var(--space-3)' }}
               />
+
+              <div style={{ borderTop: '1px dashed var(--color-border)', paddingTop: 'var(--space-3)' }}>
+                <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--color-foreground-secondary)', marginBottom: '8px' }}>
+                  WhatsApp Flow Button (Outside 24h Window Trigger)
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)', marginBottom: 'var(--space-2)' }}>
+                  <select
+                    className="form-select-styled"
+                    value={flowId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFlowId(val);
+                      if (val && !flowButtonText) setFlowButtonText('Open Form');
+                    }}
+                  >
+                    <option value="">— No WhatsApp Flow Attached —</option>
+                    {whatsappFlows
+                      .filter((f) => Boolean(f.metaFlowId))
+                      .map((f) => (
+                        <option key={f._id} value={f.metaFlowId}>
+                          {f.name} ({f.status})
+                        </option>
+                      ))}
+                  </select>
+                  <input
+                    type="text"
+                    className="form-input-styled"
+                    placeholder="Flow Button Text (e.g. Book Now)"
+                    value={flowButtonText}
+                    onChange={(e) => setFlowButtonText(e.target.value)}
+                  />
+                </div>
+                {flowId && (
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' }}>
+                    <select
+                      className="form-select-styled"
+                      value={flowAction}
+                      onChange={(e) => setFlowAction(e.target.value as 'navigate' | 'data_exchange')}
+                    >
+                      <option value="navigate">Action: navigate (Static / First Screen)</option>
+                      <option value="data_exchange">Action: data_exchange (Dynamic Endpoint)</option>
+                    </select>
+                    <input
+                      type="text"
+                      className="form-input-styled"
+                      placeholder="Initial Screen ID (e.g. WELCOME)"
+                      value={navigateScreen}
+                      onChange={(e) => setNavigateScreen(e.target.value)}
+                      disabled={flowAction !== 'navigate'}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="form-group">
@@ -344,7 +438,7 @@ export default function TemplateBuilderPage() {
               </div>
 
               {/* Action Buttons Render inside Preview */}
-              {(ctaText || quickReply1) && (
+              {(ctaText || quickReply1 || (flowId && flowButtonText)) && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' }}>
                   {ctaText && (
                     <div style={{
@@ -379,6 +473,26 @@ export default function TemplateBuilderPage() {
                       cursor: 'pointer',
                     }}>
                       {quickReply1}
+                    </div>
+                  )}
+                  {flowId && flowButtonText && (
+                    <div style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: '6px',
+                      padding: '8px',
+                      textAlign: 'center',
+                      color: '#00a884',
+                      fontWeight: 700,
+                      fontSize: '11px',
+                      boxShadow: '0 1px 2px rgba(0,0,0,0.1)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '4px',
+                    }}>
+                      <Icon name="file-text" size={12} style={{ color: '#00a884' }} />
+                      <span>{flowButtonText}</span>
                     </div>
                   )}
                 </div>

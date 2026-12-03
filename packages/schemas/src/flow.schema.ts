@@ -4,8 +4,9 @@ export const FlowNodeConfigSchema = z
   .object({
     label: z.string(),
     // Trigger configuration
-    triggerType: z.enum(['any_message', 'keyword']).optional(),
+    triggerType: z.enum(['any_message', 'keyword', 'whatsapp_flow_submitted']).optional(),
     keywords: z.array(z.string()).optional(),
+    whatsappFlowId: z.string().optional(),
 
     // Condition configuration
     conditionType: z.enum(['sentiment', 'keyword_match']).optional(),
@@ -15,6 +16,11 @@ export const FlowNodeConfigSchema = z
     // Send Message configuration
     messageText: z.string().optional(),
     templateId: z.string().optional(),
+
+    // Send WhatsApp Flow configuration
+    flowBodyText: z.string().optional(),
+    flowCtaText: z.string().optional(),
+    draftMode: z.boolean().optional(),
 
     // AI Respond configuration
     systemPrompt: z.string().optional(),
@@ -33,7 +39,15 @@ export type FlowNodeConfigContract = z.infer<typeof FlowNodeConfigSchema>;
 
 export const FlowNodeSchema = z.object({
   id: z.string(),
-  type: z.enum(['trigger', 'condition', 'send_message', 'ai_respond', 'action', 'human_handoff']),
+  type: z.enum([
+    'trigger',
+    'condition',
+    'send_message',
+    'send_whatsapp_flow',
+    'ai_respond',
+    'action',
+    'human_handoff',
+  ]),
   data: FlowNodeConfigSchema,
   position: z.object({
     x: z.number(),

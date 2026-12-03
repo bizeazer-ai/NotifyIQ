@@ -26,7 +26,7 @@ import { MessagesService } from './messages.service.js';
 import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
 import { QueueService, QueueName } from '../queues/queue.service.js';
-import { SendMessageDto, SendMediaDto, SendTemplateDto, LaunchCampaignDto } from './dto/index.js';
+import { SendMessageDto, SendMediaDto, SendTemplateDto, SendInteractiveFlowDto, LaunchCampaignDto } from './dto/index.js';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 
 const tmpUploadsDir = path.resolve(process.cwd(), 'uploads', 'tmp');
@@ -121,6 +121,21 @@ export class MessagesController {
 
     return {
       message: 'Template message dispatched successfully',
+      data: message,
+    };
+  }
+
+  @Post('send-flow')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async sendInteractiveFlowMessage(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SendInteractiveFlowDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const message = await this.messagesService.sendInteractiveFlowMessage(workspaceId, body);
+
+    return {
+      message: 'Interactive WhatsApp Flow dispatched successfully',
       data: message,
     };
   }

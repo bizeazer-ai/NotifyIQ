@@ -13,6 +13,7 @@ import { decrypt } from '../../lib/utils/encryption.js';
 import { SocketGateway } from '../../socket/socket.gateway.js';
 import { SubscriptionLockService, PlatformFeature } from '../../common/services/subscription-lock.service.js';
 import { CampaignFlowService } from '../../flows/campaign-flow.service.js';
+import { WhatsappFlowsService } from '../../whatsapp-flows/whatsapp-flows.service.js';
 import { env } from 'process';
 
 interface CampaignJobData {
@@ -46,6 +47,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
     @Optional() @InjectModel(Campaign.name) private readonly campaignModel?: Model<CampaignDocument>,
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
     @Optional() private readonly campaignFlowService?: CampaignFlowService,
+    @Optional() private readonly whatsappFlowsService?: WhatsappFlowsService,
   ) { }
 
   onModuleInit() {
@@ -95,6 +97,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         // 1b. Resolve template's original registered language and components from Meta
         let originalLanguageCode = languageCode && languageCode !== 'en' ? languageCode : 'en_US';
         let templateBodyText = '';
+        let flowButtonMeta: { index: number; flowId?: string } | null = null;
         if (!isMock && businessAccountId) {
           try {
             const tplLookupUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/message_templates?name=${templateName}`;
@@ -111,6 +114,16 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
               const bodyComp = matchedTpl?.components?.find((c: any) => c.type === 'BODY');
               if (bodyComp?.text) {
                 templateBodyText = bodyComp.text;
+              }
+              const buttonsComp = matchedTpl?.components?.find((c: any) => c.type === 'BUTTONS');
+              if (Array.isArray(buttonsComp?.buttons)) {
+                const idx = buttonsComp.buttons.findIndex((b: any) => b.type === 'FLOW');
+                if (idx >= 0) {
+                  flowButtonMeta = {
+                    index: idx,
+                    flowId: buttonsComp.buttons[idx]?.flow_id,
+                  };
+                }
               }
             }
           } catch (err: any) {
@@ -222,6 +235,36 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
               type: 'body',
               parameters: bodyParams,
             });
+          }
+
+          // Inject per-recipient flow_token button component when template contains a FLOW CTA
+          if (flowButtonMeta && this.whatsappFlowsService) {
+            try {
+              const dispatch = await this.whatsappFlowsService.createDispatchToken({
+                workspaceId,
+                metaFlowId: flowButtonMeta.flowId || 'template_flow',
+                contactId: contact._id.toString(),
+                contactPhone: contact.phone,
+                conversationId: conversation._id.toString(),
+                campaignId,
+                dispatchType: 'template',
+              });
+              metaComponents.push({
+                type: 'button',
+                sub_type: 'flow',
+                index: String(flowButtonMeta.index),
+                parameters: [
+                  {
+                    type: 'action',
+                    action: {
+                      flow_token: dispatch.flowToken,
+                    },
+                  },
+                ],
+              });
+            } catch (flowTokErr: any) {
+              console.warn(`[CampaignWorker] Failed generating per-recipient flow_token: ${flowTokErr.message}`);
+            }
           }
 
           // 4. Dispatch template message via Meta Cloud API using original language

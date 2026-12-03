@@ -16,6 +16,7 @@ import { LeadExtractionService } from '../../../contacts/lead-extraction.service
 import { SubscriptionLockService, PlatformFeature } from '../../../common/services/subscription-lock.service.js';
 import { RedisService } from '../../../common/services/redis.service.js';
 import { CampaignFlowService } from '../../../flows/campaign-flow.service.js';
+import { WhatsappFlowsService } from '../../../whatsapp-flows/whatsapp-flows.service.js';
 
 interface MessageDebounceBuffer {
   workspace: WorkspaceDocument;
@@ -63,6 +64,7 @@ export class InboundMessageListener {
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
     @Optional() private readonly redisService?: RedisService,
     @Optional() private readonly campaignFlowService?: CampaignFlowService,
+    @Optional() private readonly whatsappFlowsService?: WhatsappFlowsService,
   ) {}
 
   /**
@@ -152,7 +154,27 @@ export class InboundMessageListener {
     if (msg.type === 'text') {
       messageBody = msg.text?.body || '';
     } else if (msg.type === 'interactive') {
-      messageBody = msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title || '[Interactive Message]';
+      if (msg.interactive?.type === 'nfm_reply') {
+        const rawJson = msg.interactive?.nfm_reply?.response_json || '{}';
+        try {
+          const parsedObj = JSON.parse(rawJson);
+          const { flow_token: _tok, ...answers } = parsedObj || {};
+          const lines = Object.entries(answers).map(
+            ([k, v]) => `• ${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`,
+          );
+          messageBody =
+            lines.length > 0
+              ? `Submitted WhatsApp Flow:\n${lines.join('\n')}`
+              : 'Submitted WhatsApp Flow';
+        } catch {
+          messageBody = msg.interactive?.nfm_reply?.body || '[WhatsApp Flow Submission]';
+        }
+      } else {
+        messageBody =
+          msg.interactive?.button_reply?.title ||
+          msg.interactive?.list_reply?.title ||
+          '[Interactive Message]';
+      }
     } else if (msg.type === 'image') {
       messageBody = msg.image?.caption || '[Image]';
       mediaUrl = msg.image?.id ? `/api/messages/media/${msg.image.id}` : null;
@@ -286,6 +308,46 @@ export class InboundMessageListener {
         if (now > val.resetAt) {
           this.contactReplyTracker.delete(key);
         }
+      }
+    }
+
+    // ── 6b. Native Meta WhatsApp Flow nfm_reply Submission Handling ──
+    if (
+      msg.type === 'interactive' &&
+      msg.interactive?.type === 'nfm_reply' &&
+      this.whatsappFlowsService
+    ) {
+      try {
+        const rawResponseJson = msg.interactive?.nfm_reply?.response_json || '{}';
+        const nfmResult = await this.whatsappFlowsService.handleNfmReplySubmission({
+          workspaceId,
+          contact,
+          conversationId: conversation._id.toString(),
+          waMessageId: msg.id,
+          rawResponseJson,
+        });
+
+        await this.flowExecutionEngine
+          .executeFlowForWhatsappFlowSubmission(workspaceId, conversation, contact, {
+            whatsappFlowId: nfmResult.whatsappFlowId,
+            metaFlowId: nfmResult.metaFlowId,
+            triggerAutomationFlowId: nfmResult.triggerAutomationFlowId,
+            parsedResponses: nfmResult.parsedResponses,
+          })
+          .catch((err) =>
+            this.logger.warn(
+              `[InboundMessage] Follow-up automation error after nfm_reply: ${err.message}`,
+            ),
+          );
+
+        if (nfmResult.suppressAiAutoReply) {
+          this.logger.log(
+            `[InboundMessage] Recorded WhatsApp Flow nfm_reply from ${phone} (flow_token=${nfmResult.flowToken}). Suppressing generic AI auto-reply.`,
+          );
+          return;
+        }
+      } catch (err: any) {
+        this.logger.error(`[InboundMessage] Error recording nfm_reply submission: ${err.message}`);
       }
     }
 

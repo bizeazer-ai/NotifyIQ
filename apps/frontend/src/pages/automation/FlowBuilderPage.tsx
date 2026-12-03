@@ -11,6 +11,7 @@ const NODE_TYPES = [
   { type: 'trigger', label: 'Trigger', color: 'var(--sentiment-positive)', description: 'Inbound Webhook / Keyword Event' },
   { type: 'condition', label: 'Condition', color: 'var(--accent-light)', description: 'Router & Sentiment / Keyword Check' },
   { type: 'send_message', label: 'Send Message', color: '#00a4bd', description: 'WhatsApp Outbound Message' },
+  { type: 'send_whatsapp_flow', label: 'Send WA Flow', color: '#10b981', description: 'Interactive WhatsApp Form' },
   { type: 'ai_respond', label: 'AI Respond', color: '#8b5cf6', description: 'Google Gemini Auto-Reply & RAG' },
   { type: 'action', label: 'Action', color: '#f59e0b', description: 'Tag Contact / Update CRM' },
   { type: 'human_handoff', label: 'Human Handoff', color: 'var(--sentiment-urgent)', description: 'Escalate to Live Inbox Agent' },
@@ -42,6 +43,7 @@ export default function FlowBuilderPage() {
   const [simRunning, setSimRunning] = useState(false);
   const [simResult, setSimResult] = useState<any | null>(null);
   const [highlightedNodeIds, setHighlightedNodeIds] = useState<string[]>([]);
+  const [whatsappFlows, setWhatsappFlows] = useState<Array<{ _id: string; name: string; status: string }>>([]);
 
   const loadFlows = async () => {
     setLoading(true);
@@ -68,6 +70,12 @@ export default function FlowBuilderPage() {
 
   useEffect(() => {
     loadFlows();
+    apiClient
+      .get<{ data: Array<{ _id: string; name: string; status: string }> }>('/api/whatsapp-flows')
+      .then((res) => {
+        if (res.data) setWhatsappFlows(res.data);
+      })
+      .catch(() => setWhatsappFlows([]));
   }, []);
 
   const handleCreateNewFlow = async () => {
@@ -281,6 +289,14 @@ export default function FlowBuilderPage() {
         ...(type === 'trigger' ? { triggerType: 'keyword', keywords: ['hello', 'help'] } : {}),
         ...(type === 'condition' ? { conditionType: 'sentiment', value: 'positive' } : {}),
         ...(type === 'send_message' ? { messageText: 'Hello! How can we help you today?' } : {}),
+        ...(type === 'send_whatsapp_flow'
+          ? {
+              whatsappFlowId: whatsappFlows[0]?._id || '',
+              flowBodyText: 'Please fill out this quick form:',
+              flowCtaText: 'Open Form',
+              draftMode: false,
+            }
+          : {}),
         ...(type === 'ai_respond' ? { useKnowledgeBase: true, systemPrompt: 'Be a polite support agent.' } : {}),
         ...(type === 'action' ? { actionType: 'add_tag', tagName: 'lead' } : {}),
         ...(type === 'human_handoff' ? { reason: 'Requires manual assistance' } : {}),
@@ -307,6 +323,14 @@ export default function FlowBuilderPage() {
         ...(type === 'trigger' ? { triggerType: 'any_message', keywords: [] } : {}),
         ...(type === 'condition' ? { conditionType: 'sentiment', value: 'positive' } : {}),
         ...(type === 'send_message' ? { messageText: 'Hello! How can we help you today?' } : {}),
+        ...(type === 'send_whatsapp_flow'
+          ? {
+              whatsappFlowId: whatsappFlows[0]?._id || '',
+              flowBodyText: 'Please fill out this quick form:',
+              flowCtaText: 'Open Form',
+              draftMode: false,
+            }
+          : {}),
         ...(type === 'ai_respond' ? { useKnowledgeBase: true, systemPrompt: 'Be a polite support agent.' } : {}),
         ...(type === 'action' ? { actionType: 'add_tag', tagName: 'lead' } : {}),
         ...(type === 'human_handoff' ? { reason: 'Requires manual assistance' } : {}),
@@ -910,7 +934,13 @@ export default function FlowBuilderPage() {
                     {/* Preview Subtitle */}
                     <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', fontStyle: 'italic', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {node.type === 'send_message' && (node.data.messageText || 'Outbound text')}
-                      {node.type === 'trigger' && (node.data.triggerType === 'keyword' ? `Keywords: ${node.data.keywords?.join(', ') || 'None'}` : 'Any Inbound Message')}
+                      {node.type === 'send_whatsapp_flow' && (node.data.flowBodyText || 'Interactive WhatsApp Flow')}
+                      {node.type === 'trigger' &&
+                        (node.data.triggerType === 'keyword'
+                          ? `Keywords: ${node.data.keywords?.join(', ') || 'None'}`
+                          : node.data.triggerType === 'whatsapp_flow_submitted'
+                            ? 'WhatsApp Flow Submitted'
+                            : 'Any Inbound Message')}
                       {node.type === 'condition' && `Route: ${node.data.conditionType || 'sentiment'}`}
                       {node.type === 'action' && `Tag: ${node.data.tagName || 'lead'}`}
                       {node.type === 'ai_respond' && (node.data.useKnowledgeBase ? 'RAG Search' : 'AI Prompt')}
@@ -1103,6 +1133,7 @@ export default function FlowBuilderPage() {
                   >
                     <option value="any_message">Any Inbound Message</option>
                     <option value="keyword">Keyword Match</option>
+                    <option value="whatsapp_flow_submitted">WhatsApp Flow Submitted (nfm_reply)</option>
                   </select>
 
                   {selectedNode.data.triggerType === 'keyword' && (
@@ -1115,6 +1146,27 @@ export default function FlowBuilderPage() {
                         onChange={(e) => handleUpdateNodeConfig('keywords', e.target.value.split(',').map((s) => s.trim()))}
                         style={{ width: '100%', padding: '6px 10px', marginTop: '4px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', borderRadius: '6px', fontSize: '12px' }}
                       />
+                    </div>
+                  )}
+
+                  {selectedNode.data.triggerType === 'whatsapp_flow_submitted' && (
+                    <div style={{ marginTop: '8px' }}>
+                      <label style={{ fontSize: '10px', color: 'var(--text-secondary)', fontWeight: 700 }}>Filter by WhatsApp Flow (Optional)</label>
+                      <select
+                        value={selectedNode.data.whatsappFlowId || ''}
+                        onChange={(e) => handleUpdateNodeConfig('whatsappFlowId', e.target.value)}
+                        style={{ width: '100%', padding: '6px 10px', marginTop: '4px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', borderRadius: '6px', fontSize: '12px' }}
+                      >
+                        <option value="">Any WhatsApp Flow Submission</option>
+                        {whatsappFlows.map((wf) => (
+                          <option key={wf._id} value={wf._id}>
+                            {wf.name} ({wf.status})
+                          </option>
+                        ))}
+                      </select>
+                      <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                        Tip: Use <code>&#123;&#123;flow.field_name&#125;&#125;</code> inside Send Message nodes.
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1157,6 +1209,54 @@ export default function FlowBuilderPage() {
                     placeholder="Enter message body to dispatch..."
                     style={{ width: '100%', padding: '8px', marginTop: '4px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', borderRadius: '6px', fontSize: '12px', outline: 'none' }}
                   />
+                </div>
+              )}
+
+              {selectedNode.type === 'send_whatsapp_flow' && (
+                <div style={{ background: 'var(--bg-tertiary)', padding: '12px', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div>
+                    <label style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700 }}>WhatsApp Flow</label>
+                    <select
+                      value={selectedNode.data.whatsappFlowId || ''}
+                      onChange={(e) => handleUpdateNodeConfig('whatsappFlowId', e.target.value)}
+                      style={{ width: '100%', padding: '6px 10px', marginTop: '4px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', borderRadius: '6px', fontSize: '12px' }}
+                    >
+                      <option value="">— Select WhatsApp Flow —</option>
+                      {whatsappFlows.map((wf) => (
+                        <option key={wf._id} value={wf._id}>
+                          {wf.name} ({wf.status})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '10px', color: 'var(--text-secondary)', fontWeight: 700 }}>Prompt Body</label>
+                    <textarea
+                      rows={3}
+                      value={selectedNode.data.flowBodyText || ''}
+                      onChange={(e) => handleUpdateNodeConfig('flowBodyText', e.target.value)}
+                      placeholder="Please complete our quick booking form:"
+                      style={{ width: '100%', padding: '8px', marginTop: '4px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', borderRadius: '6px', fontSize: '12px', outline: 'none' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '10px', color: 'var(--text-secondary)', fontWeight: 700 }}>CTA Button Label</label>
+                    <input
+                      type="text"
+                      value={selectedNode.data.flowCtaText || ''}
+                      onChange={(e) => handleUpdateNodeConfig('flowCtaText', e.target.value)}
+                      placeholder="Open Form"
+                      style={{ width: '100%', padding: '6px 10px', marginTop: '4px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', borderRadius: '6px', fontSize: '12px' }}
+                    />
+                  </div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: 'var(--text-primary)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedNode.data.draftMode)}
+                      onChange={(e) => handleUpdateNodeConfig('draftMode', e.target.checked)}
+                    />
+                    Send in Draft Mode (for unpublished flows)
+                  </label>
                 </div>
               )}
 

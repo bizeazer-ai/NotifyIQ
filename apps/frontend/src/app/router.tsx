@@ -16,6 +16,7 @@ const ContactsPage = lazy(() => import('../pages/dashboard/ContactsPage'));
 const CampaignsPage = lazy(() => import('../pages/dashboard/CampaignsPage'));
 const CreateCampaignPage = lazy(() => import('../pages/campaigns/CreateCampaignPage'));
 const FlowBuilderPage = lazy(() => import('../pages/automation/FlowBuilderPage'));
+const WhatsappFlowsPage = lazy(() => import('../pages/automation/WhatsappFlowsPage'));
 const BillingPage = lazy(() => import('../pages/billing/BillingPage'));
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'));
 const StaffPage = lazy(() => import('../pages/settings/StaffPage'));
@@ -169,6 +170,14 @@ export const router = createBrowserRouter([
             element: (
               <Suspense fallback={<PageLoader />}>
                 <FlowBuilderPage />
+              </Suspense>
+            ),
+          },
+          {
+            path: '/flows/whatsapp',
+            element: (
+              <Suspense fallback={<PageLoader />}>
+                <WhatsappFlowsPage />
               </Suspense>
             ),
           },

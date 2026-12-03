@@ -55,6 +55,7 @@ export default function DashboardLayout() {
     if (p === '/campaigns') return 'Broadcast Campaigns';
     if (p === '/campaigns/templates') return 'WhatsApp Message Templates';
     if (p === '/flows') return 'Visual Automation Flows';
+    if (p === '/flows/whatsapp') return 'WhatsApp Flows Studio';
     if (p === '/knowledge-base') return 'RAG Grounded Knowledge Base';
     if (p === '/profile') return 'User Profile & Account Security';
     if (p === '/billing') return 'Billing & Usage Analytics';
@@ -207,7 +208,7 @@ export default function DashboardLayout() {
           {/* Automations Collapsible Dropdown Submenu */}
           <div className="menu-group-label" style={{ marginTop: '12px' }}>Automations & Intelligence</div>
           <div
-            className={`menu-item ${isActiveAny('/flows', '/knowledge-base') ? 'active-parent' : ''}`}
+            className={`menu-item ${isActiveAny('/flows', '/flows/whatsapp', '/knowledge-base') ? 'active-parent' : ''}`}
             onClick={() => toggleSubmenu('automations')}
             style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
           >
@@ -235,6 +236,12 @@ export default function DashboardLayout() {
               <Link to="/flows" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
                 <div className={`menu-item ${isActive('/flows') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
                   <span className="menu-title">• Visual Flow Builder</span>
+                </div>
+              </Link>
+              <Link to="/flows/whatsapp" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
+                <div className={`menu-item ${isActive('/flows/whatsapp') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
+                  <span className="menu-title">• WhatsApp Flows</span>
+                  <span className="nav-badge" style={{ marginLeft: 'auto', fontSize: '10px', padding: '1px 6px', background: 'rgba(16,185,129,0.15)', color: '#10b981' }}>FORMS</span>
                 </div>
               </Link>
               <Link to="/knowledge-base" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>

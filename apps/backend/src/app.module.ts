@@ -24,6 +24,7 @@ import { ApiKeysModule } from './api-keys/api-keys.module.js';
 import { StaffModule } from './staff/staff.module.js';
 import { SubscriptionLockModule } from './common/subscription-lock.module.js';
 import { StripeClientModule } from './common/stripe-client.module.js';
+import { WhatsappFlowsModule } from './whatsapp-flows/whatsapp-flows.module.js';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -61,6 +62,7 @@ const getFrontendDistPath = (): string => {
     StaffModule,
     SubscriptionLockModule,
     StripeClientModule,
+    WhatsappFlowsModule,
     ServeStaticModule.forRoot({
       rootPath: getFrontendDistPath(),
       serveRoot: '/',

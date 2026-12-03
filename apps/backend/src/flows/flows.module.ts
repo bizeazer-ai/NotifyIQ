@@ -9,9 +9,10 @@ import { CampaignFlowService } from './campaign-flow.service.js';
 
 import { MessagesModule } from '../messages/messages.module.js';
 import { OutboundWebhooksModule } from '../outbound-webhooks/outbound-webhooks.module.js';
+import { WhatsappFlowsModule } from '../whatsapp-flows/whatsapp-flows.module.js';
 
 @Module({
-  imports: [DatabaseModule, SocketModule, AiModule, MessagesModule, OutboundWebhooksModule],
+  imports: [DatabaseModule, SocketModule, AiModule, MessagesModule, OutboundWebhooksModule, WhatsappFlowsModule],
   controllers: [FlowsController],
   providers: [FlowsService, FlowExecutionEngine, CampaignFlowService],
   exports: [FlowsService, FlowExecutionEngine, CampaignFlowService],

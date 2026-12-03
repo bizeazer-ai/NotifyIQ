@@ -10,6 +10,7 @@ import { RagService } from '../ai/rag.service.js';
 import { MessagesService } from '../messages/messages.service.js';
 import { OutboundWebhookDispatcher } from '../outbound-webhooks/outbound-webhook.dispatcher.js';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
+import { WhatsappFlowsService } from '../whatsapp-flows/whatsapp-flows.service.js';
 
 export interface FlowExecutionResult {
   executed: boolean;
@@ -42,6 +43,7 @@ export class FlowExecutionEngine {
     private readonly messagesService: MessagesService,
     @Optional() private readonly dispatcher?: OutboundWebhookDispatcher,
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
+    @Optional() private readonly whatsappFlowsService?: WhatsappFlowsService,
   ) { }
 
 
@@ -97,12 +99,14 @@ export class FlowExecutionEngine {
       if (targetFlow) break;
     }
 
-    // 2. Pass 2: If no explicit keyword matched, find default catch-all active flow
+    // 2. Pass 2: If no explicit keyword matched, find default catch-all active flow (exclude whatsapp_flow_submitted triggers)
     if (!targetFlow) {
       for (const flowItem of activeFlows) {
         if (!flowItem.nodes || flowItem.nodes.length === 0) continue;
         const defaultTrigger = flowItem.nodes.find(
-          (n: any) => n.type === 'trigger' && (n.data?.triggerType === 'any_message' || !n.data?.keywords?.length)
+          (n: any) =>
+            n.type === 'trigger' &&
+            (n.data?.triggerType === 'any_message' || (!n.data?.triggerType && !n.data?.keywords?.length)),
         );
         if (defaultTrigger) {
           targetFlow = flowItem;
@@ -116,8 +120,109 @@ export class FlowExecutionEngine {
       return { executed: false, reason: 'no_matching_trigger' };
     }
 
-    const flow = targetFlow;
-    const matchedTrigger = matchedTriggerNode;
+    return this.runFlowGraph(
+      workspaceId,
+      targetFlow,
+      matchedTriggerNode,
+      conversation,
+      contact,
+      messageBody,
+      sentiment,
+      isSimulation,
+    );
+  }
+
+  /**
+   * Executes an active automation flow triggered by an inbound WhatsApp Flow `nfm_reply` submission
+   */
+  async executeFlowForWhatsappFlowSubmission(
+    workspaceId: string,
+    conversation: ConversationDocument,
+    contact: ContactDocument,
+    submissionContext: {
+      whatsappFlowId?: string | null;
+      metaFlowId?: string | null;
+      triggerAutomationFlowId?: string | null;
+      parsedResponses: Record<string, any>;
+    },
+  ): Promise<FlowExecutionResult> {
+    if (this.subscriptionLockService) {
+      const allowed = await this.subscriptionLockService.hasFeatureAccess(
+        workspaceId,
+        PlatformFeature.AUTO_REPLY,
+      );
+      if (!allowed) {
+        return { executed: false, reason: 'subscription_locked' };
+      }
+    }
+
+    let targetFlow: FlowDocument | null = null;
+    let matchedTrigger: any = null;
+
+    if (submissionContext.triggerAutomationFlowId) {
+      targetFlow = await this.flowModel.findOne({
+        _id: submissionContext.triggerAutomationFlowId,
+        workspaceId,
+        active: true,
+      });
+      if (targetFlow) {
+        matchedTrigger = targetFlow.nodes?.find((n: any) => n.type === 'trigger') || targetFlow.nodes?.[0];
+      }
+    }
+
+    if (!targetFlow) {
+      const activeFlows = await this.flowModel
+        .find({ workspaceId, active: true })
+        .sort({ priority: -1, createdAt: -1 });
+
+      for (const flowItem of activeFlows) {
+        const triggerNode = flowItem.nodes?.find(
+          (n: any) =>
+            n.type === 'trigger' &&
+            n.data?.triggerType === 'whatsapp_flow_submitted' &&
+            (!n.data?.whatsappFlowId ||
+              n.data.whatsappFlowId === submissionContext.whatsappFlowId),
+        );
+        if (triggerNode) {
+          targetFlow = flowItem;
+          matchedTrigger = triggerNode;
+          break;
+        }
+      }
+    }
+
+    if (!targetFlow || !matchedTrigger) {
+      return { executed: false, reason: 'no_matching_flow_submission_trigger' };
+    }
+
+    const summaryText = Object.entries(submissionContext.parsedResponses || {})
+      .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+      .join(', ');
+
+    return this.runFlowGraph(
+      workspaceId,
+      targetFlow,
+      matchedTrigger,
+      conversation,
+      contact,
+      summaryText || '[WhatsApp Flow Submitted]',
+      conversation?.sentiment || 'neutral',
+      false,
+      submissionContext.parsedResponses,
+    );
+  }
+
+  private async runFlowGraph(
+    workspaceId: string,
+    flow: FlowDocument,
+    matchedTrigger: any,
+    conversation: ConversationDocument,
+    contact: ContactDocument,
+    messageBody: string,
+    sentiment: string,
+    isSimulation: boolean,
+    flowResponses?: Record<string, any>,
+  ): Promise<FlowExecutionResult> {
 
     // Cycle detection guard: DFS cycle detection
     if (this.hasCycle(flow.nodes || [], flow.edges || [])) {
@@ -200,7 +305,12 @@ export class FlowExecutionEngine {
 
         case 'send_message': {
           const config = currentNode.data || {};
-          const msgText = config.messageText || config.label || 'Thank you for contacting us!';
+          const rawText = config.messageText || config.label || 'Thank you for contacting us!';
+          const msgText = flowResponses
+            ? rawText.replace(/\{\{flow\.([a-zA-Z0-9_]+)\}\}/g, (_: string, key: string) =>
+                flowResponses[key] !== undefined ? String(flowResponses[key]) : '',
+              )
+            : rawText;
           let stepStatus: 'success' | 'failed' = 'success';
 
           if (!isSimulation && contact?.phone) {
@@ -358,6 +468,53 @@ export class FlowExecutionEngine {
             type: 'human_handoff',
             label: nodeLabel,
             detail: `Escalated conversation to human agent: ${reason}`,
+          });
+
+          currentNodeId = this.getNextNodeId(flow, currentNode.id, null);
+          break;
+        }
+
+        case 'send_whatsapp_flow': {
+          const config = currentNode.data || {};
+          const whatsappFlowId = config.whatsappFlowId;
+          let stepStatus: 'success' | 'failed' = 'success';
+          let detailMsg = '';
+
+          if (!isSimulation && contact?.phone && whatsappFlowId && this.whatsappFlowsService) {
+            try {
+              await this.executeWithTimeout(
+                this.whatsappFlowsService.dispatchFlow(workspaceId, whatsappFlowId, {
+                  to: contact.phone,
+                  dispatchType: config.dispatchType || 'interactive',
+                  headerText: config.headerText,
+                  bodyText: config.bodyText || config.messageText || 'Please complete our interactive form:',
+                  footerText: config.footerText,
+                  ctaText: config.ctaText || 'Open Form',
+                  templateName: config.templateName,
+                  languageCode: config.languageCode,
+                  automationFlowId: flow._id.toString(),
+                }),
+                10000,
+                null,
+              );
+              detailMsg = `Dispatched WhatsApp Flow (${config.flowName || whatsappFlowId})`;
+            } catch (err: any) {
+              stepStatus = 'failed';
+              detailMsg = `Failed dispatching WhatsApp Flow: ${err.message}`;
+              this.logger.error(`[FlowExecutionEngine] ${detailMsg}`);
+            }
+          } else {
+            detailMsg = `[Simulation] Dispatched WhatsApp Flow (${config.flowName || whatsappFlowId || 'Unconfigured'})`;
+          }
+
+          actionsTaken.push(`send_whatsapp_flow: ${whatsappFlowId || 'none'}`);
+          executionLog.push({
+            nodeId: currentNode.id,
+            type: 'send_whatsapp_flow',
+            label: nodeLabel,
+            status: stepStatus,
+            durationMs: Date.now() - stepStartTime,
+            detail: detailMsg,
           });
 
           currentNodeId = this.getNextNodeId(flow, currentNode.id, null);

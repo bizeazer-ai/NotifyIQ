@@ -129,6 +129,17 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
   const [templateModalData, setTemplateModalData] = useState<TemplateModalData | null>(null);
   const [sendingTemplate, setSendingTemplate] = useState(false);
 
+  // WhatsApp Flow Modal State
+  const [whatsappFlows, setWhatsappFlows] = useState<
+    Array<{ _id: string; name: string; status: string; isDynamic?: boolean; metaFlowId?: string }>
+  >([]);
+  const [isFlowModalOpen, setIsFlowModalOpen] = useState(false);
+  const [selectedWhatsappFlowId, setSelectedWhatsappFlowId] = useState('');
+  const [flowBodyText, setFlowBodyText] = useState('Please complete this quick form:');
+  const [flowCtaText, setFlowCtaText] = useState('Open Form');
+  const [flowDraftMode, setFlowDraftMode] = useState(false);
+  const [sendingFlow, setSendingFlow] = useState(false);
+
   // Media Attachment State
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const headerFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -160,6 +171,17 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
         if (res.data) setWabaTemplates(res.data);
       })
       .catch(() => setWabaTemplates([]));
+    apiClient
+      .get<{ data: any[] }>('/api/whatsapp-flows')
+      .then((res) => {
+        if (res.data) {
+          setWhatsappFlows(res.data);
+          if (res.data.length > 0 && !selectedWhatsappFlowId) {
+            setSelectedWhatsappFlowId(res.data[0]._id);
+          }
+        }
+      })
+      .catch(() => setWhatsappFlows([]));
   }, []);
 
   const [members, setMembers] = useState<Array<{ _id: string; name: string; email: string; role: string }>>([]);
@@ -180,6 +202,29 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
       toast.success(`Conversation marked as ${newStatus}`);
     } catch (err: any) {
       toast.error(err || 'Failed to update conversation status');
+    }
+  };
+
+  const handleSendWhatsappFlow = async () => {
+    if (!activeConv || !selectedWhatsappFlowId) {
+      toast.error('Please select a WhatsApp Flow to send');
+      return;
+    }
+    setSendingFlow(true);
+    try {
+      await apiClient.post(`/api/whatsapp-flows/${selectedWhatsappFlowId}/send`, {
+        to: activeConv.phone,
+        dispatchType: 'interactive',
+        bodyText: flowBodyText.trim() || 'Please fill out this quick form:',
+        ctaText: flowCtaText.trim() || 'Open Form',
+        draftMode: flowDraftMode,
+      });
+      toast.success('Interactive WhatsApp Flow sent!');
+      setIsFlowModalOpen(false);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to send WhatsApp Flow');
+    } finally {
+      setSendingFlow(false);
     }
   };
 
@@ -1059,8 +1104,19 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                                     {renderTemplateMessageBody(msg.body, wabaTemplates)}
                                   </div>
                                 </div>
+                              ) : msg.type === 'interactive' ? (
+                                /* 6. Interactive / WhatsApp Flow Submission Card */
+                                <div className="interactive-flow-card" style={{ maxWidth: '100%' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '10.5px', fontWeight: 700, opacity: 0.85, marginBottom: '6px', letterSpacing: '0.4px', textTransform: 'uppercase' }}>
+                                    <span className="badge badge-success" style={{ fontSize: '9.5px', padding: '1px 5px' }}>WHATSAPP FLOW</span>
+                                    <span>{msg.direction === 'inbound' ? 'Form Submission' : 'Interactive Form'}</span>
+                                  </div>
+                                  <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'break-word' }}>
+                                    {msg.body}
+                                  </div>
+                                </div>
                               ) : (
-                                /* 6. Standard Text Message (with full break-word wrapping) */
+                                /* 7. Standard Text Message (with full break-word wrapping) */
                                 <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'break-word' }}>
                                   {msg.body}
                                 </div>
@@ -1233,6 +1289,16 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
             onClick={() => fileInputRef.current?.click()}
           >
             <Icon name="attachment" size={16} />
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-secondary btn-icon"
+            title="Send Interactive WhatsApp Flow"
+            onClick={() => setIsFlowModalOpen(true)}
+            disabled={!isWindowActive}
+          >
+            <Icon name="file-text" size={16} />
           </button>
 
           <input
@@ -1593,6 +1659,130 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                     <span>Send Template Message</span>
                   </>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal 3: Send Interactive WhatsApp Flow ────────────────────────── */}
+      {isFlowModalOpen && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            backgroundColor: 'rgba(0,0,0,0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 50,
+            padding: '16px',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: 'var(--color-surface)',
+              borderRadius: 'var(--radius-lg)',
+              border: '1px solid var(--color-border)',
+              width: '100%',
+              maxWidth: '460px',
+              padding: '20px',
+              boxShadow: 'var(--shadow-xl)',
+              animation: 'fadeIn 0.2s ease',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+              <div style={{ fontWeight: 700, fontSize: '16px', color: 'var(--color-foreground)' }}>
+                Send Interactive WhatsApp Flow
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setIsFlowModalOpen(false)}
+                style={{ padding: '4px' }}
+              >
+                <Icon name="close" size={16} />
+              </button>
+            </div>
+
+            {whatsappFlows.length === 0 ? (
+              <div style={{ fontSize: '13px', color: 'var(--color-foreground-secondary)', marginBottom: '16px' }}>
+                No WhatsApp Flows found. Create one in Automations &rarr; WhatsApp Flows first.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '16px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
+                    Select Flow
+                  </label>
+                  <select
+                    className="form-select-styled"
+                    value={selectedWhatsappFlowId}
+                    onChange={(e) => setSelectedWhatsappFlowId(e.target.value)}
+                    style={{ width: '100%' }}
+                  >
+                    {whatsappFlows.map((wf) => (
+                      <option key={wf._id} value={wf._id}>
+                        {wf.name} ({wf.status}{wf.isDynamic ? ' • Dynamic' : ''})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
+                    Message Prompt
+                  </label>
+                  <textarea
+                    className="form-textarea"
+                    rows={3}
+                    value={flowBodyText}
+                    onChange={(e) => setFlowBodyText(e.target.value)}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
+                    CTA Button Text
+                  </label>
+                  <input
+                    type="text"
+                    className="form-input-styled"
+                    value={flowCtaText}
+                    onChange={(e) => setFlowCtaText(e.target.value)}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={flowDraftMode}
+                    onChange={(e) => setFlowDraftMode(e.target.checked)}
+                  />
+                  <span>Send in Draft Mode (for unpublished Meta test flows)</span>
+                </label>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setIsFlowModalOpen(false)}
+                disabled={sendingFlow}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={handleSendWhatsappFlow}
+                disabled={sendingFlow || whatsappFlows.length === 0 || !selectedWhatsappFlowId}
+              >
+                <Icon name="send" size={14} />
+                <span>{sendingFlow ? 'Sending...' : 'Send Flow'}</span>
               </button>
             </div>
           </div>

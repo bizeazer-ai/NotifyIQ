@@ -4,7 +4,7 @@ import { Type } from 'class-transformer';
 export class TemplateButtonDto {
   @IsString()
   @IsNotEmpty()
-  type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER';
+  type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER' | 'FLOW';
 
   @IsString()
   @IsNotEmpty()
@@ -21,6 +21,22 @@ export class TemplateButtonDto {
   @IsString()
   @IsOptional()
   phone_number?: string;
+
+  @IsString()
+  @IsOptional()
+  flow_id?: string;
+
+  @IsString()
+  @IsOptional()
+  flow_name?: string;
+
+  @IsString()
+  @IsOptional()
+  flow_action?: 'navigate' | 'data_exchange';
+
+  @IsString()
+  @IsOptional()
+  navigate_screen?: string;
 }
 
 export class CreateTemplateDto {

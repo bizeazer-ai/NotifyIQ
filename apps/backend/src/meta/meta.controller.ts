@@ -44,6 +44,17 @@ export class MetaController {
     };
   }
 
+  @Post('subscribe-webhooks')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async subscribeWabaWebhooks(@Req() req: AuthenticatedRequest) {
+    const workspaceId = req.workspaceId as string;
+    const result = await this.metaService.subscribeWabaWebhooks(workspaceId);
+    return {
+      message: 'WABA subscribed to webhook fields successfully',
+      data: result,
+    };
+  }
+
 
   @Post('embedded-signup/callback')
   @UseGuards(AuthGuard, WorkspaceGuard)

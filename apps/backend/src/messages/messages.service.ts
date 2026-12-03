@@ -38,6 +38,20 @@ export interface SendTemplateDto {
   mediaUrl?: string;
 }
 
+export interface SendInteractiveFlowParams {
+  to: string;
+  flowId: string;
+  flowToken: string;
+  ctaText?: string;
+  headerText?: string;
+  bodyText: string;
+  footerText?: string;
+  flowAction?: 'navigate' | 'data_exchange';
+  initialScreen?: string;
+  initialData?: Record<string, any>;
+  draftMode?: boolean;
+}
+
 @Injectable()
 export class MessagesService {
   constructor(
@@ -711,6 +725,119 @@ export class MessagesService {
       status: 'sent',
       body: dto.renderedBody || `[Template: ${dto.templateName}]`,
       mediaUrl: dto.mediaUrl || null,
+    });
+
+    this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+      message: messageRecord,
+      contact,
+      conversation,
+    });
+
+    return messageRecord;
+  }
+
+  /**
+   * Sends an interactive WhatsApp Flow message inside the 24-hour customer service window:
+   * POST /{PHONE_NUMBER_ID}/messages with type: "interactive" and interactive.type: "flow".
+   */
+  async sendInteractiveFlowMessage(
+    workspaceId: string,
+    dto: SendInteractiveFlowParams,
+  ): Promise<MessageDocument> {
+    const {
+      phoneNumberId,
+      decryptedToken,
+      phone,
+      contact,
+      conversation,
+      isMock,
+    } = await this.prepareOutboundContext(workspaceId, dto.to, false);
+
+    let waMessageId = '';
+    const ctaText = (dto.ctaText || 'Open Form').trim();
+    const flowAction = dto.flowAction || 'navigate';
+
+    const parameters: Record<string, any> = {
+      flow_message_version: '3',
+      flow_token: dto.flowToken,
+      flow_id: dto.flowId,
+      flow_cta: ctaText,
+      flow_action: flowAction,
+    };
+
+    if (dto.draftMode) {
+      parameters.mode = 'draft';
+    }
+
+    if (flowAction === 'navigate' && (dto.initialScreen || dto.initialData)) {
+      parameters.flow_action_payload = {
+        ...(dto.initialScreen ? { screen: dto.initialScreen } : {}),
+        ...(dto.initialData && Object.keys(dto.initialData).length > 0 ? { data: dto.initialData } : {}),
+      };
+    }
+
+    const interactivePayload: Record<string, any> = {
+      type: 'flow',
+      body: { text: dto.bodyText },
+      action: {
+        name: 'flow',
+        parameters,
+      },
+    };
+
+    if (dto.headerText?.trim()) {
+      interactivePayload.header = { type: 'text', text: dto.headerText.trim() };
+    }
+    if (dto.footerText?.trim()) {
+      interactivePayload.footer = { text: dto.footerText.trim() };
+    }
+
+    if (!isMock) {
+      try {
+        const version = process.env.META_API_VERSION || 'v20.0';
+        const metaUrl = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
+
+        const response = await this.metaFetch(metaUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${decryptedToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            recipient_type: 'individual',
+            to: phone.replace('+', ''),
+            type: 'interactive',
+            interactive: interactivePayload,
+          }),
+        });
+
+        const data = (await response.json()) as any;
+
+        if (!response.ok || !data.messages?.[0]?.id) {
+          const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
+          throw new BadRequestException(errMsg);
+        }
+
+        waMessageId = data.messages[0].id;
+      } catch (err: any) {
+        if (err instanceof BadRequestException) {
+          throw err;
+        }
+        throw new BadRequestException(err instanceof Error ? err.message : 'Meta interactive flow dispatch failed');
+      }
+    } else {
+      waMessageId = `wamid.mock_flow_${crypto.randomBytes(16).toString('hex')}`;
+    }
+
+    const messageRecord = await this.messageModel.create({
+      workspaceId,
+      conversationId: conversation._id.toString(),
+      waMessageId,
+      direction: 'outbound',
+      type: 'interactive',
+      status: 'sent',
+      body: `${dto.bodyText}\n[WhatsApp Flow: ${ctaText}]`,
     });
 
     this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
