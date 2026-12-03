@@ -120,3 +120,4 @@ export const WhatsappFlowSchema = SchemaFactory.createForClass(WhatsappFlow);
 
 WhatsappFlowSchema.index({ workspaceId: 1, metaFlowId: 1 }, { unique: true });
 WhatsappFlowSchema.index({ workspaceId: 1, status: 1 });
+

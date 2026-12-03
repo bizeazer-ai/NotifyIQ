@@ -105,3 +105,4 @@ export class WhatsappFlowSubmission {
 export const WhatsappFlowSubmissionSchema = SchemaFactory.createForClass(WhatsappFlowSubmission);
 WhatsappFlowSubmissionSchema.index({ workspaceId: 1, createdAt: -1 });
 WhatsappFlowSubmissionSchema.index({ workspaceId: 1, waMessageId: 1 }, { unique: true });
+

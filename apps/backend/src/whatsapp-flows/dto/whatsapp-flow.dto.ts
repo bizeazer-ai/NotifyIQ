@@ -149,3 +149,4 @@ export class DynamicDataExchangeDto {
   @IsNotEmpty()
   initial_vector: string;
 }
+

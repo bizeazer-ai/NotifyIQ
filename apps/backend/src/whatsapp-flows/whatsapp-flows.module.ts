@@ -13,3 +13,4 @@ import { WhatsappFlowsService } from './whatsapp-flows.service.js';
   exports: [WhatsappFlowsService],
 })
 export class WhatsappFlowsModule {}
+
