@@ -1005,7 +1005,7 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                         fontSize: '13.5px',
                         lineHeight: '1.45',
                         wordBreak: 'auto-phrase',
-                        overflowWrap: 'break-word',
+                        overflowWrap: 'normal',
                         // wordWrap: '',
                         boxSizing: 'border-box',
                       }}
@@ -1040,7 +1040,7 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                               </a>
                             )}
                             {msg.body && msg.body !== '[Image]' && (
-                              <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'break-word', whiteSpace: 'pre-wrap' }}>
+                              <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'normal', whiteSpace: 'pre-wrap' }}>
                                 {msg.body}
                               </div>
                             )}
@@ -1056,7 +1056,7 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                                 />
                               )}
                               {msg.body && msg.body !== '[Video]' && (
-                                <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'break-word', whiteSpace: 'pre-wrap' }}>
+                                <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'normal', whiteSpace: 'pre-wrap' }}>
                                   {msg.body}
                                 </div>
                               )}
@@ -1100,7 +1100,7 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                                       style={{ width: '100%', maxHeight: '200px', objectFit: 'cover', borderRadius: '6px', marginBottom: '8px' }}
                                     />
                                   )}
-                                  <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'break-word' }}>
+                                  <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'normal' }}>
                                     {renderTemplateMessageBody(msg.body, wabaTemplates)}
                                   </div>
                                 </div>
@@ -1111,13 +1111,13 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                                     <span className="badge badge-success" style={{ fontSize: '9.5px', padding: '1px 5px' }}>WHATSAPP FLOW</span>
                                     <span>{msg.direction === 'inbound' ? 'Form Submission' : 'Interactive Form'}</span>
                                   </div>
-                                  <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'break-word' }}>
+                                  <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'normal' }}>
                                     {msg.body}
                                   </div>
                                 </div>
                               ) : (
                                 /* 7. Standard Text Message (with full break-word wrapping) */
-                                <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'break-word' }}>
+                                <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'normal' }}>
                                   {msg.body}
                                 </div>
                               )}
