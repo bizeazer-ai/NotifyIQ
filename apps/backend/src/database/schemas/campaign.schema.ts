@@ -11,13 +11,44 @@ export interface IFlowTransition {
   actionTag?: string;
 }
 
+export interface IFlowStepApiCall {
+  enabled?: boolean;
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  url: string;
+  authType?: 'none' | 'bearer' | 'api_key' | 'basic';
+  authToken?: string;
+  apiKeyHeader?: string;
+  apiKeyValue?: string;
+  basicUsername?: string;
+  basicPassword?: string;
+  headers?: Record<string, string>;
+  queryParams?: Record<string, string>;
+  body?: any;
+  responseMapping?: Record<string, string>;
+  responseMappings?: Record<string, string>;
+  saveResponseAs?: string;
+  timeoutMs?: number;
+}
+
+export interface ICampaignWebhookTarget {
+  id?: string;
+  name?: string;
+  url: string;
+  secret?: string;
+  headers?: Record<string, string>;
+  events?: string[];
+}
+
 export interface IFlowStep {
   id: string;
   title: string;
-  templateName: string;
+  templateName?: string;
+  messageType?: 'template' | 'text';
+  messageText?: string;
   languageCode?: string;
   components?: any[];
   variableMappings?: Record<string, any>;
+  apiCall?: IFlowStepApiCall;
   transitions: IFlowTransition[];
 }
 
@@ -25,6 +56,9 @@ export interface ICampaignFlow {
   startStepId: string;
   steps: IFlowStep[];
   timeoutHours?: number;
+  sourceFlowId?: string;
+  targetWebhookIds?: string[];
+  externalWebhookUrls?: string[];
 }
 
 @Schema({ _id: false })
@@ -59,8 +93,14 @@ export class FlowStep {
   @Prop({ required: true, type: String })
   title: string;
 
-  @Prop({ required: true, type: String })
-  templateName: string;
+  @Prop({ type: String, default: '' })
+  templateName?: string;
+
+  @Prop({ type: String, enum: ['template', 'text'], default: 'template' })
+  messageType?: 'template' | 'text';
+
+  @Prop({ type: String, default: '' })
+  messageText?: string;
 
   @Prop({ type: String, default: 'en_US' })
   languageCode?: string;
@@ -70,6 +110,9 @@ export class FlowStep {
 
   @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
   variableMappings?: Record<string, any>;
+
+  @Prop({ type: MongooseSchema.Types.Mixed, default: null })
+  apiCall?: IFlowStepApiCall;
 
   @Prop({ type: [FlowTransitionSchema], default: [] })
   transitions: IFlowTransition[];
@@ -87,6 +130,15 @@ export class CampaignFlow {
 
   @Prop({ type: Number, default: 24 })
   timeoutHours?: number;
+
+  @Prop({ type: String, default: null })
+  sourceFlowId?: string;
+
+  @Prop({ type: [String], default: [] })
+  targetWebhookIds?: string[];
+
+  @Prop({ type: [String], default: [] })
+  externalWebhookUrls?: string[];
 }
 
 export const CampaignFlowSchema = SchemaFactory.createForClass(CampaignFlow);
@@ -107,7 +159,7 @@ export class Campaign {
   })
   campaignMode: 'broadcast' | 'blast' | 'conversational_flow';
 
-  @Prop({ required: true, trim: true })
+  @Prop({ type: String, trim: true, default: '' })
   templateName: string;
 
   @Prop({ type: String, default: 'en_US' })
@@ -122,8 +174,41 @@ export class Campaign {
   @Prop({ type: MongooseSchema.Types.Mixed, default: null })
   templateParameters?: any;
 
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Flow', default: null, index: true })
+  flowId?: MongooseSchema.Types.ObjectId | string | null;
+
   @Prop({ type: CampaignFlowSchema, default: null })
   flow?: ICampaignFlow;
+
+  @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
+  externalContext?: Record<string, any>;
+
+  @Prop({ type: [String], default: [] })
+  targetWebhookIds?: string[];
+
+  @Prop({ type: [String], default: [] })
+  externalWebhookUrls?: string[];
+
+  @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
+  webhookTargets?: ICampaignWebhookTarget[];
+
+  @Prop({
+    type: MongooseSchema.Types.Mixed,
+    default: { totalDispatched: 0, totalSuccess: 0, totalFailed: 0 },
+  })
+  webhookDeliverySummary?: {
+    totalDispatched: number;
+    totalSuccess: number;
+    totalFailed: number;
+    lastEvent?: string;
+    lastDispatchedAt?: Date;
+  };
+
+  @Prop({ type: String, enum: ['dashboard', 'api_key'], default: 'dashboard' })
+  triggeredBy?: 'dashboard' | 'api_key';
+
+  @Prop({ type: String, default: null })
+  apiKeyId?: string | null;
 
   @Prop({
     type: String,

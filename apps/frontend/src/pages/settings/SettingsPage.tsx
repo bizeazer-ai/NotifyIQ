@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { apiClient } from '../../lib/api/apiClient';
 import { Icon } from '../../components/ui/Icon';
 import { LoadingState } from '../../components/ui/LoadingState';
@@ -31,6 +32,29 @@ interface ApiKeyItem {
   expiresAt: string | null;
   createdAt: string;
   isExpired: boolean;
+}
+
+interface WorkspaceFlowSummary {
+  _id: string;
+  name: string;
+  active: boolean;
+  nodes?: Array<{ id: string; type: string }>;
+}
+
+interface WorkspaceCampaignSummary {
+  _id: string;
+  name: string;
+  campaignMode: string;
+  flowId?: string | null;
+  status: string;
+}
+
+interface WorkspaceWebhookSummary {
+  _id?: string;
+  id?: string;
+  description: string;
+  url: string;
+  isActive: boolean;
 }
 
 export default function SettingsPage() {
@@ -79,11 +103,18 @@ export default function SettingsPage() {
   const [isCreateKeyModalOpen, setIsCreateKeyModalOpen] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyExpiryDays, setNewKeyExpiryDays] = useState<number>(90);
-  const [newKeyScopes, setNewKeyScopes] = useState<string[]>(['send', 'read', 'webhook']);
+  const [newKeyScopes, setNewKeyScopes] = useState<string[]>(['send', 'read', 'webhook', 'flows']);
   const [createdKeySecret, setCreatedKeySecret] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
   const [creatingKey, setCreatingKey] = useState(false);
   const [developerSnippetTab, setDeveloperSnippetTab] = useState<'curl' | 'node' | 'python'>('curl');
+  const [workspaceFlows, setWorkspaceFlows] = useState<WorkspaceFlowSummary[]>([]);
+  const [workspaceCampaigns, setWorkspaceCampaigns] = useState<WorkspaceCampaignSummary[]>([]);
+  const [workspaceWebhooks, setWorkspaceWebhooks] = useState<WorkspaceWebhookSummary[]>([]);
+  const [integrationResourcesLoading, setIntegrationResourcesLoading] = useState(false);
+  const [selectedSnippetFlowId, setSelectedSnippetFlowId] = useState('');
+  const [selectedSnippetCampaignId, setSelectedSnippetCampaignId] = useState('');
+  const [selectedSnippetWebhookId, setSelectedSnippetWebhookId] = useState('');
 
   // Interactive Gemini RAG Sandbox States
   const [testQuery, setTestQuery] = useState('What are your business hours and how do I contact support?');
@@ -182,6 +213,37 @@ export default function SettingsPage() {
     }
   };
 
+  const loadIntegrationResources = async () => {
+    setIntegrationResourcesLoading(true);
+    try {
+      const [flowsRes, campaignsRes, webhooksRes] = await Promise.all([
+        apiClient.get<{ data: WorkspaceFlowSummary[] }>('/api/flows').catch(() => ({ data: [] })),
+        apiClient.get<{ data: WorkspaceCampaignSummary[] }>('/api/messages/campaigns?limit=50').catch(() => ({ data: [] })),
+        apiClient.get<{ data: WorkspaceWebhookSummary[] }>('/api/webhooks').catch(() => ({ data: [] })),
+      ]);
+
+      const flowsList = flowsRes?.data || [];
+      setWorkspaceFlows(flowsList);
+      if (flowsList.length > 0 && !selectedSnippetFlowId) {
+        setSelectedSnippetFlowId(flowsList[0]!._id);
+      }
+
+      const campaignsList = campaignsRes?.data || [];
+      setWorkspaceCampaigns(campaignsList);
+      if (campaignsList.length > 0 && !selectedSnippetCampaignId) {
+        setSelectedSnippetCampaignId(campaignsList[0]!._id);
+      }
+
+      const webhooksList = webhooksRes?.data || [];
+      setWorkspaceWebhooks(webhooksList);
+      if (webhooksList.length > 0 && !selectedSnippetWebhookId) {
+        setSelectedSnippetWebhookId(webhooksList[0]!._id || webhooksList[0]!.id || '');
+      }
+    } finally {
+      setIntegrationResourcesLoading(false);
+    }
+  };
+
   const loadApiKeys = async () => {
     setKeysLoading(true);
     try {
@@ -236,6 +298,7 @@ export default function SettingsPage() {
     loadAutoReplySettings();
     loadApiKeys();
     loadBrandingSettings();
+    loadIntegrationResources();
   }, []);
 
   const handleSaveAutoReply = async (e: FormEvent) => {
@@ -777,6 +840,7 @@ export default function SettingsPage() {
                 className="btn btn-primary"
                 onClick={() => {
                   setNewKeyName('');
+                  setNewKeyScopes(['send', 'read', 'webhook', 'flows']);
                   setCreatedKeySecret(null);
                   setIsCreateKeyModalOpen(true);
                 }}
@@ -785,6 +849,44 @@ export default function SettingsPage() {
                 <Icon name="plus" size={16} />
                 <span>Generate New API Key</span>
               </button>
+            </div>
+
+            {/* Scope Permissions Guide */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                gap: '8px',
+                padding: '12px',
+                marginBottom: 'var(--space-4)',
+                borderRadius: 'var(--radius-md)',
+                backgroundColor: 'var(--color-surface-secondary)',
+                border: '1px solid var(--color-border)',
+                fontSize: '12px',
+              }}
+            >
+              {[
+                { scope: 'send', desc: 'Send messages, templates & launch campaigns' },
+                { scope: 'read', desc: 'Read conversations, contacts, campaigns & sessions' },
+                { scope: 'flows', desc: 'List, trigger & inspect visual automation flows' },
+                { scope: 'webhook', desc: 'Create, test & manage outbound webhooks' },
+                { scope: 'all', desc: 'Full workspace access across all API routes' },
+              ].map((item) => (
+                <div
+                  key={item.scope}
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: '6px',
+                    backgroundColor: 'var(--color-surface)',
+                    border: '1px solid var(--color-border)',
+                  }}
+                >
+                  <code style={{ fontWeight: 800, color: 'var(--color-primary)', fontSize: '11.5px' }}>{item.scope}</code>
+                  <div style={{ fontSize: '11px', color: 'var(--color-foreground-secondary)', marginTop: '2px' }}>
+                    {item.desc}
+                  </div>
+                </div>
+              ))}
             </div>
 
             {/* Keys Table */}
@@ -849,7 +951,7 @@ export default function SettingsPage() {
                         </td>
                         <td style={{ padding: '12px' }}>
                           {key.isExpired ? (
-                            <span style={{ color: 'var(--color-danger)', fontWeight: 600, fontSize: '12px' }}>Expired</span>
+                            <span style={{ color: 'var(--color-error)', fontWeight: 600, fontSize: '12px' }}>Expired</span>
                           ) : (
                             <span style={{ color: 'var(--color-success)', fontWeight: 600, fontSize: '12px' }}>Active</span>
                           )}
@@ -885,150 +987,108 @@ export default function SettingsPage() {
 
           {/* Interactive Developer Quickstart & Integration Guide */}
           <div className="section-card">
-            <h3 className="section-title">
-              <Icon name="code" className="section-title-icon" style={{ color: 'var(--color-primary)' }} />
-              <span>External Platform Integration Quickstart</span>
-            </h3>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '12px' }}>
+              <h3 className="section-title" style={{ margin: 0 }}>
+                <Icon name="code" className="section-title-icon" style={{ color: 'var(--color-primary)' }} />
+                <span>External Platform Integration Quickstart</span>
+              </h3>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={loadIntegrationResources}
+                disabled={integrationResourcesLoading}
+              >
+                <Icon name="refresh" size={13} />
+                <span>{integrationResourcesLoading ? 'Syncing...' : 'Refresh Flows & Campaigns'}</span>
+              </button>
+            </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-              <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-foreground-muted)', lineHeight: 1.6 }}>
-                External platforms can interact with NotifyIQ by including your secret API key in the request headers:
-              </p>
+            {(() => {
+              const activeFlow = workspaceFlows.find((f) => f._id === selectedSnippetFlowId) || workspaceFlows[0];
+              const activeCampaign = workspaceCampaigns.find((c) => c._id === selectedSnippetCampaignId) || workspaceCampaigns[0];
+              const activeWebhook = workspaceWebhooks.find((w) => (w._id || w.id) === selectedSnippetWebhookId) || workspaceWebhooks[0];
 
-              <div style={{ display: 'flex', gap: '8px', padding: '12px', background: 'var(--color-surface)', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)', fontFamily: 'monospace', fontSize: 'var(--text-xs)' }}>
-                <span style={{ color: 'var(--color-primary)', fontWeight: 700 }}>Header:</span>
-                <span>x-api-key: nq_live_your_secret_key_here</span>
-                <span style={{ color: 'var(--color-foreground-muted)', marginLeft: 'auto' }}>OR Authorization: Bearer nq_live_...</span>
-              </div>
+              const flowIdValue = activeFlow?._id || 'YOUR_FLOW_ID';
+              const campaignIdValue = activeCampaign?._id || 'YOUR_CAMPAIGN_ID';
+              const webhookIdValue = activeWebhook?._id || activeWebhook?.id || 'YOUR_WEBHOOK_ID';
+              const apiKeyPlaceholder = apiKeys[0]?.keyPrefix ? `${apiKeys[0].keyPrefix}...YOUR_SECRET` : 'nq_live_YOUR_API_KEY';
 
-              {/* Code Snippet Tabs */}
-              <div style={{ marginTop: 'var(--space-2)' }}>
-                <div style={{ display: 'flex', gap: '4px', borderBottom: '1px solid var(--color-border)', marginBottom: '12px' }}>
-                  <button
-                    type="button"
-                    onClick={() => setDeveloperSnippetTab('curl')}
-                    style={{
-                      padding: '8px 16px',
-                      background: 'none',
-                      border: 'none',
-                      borderBottom: developerSnippetTab === 'curl' ? '2px solid var(--color-primary)' : '2px solid transparent',
-                      color: developerSnippetTab === 'curl' ? 'var(--color-primary)' : 'var(--color-foreground-muted)',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    cURL (REST API)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeveloperSnippetTab('node')}
-                    style={{
-                      padding: '8px 16px',
-                      background: 'none',
-                      border: 'none',
-                      borderBottom: developerSnippetTab === 'node' ? '2px solid var(--color-primary)' : '2px solid transparent',
-                      color: developerSnippetTab === 'node' ? 'var(--color-primary)' : 'var(--color-foreground-muted)',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Node.js / SDK
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeveloperSnippetTab('python')}
-                    style={{
-                      padding: '8px 16px',
-                      background: 'none',
-                      border: 'none',
-                      borderBottom: developerSnippetTab === 'python' ? '2px solid var(--color-primary)' : '2px solid transparent',
-                      color: developerSnippetTab === 'python' ? 'var(--color-primary)' : 'var(--color-foreground-muted)',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Python (Requests)
-                  </button>
-                </div>
-
-                <div style={{ position: 'relative' }}>
-                  <pre
-                    style={{
-                      background: '#090d16',
-                      color: '#f8fafc',
-                      padding: '16px',
-                      borderRadius: '8px',
-                      overflowX: 'auto',
-                      fontSize: '13px',
-                      lineHeight: '1.5',
-                      margin: 0,
-                    }}
-                  >
-                    {developerSnippetTab === 'curl' && (
-`# 1. Send WhatsApp Text Message
-curl -X POST "${hostUrl}/api/messages/send" \\
+              const curlSnippet = `# 1. Trigger Real Visual Flow "${activeFlow?.name || 'Order Lookup Flow'}" (scope: flows or send)
+curl -X POST "${hostUrl}/api/flows/${flowIdValue}/trigger" \\
   -H "Content-Type: application/json" \\
-  -H "x-api-key: nq_live_YOUR_API_KEY" \\
+  -H "x-api-key: ${apiKeyPlaceholder}" \\
   -d '{
-    "to": "+15551622494",
-    "body": "Hello! Your appointment is confirmed."
+    "recipientPhone": "+15551622494",
+    "recipientName": "Priya Sharma",
+    "orderId": "ORD-9042",
+    "variables": { "orderId": "ORD-9042", "tier": "VIP" },
+    "targetWebhookIds": ["${webhookIdValue}"]
   }'
 
-# 2. Send WhatsApp Media Message (Image, Video, Document)
-curl -X POST "${hostUrl}/api/messages/send-media" \\
+# 2. Launch Campaign Flow Externally & Transmit to Multiple Apps (scope: send)
+curl -X POST "${hostUrl}/api/messages/campaigns/launch" \\
   -H "Content-Type: application/json" \\
-  -H "x-api-key: nq_live_YOUR_API_KEY" \\
+  -H "Authorization: Bearer ${apiKeyPlaceholder}" \\
   -d '{
-    "to": "+15551622494",
-    "type": "image",
-    "mediaUrl": "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe",
-    "caption": "Here is your invoice receipt"
+    "name": "Order Status & Feedback Campaign",
+    "flowId": "${flowIdValue}",
+    "recipients": [{ "phone": "+15551622494", "name": "Priya Sharma" }],
+    "externalContext": { "source": "shopify", "orderId": "ORD-9042" },
+    "targetWebhookIds": ["${webhookIdValue}"],
+    "externalWebhookUrls": ["https://erp.example.com/webhooks/notifyiq"]
   }'
 
-# 3. Send WhatsApp Meta Template Message
-curl -X POST "${hostUrl}/api/messages/send-template" \\
-  -H "Content-Type: application/json" \\
-  -H "x-api-key: nq_live_YOUR_API_KEY" \\
-  -d '{
-    "to": "+15551622494",
-    "templateName": "hello_world",
-    "languageCode": "en_US"
-  }'`
-                    )}
+# 3. Inspect Campaign Sessions for "${activeCampaign?.name || 'Campaign'}" (scope: read)
+curl -X GET "${hostUrl}/api/messages/campaigns/${campaignIdValue}/sessions" \\
+  -H "x-api-key: ${apiKeyPlaceholder}"`;
 
-                    {developerSnippetTab === 'node' && (
-`import { NotifyIQSdk } from '@notifyiq/sdk';
+              const nodeSnippet = `// Ready-to-run NotifyIQ REST Integration (Node.js 18+ fetch)
+const API_KEY = '${apiKeyPlaceholder}';
+const BASE_URL = '${hostUrl}';
 
-// Initialize SDK with your API Key
-const notifyiq = new NotifyIQSdk({
-  apiKey: 'nq_live_YOUR_API_KEY',
-  baseUrl: '${hostUrl}',
+// 1. Trigger Visual Flow: ${activeFlow?.name || 'Select a flow above'}
+const flowRes = await fetch(\`\${BASE_URL}/api/flows/${flowIdValue}/trigger\`, {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'x-api-key': API_KEY,
+  },
+  body: JSON.stringify({
+    recipientPhone: '+15551622494',
+    orderId: 'ORD-9042',
+    variables: { customerTier: 'Gold' },
+    targetWebhookIds: ['${webhookIdValue}'],
+  }),
 });
+const flowData = await flowRes.json();
+console.log('Flow execution ID:', flowData.data?.executionId, flowData.data?.apiResponses);
 
-// 1. Send outbound text message
-const textResult = await notifyiq.messages.sendText({
-  to: '+15551622494',
-  body: 'Hello from external Node.js backend!',
+// 2. Launch Multi-App Campaign Flow
+const campaignRes = await fetch(\`\${BASE_URL}/api/messages/campaigns/launch\`, {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    Authorization: \`Bearer \${API_KEY}\`,
+  },
+  body: JSON.stringify({
+    name: 'Post-Purchase Order Flow',
+    flowId: '${flowIdValue}',
+    recipients: [{ phone: '+15551622494', name: 'Priya' }],
+    externalContext: { orderId: 'ORD-9042' },
+    targetWebhookIds: ['${webhookIdValue}'],
+  }),
 });
-console.log('Dispatched message ID:', textResult.data.waMessageId);
+console.log('Campaign launched:', await campaignRes.json());
 
-// 2. Send image or PDF invoice
-await notifyiq.messages.sendMedia({
-  to: '+15551622494',
-  type: 'image',
-  mediaUrl: 'https://example.com/receipt.jpg',
-  caption: 'Payment received',
+// 3. Read Campaign Sessions for ${activeCampaign?.name || campaignIdValue}
+const sessionsRes = await fetch(\`\${BASE_URL}/api/messages/campaigns/${campaignIdValue}/sessions\`, {
+  headers: { 'x-api-key': API_KEY },
 });
+console.log('Sessions:', await sessionsRes.json());`;
 
-// 3. Query all conversation threads
-const threads = await notifyiq.messages.getConversations();
-console.log('Active chats:', threads.data);`
-                    )}
+              const pythonSnippet = `import requests
 
-                    {developerSnippetTab === 'python' && (
-`import requests
-
-API_KEY = "nq_live_YOUR_API_KEY"
+API_KEY = "${apiKeyPlaceholder}"
 BASE_URL = "${hostUrl}"
 
 headers = {
@@ -1036,48 +1096,231 @@ headers = {
     "x-api-key": API_KEY,
 }
 
-# 1. Send WhatsApp Text
-payload = {
-    "to": "+15551622494",
-    "body": "Hello from Python script!",
-}
-response = requests.post(f"{BASE_URL}/api/messages/send", headers=headers, json=payload)
-print(response.json())
+# 1. Trigger Visual Flow: ${activeFlow?.name || 'Select a flow above'}
+flow_res = requests.post(
+    f"{BASE_URL}/api/flows/${flowIdValue}/trigger",
+    headers=headers,
+    json={
+        "recipientPhone": "+15551622494",
+        "orderId": "ORD-9042",
+        "variables": {"source": "erp"},
+        "targetWebhookIds": ["${webhookIdValue}"],
+    },
+)
+print("Flow Execution:", flow_res.json())
 
-# 2. Fetch Conversation History
-conv_id = "6ab49e5c875aae41ad241cdd"
-history = requests.get(f"{BASE_URL}/api/messages/history/{conv_id}", headers=headers)
-print(history.json())`
-                    )}
-                  </pre>
+# 2. Launch Campaign Flow
+campaign_res = requests.post(
+    f"{BASE_URL}/api/messages/campaigns/launch",
+    headers=headers,
+    json={
+        "name": "Order Survey Campaign",
+        "flowId": "${flowIdValue}",
+        "recipientPhones": ["+15551622494"],
+        "externalContext": {"orderId": "ORD-9042"},
+        "targetWebhookIds": ["${webhookIdValue}"],
+    },
+)
+print("Campaign:", campaign_res.json())
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const snippet = developerSnippetTab === 'curl'
-                        ? `curl -X POST "${hostUrl}/api/messages/send" -H "Content-Type: application/json" -H "x-api-key: nq_live_YOUR_API_KEY" -d '{"to": "+15551622494", "body": "Hello!"}'`
-                        : developerSnippetTab === 'node'
-                        ? `import { NotifyIQSdk } from '@notifyiq/sdk';\nconst sdk = new NotifyIQSdk({ apiKey: 'nq_live_YOUR_API_KEY' });`
-                        : `import requests\nrequests.post("${hostUrl}/api/messages/send", headers={"x-api-key": "nq_live_YOUR_API_KEY"}, json={"to": "+15551622494", "body": "Hello!"})`;
-                      copyToClipboard(snippet);
-                    }}
+# 3. Inspect Campaign Sessions (${activeCampaign?.name || campaignIdValue})
+sessions = requests.get(f"{BASE_URL}/api/messages/campaigns/${campaignIdValue}/sessions", headers=headers)
+print("Sessions:", sessions.json())`;
+
+              const activeSnippet =
+                developerSnippetTab === 'curl'
+                  ? curlSnippet
+                  : developerSnippetTab === 'node'
+                  ? nodeSnippet
+                  : pythonSnippet;
+
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+                  <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-foreground-muted)', lineHeight: 1.6 }}>
+                    Select a real Flow, Campaign, and Outbound Webhook from your workspace to generate ready-to-run snippets authenticated via <code>x-api-key</code> or <code>Authorization: Bearer</code>:
+                  </p>
+
+                  {/* Real Workspace Resource Selectors */}
+                  <div
                     style={{
-                      position: 'absolute',
-                      top: '12px',
-                      right: '12px',
-                      background: 'rgba(255, 255, 255, 0.1)',
-                      border: '1px solid rgba(255, 255, 255, 0.2)',
-                      color: '#fff',
-                      padding: '4px 10px',
-                      borderRadius: '4px',
-                      fontSize: '11px',
-                      cursor: 'pointer',
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                      gap: '12px',
+                      padding: '14px',
+                      borderRadius: 'var(--radius-md)',
+                      backgroundColor: 'var(--color-surface-secondary)',
+                      border: '1px solid var(--color-border)',
                     }}
                   >
-                    {copiedKey ? 'Copied' : 'Copy'}
-                  </button>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, marginBottom: '4px', color: 'var(--color-foreground)' }}>
+                        Target Visual Flow ({workspaceFlows.length})
+                      </label>
+                      {workspaceFlows.length === 0 ? (
+                        <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', padding: '6px 0' }}>
+                          No flows yet. <Link to="/flows" style={{ color: 'var(--color-primary)', fontWeight: 600 }}>Create a Flow →</Link>
+                        </div>
+                      ) : (
+                        <select
+                          className="input"
+                          value={selectedSnippetFlowId}
+                          onChange={(e) => setSelectedSnippetFlowId(e.target.value)}
+                          style={{ width: '100%', height: '36px', fontSize: '12.5px' }}
+                        >
+                          {workspaceFlows.map((fl) => (
+                            <option key={fl._id} value={fl._id}>
+                              {fl.name} ({fl.active ? 'ACTIVE' : 'DRAFT'}) — {fl._id.slice(0, 8)}...
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, marginBottom: '4px', color: 'var(--color-foreground)' }}>
+                        Inspect Campaign ({workspaceCampaigns.length})
+                      </label>
+                      {workspaceCampaigns.length === 0 ? (
+                        <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', padding: '6px 0' }}>
+                          No campaigns yet. <Link to="/campaigns/create" style={{ color: 'var(--color-primary)', fontWeight: 600 }}>Launch Campaign →</Link>
+                        </div>
+                      ) : (
+                        <select
+                          className="input"
+                          value={selectedSnippetCampaignId}
+                          onChange={(e) => setSelectedSnippetCampaignId(e.target.value)}
+                          style={{ width: '100%', height: '36px', fontSize: '12.5px' }}
+                        >
+                          {workspaceCampaigns.map((cmp) => (
+                            <option key={cmp._id} value={cmp._id}>
+                              {cmp.name} ({cmp.campaignMode}) — {cmp._id.slice(0, 8)}...
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, marginBottom: '4px', color: 'var(--color-foreground)' }}>
+                        Target Webhook App ({workspaceWebhooks.length})
+                      </label>
+                      {workspaceWebhooks.length === 0 ? (
+                        <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', padding: '6px 0' }}>
+                          No webhooks yet. <Link to="/settings/webhooks" style={{ color: 'var(--color-primary)', fontWeight: 600 }}>Add Webhook →</Link>
+                        </div>
+                      ) : (
+                        <select
+                          className="input"
+                          value={selectedSnippetWebhookId}
+                          onChange={(e) => setSelectedSnippetWebhookId(e.target.value)}
+                          style={{ width: '100%', height: '36px', fontSize: '12.5px' }}
+                        >
+                          {workspaceWebhooks.map((wh) => {
+                            const id = wh._id || wh.id || '';
+                            return (
+                              <option key={id} value={id}>
+                                {wh.description} — {id.slice(0, 8)}...
+                              </option>
+                            );
+                          })}
+                        </select>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Code Snippet Tabs */}
+                  <div style={{ marginTop: 'var(--space-2)' }}>
+                    <div style={{ display: 'flex', gap: '4px', borderBottom: '1px solid var(--color-border)', marginBottom: '12px' }}>
+                      <button
+                        type="button"
+                        onClick={() => setDeveloperSnippetTab('curl')}
+                        style={{
+                          padding: '8px 16px',
+                          background: 'none',
+                          border: 'none',
+                          borderBottom: developerSnippetTab === 'curl' ? '2px solid var(--color-primary)' : '2px solid transparent',
+                          color: developerSnippetTab === 'curl' ? 'var(--color-primary)' : 'var(--color-foreground-muted)',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        cURL (REST API)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeveloperSnippetTab('node')}
+                        style={{
+                          padding: '8px 16px',
+                          background: 'none',
+                          border: 'none',
+                          borderBottom: developerSnippetTab === 'node' ? '2px solid var(--color-primary)' : '2px solid transparent',
+                          color: developerSnippetTab === 'node' ? 'var(--color-primary)' : 'var(--color-foreground-muted)',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Node.js / SDK
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeveloperSnippetTab('python')}
+                        style={{
+                          padding: '8px 16px',
+                          background: 'none',
+                          border: 'none',
+                          borderBottom: developerSnippetTab === 'python' ? '2px solid var(--color-primary)' : '2px solid transparent',
+                          color: developerSnippetTab === 'python' ? 'var(--color-primary)' : 'var(--color-foreground-muted)',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Python (Requests)
+                      </button>
+                    </div>
+
+                    <div style={{ position: 'relative' }}>
+                      <pre
+                        style={{
+                          background: '#090d16',
+                          color: '#f8fafc',
+                          padding: '16px',
+                          borderRadius: '8px',
+                          overflowX: 'auto',
+                          fontSize: '13px',
+                          lineHeight: '1.5',
+                          margin: 0,
+                        }}
+                      >
+                        {activeSnippet}
+                      </pre>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          copyToClipboard(activeSnippet);
+                          toast.success('Copied ready-to-run snippet to clipboard');
+                        }}
+                        style={{
+                          position: 'absolute',
+                          top: '12px',
+                          right: '12px',
+                          background: 'rgba(255, 255, 255, 0.12)',
+                          border: '1px solid rgba(255, 255, 255, 0.25)',
+                          color: '#fff',
+                          padding: '5px 10px',
+                          borderRadius: '4px',
+                          fontSize: '11px',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {copiedKey ? 'Copied!' : 'Copy Snippet'}
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              );
+            })()}
 
               {/* Endpoints Reference Grid */}
               <div style={{ marginTop: 'var(--space-4)' }}>
@@ -1118,11 +1361,34 @@ print(history.json())`
                   <div style={{ padding: '10px 14px', background: 'var(--color-surface)', borderRadius: '6px', border: '1px solid var(--color-border)', fontSize: '13px' }}>
                     <span style={{ fontWeight: 700, color: '#3b82f6', marginRight: '8px' }}>GET</span>
                     <span style={{ fontFamily: 'monospace' }}>/api/messages/history/:id</span>
-                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>Fetch conversation chat history</div>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>Fetch conversation chat history (scope: read)</div>
+                  </div>
+
+                  <div style={{ padding: '10px 14px', background: 'var(--color-surface)', borderRadius: '6px', border: '1px solid var(--color-border)', fontSize: '13px' }}>
+                    <span style={{ fontWeight: 700, color: '#10b981', marginRight: '8px' }}>POST</span>
+                    <span style={{ fontFamily: 'monospace' }}>/api/flows/:flowId/trigger</span>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>Trigger visual flow &amp; API lookups (scope: flows or send)</div>
+                  </div>
+
+                  <div style={{ padding: '10px 14px', background: 'var(--color-surface)', borderRadius: '6px', border: '1px solid var(--color-border)', fontSize: '13px' }}>
+                    <span style={{ fontWeight: 700, color: '#10b981', marginRight: '8px' }}>POST</span>
+                    <span style={{ fontFamily: 'monospace' }}>/api/messages/campaigns/launch</span>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>Launch broadcast or flow campaign (scope: send)</div>
+                  </div>
+
+                  <div style={{ padding: '10px 14px', background: 'var(--color-surface)', borderRadius: '6px', border: '1px solid var(--color-border)', fontSize: '13px' }}>
+                    <span style={{ fontWeight: 700, color: '#3b82f6', marginRight: '8px' }}>GET</span>
+                    <span style={{ fontFamily: 'monospace' }}>/api/flows/:flowId/executions</span>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>Inspect flow execution &amp; API logs (scope: flows or read)</div>
+                  </div>
+
+                  <div style={{ padding: '10px 14px', background: 'var(--color-surface)', borderRadius: '6px', border: '1px solid var(--color-border)', fontSize: '13px' }}>
+                    <span style={{ fontWeight: 700, color: '#3b82f6', marginRight: '8px' }}>GET</span>
+                    <span style={{ fontFamily: 'monospace' }}>/api/messages/campaigns/sessions</span>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>Query campaign flow answers &amp; deliveries (scope: read)</div>
                   </div>
                 </div>
               </div>
-            </div>
           </div>
         </div>
       ) : (
@@ -1923,9 +2189,9 @@ print(history.json())`
                   style={{
                     padding: '12px',
                     borderRadius: '6px',
-                    background: 'rgba(234, 179, 8, 0.1)',
-                    border: '1px solid rgba(234, 179, 8, 0.3)',
-                    color: '#eab308',
+                    background: 'var(--color-warning-muted)',
+                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                    color: 'var(--color-warning)',
                     fontSize: '13px',
                     marginBottom: '16px',
                     lineHeight: '1.4',
@@ -2047,6 +2313,28 @@ print(history.json())`
                         }}
                       />
                       <span><strong>webhook</strong> - Manage outbound webhooks and event subscriptions</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={newKeyScopes.includes('flows')}
+                        onChange={(e) => {
+                          if (e.target.checked) setNewKeyScopes([...newKeyScopes, 'flows']);
+                          else setNewKeyScopes(newKeyScopes.filter((s) => s !== 'flows'));
+                        }}
+                      />
+                      <span><strong>flows</strong> - Trigger, inspect, and manage visual automation flows</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={newKeyScopes.includes('all')}
+                        onChange={(e) => {
+                          if (e.target.checked) setNewKeyScopes(['all']);
+                          else setNewKeyScopes(['send', 'read', 'webhook', 'flows']);
+                        }}
+                      />
+                      <span><strong>all</strong> - Full workspace API access across all endpoints</span>
                     </label>
                   </div>
                 </div>

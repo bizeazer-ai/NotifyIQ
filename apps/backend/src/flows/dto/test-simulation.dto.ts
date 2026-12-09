@@ -1,11 +1,31 @@
-import { IsString, IsNotEmpty, IsOptional } from 'class-validator';
+import { IsString, IsOptional, IsObject } from 'class-validator';
 
 export class TestSimulationDto {
   @IsString()
-  @IsNotEmpty()
-  inputMessage: string;
+  @IsOptional()
+  inputMessage?: string;
 
   @IsString()
   @IsOptional()
   sentiment?: string;
+
+  @IsString()
+  @IsOptional()
+  flowId?: string;
+
+  @IsString()
+  @IsOptional()
+  recipientPhone?: string;
+
+  @IsString()
+  @IsOptional()
+  recipientName?: string;
+
+  @IsObject()
+  @IsOptional()
+  variables?: Record<string, any>;
+
+  @IsObject()
+  @IsOptional()
+  context?: Record<string, any>;
 }

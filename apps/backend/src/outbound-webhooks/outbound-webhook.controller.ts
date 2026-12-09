@@ -13,7 +13,7 @@ import {
 } from '@nestjs/common';
 import { OutboundWebhooksService } from './outbound-webhook.service.js';
 import { RegisterWebhookDto, UpdateWebhookDto, SUPPORTED_EVENTS } from './dto/webhook.dto.js';
-import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, RequireScopes } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
 
 @Controller('api/webhooks')
@@ -26,6 +26,7 @@ export class OutboundWebhooksController {
    * Returns all supported event types that can be subscribed to.
    */
   @Get('events')
+  @RequireScopes('webhook', 'read')
   getSupportedEvents() {
     return {
       message: 'Supported webhook event types',
@@ -38,6 +39,7 @@ export class OutboundWebhooksController {
    * List all registered webhook endpoints for the workspace.
    */
   @Get()
+  @RequireScopes('webhook', 'read')
   async list(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
     const endpoints = await this.service.list(workspaceId);
@@ -52,6 +54,7 @@ export class OutboundWebhooksController {
    * Get a specific webhook endpoint.
    */
   @Get(':id')
+  @RequireScopes('webhook', 'read')
   async getOne(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;
     const endpoint = await this.service.getOne(id, workspaceId);
@@ -67,6 +70,7 @@ export class OutboundWebhooksController {
    * Returns the plaintext HMAC secret ONE TIME — store it securely.
    */
   @Post()
+  @RequireScopes('webhook')
   async register(@Req() req: AuthenticatedRequest, @Body() dto: RegisterWebhookDto) {
     const workspaceId = req.workspaceId as string;
     const endpoint = await this.service.register(workspaceId, dto);
@@ -81,6 +85,7 @@ export class OutboundWebhooksController {
    * Update URL, events, description, or active status.
    */
   @Patch(':id')
+  @RequireScopes('webhook')
   async update(
     @Req() req: AuthenticatedRequest,
     @Param('id') id: string,
@@ -99,6 +104,7 @@ export class OutboundWebhooksController {
    * Permanently remove a webhook endpoint.
    */
   @Delete(':id')
+  @RequireScopes('webhook')
   @HttpCode(HttpStatus.OK)
   async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;
@@ -112,6 +118,7 @@ export class OutboundWebhooksController {
    * Returns the new plaintext secret ONE TIME.
    */
   @Post(':id/rotate-secret')
+  @RequireScopes('webhook')
   async rotateSecret(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;
     const result = await this.service.rotateSecret(id, workspaceId);
@@ -126,6 +133,7 @@ export class OutboundWebhooksController {
    * Send a test message.inbound payload to verify endpoint connectivity.
    */
   @Post(':id/test')
+  @RequireScopes('webhook')
   async test(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;
     const result = await this.service.testDelivery(id, workspaceId);

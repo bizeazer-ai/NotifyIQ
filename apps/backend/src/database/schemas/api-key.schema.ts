@@ -3,6 +3,9 @@ import { Document, Schema as MongooseSchema } from 'mongoose';
 
 export type ApiKeyDocument = ApiKey & Document;
 
+export const API_KEY_SCOPES = ['send', 'read', 'webhook', 'flows', 'all'] as const;
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
+
 @Schema({ timestamps: true })
 export class ApiKey {
   @Prop({ required: true, type: MongooseSchema.Types.ObjectId, ref: 'Workspace', index: true })
@@ -17,7 +20,7 @@ export class ApiKey {
   @Prop({ required: true })
   keyHash: string; // Bcrypt hash of the full API key secret
 
-  @Prop({ type: [String], enum: ['send', 'read', 'webhook'], default: ['send'] })
+  @Prop({ type: [String], enum: ['send', 'read', 'webhook', 'flows', 'all'], default: ['send'] })
   scopes: string[];
 
   @Prop({ type: Date, default: null })

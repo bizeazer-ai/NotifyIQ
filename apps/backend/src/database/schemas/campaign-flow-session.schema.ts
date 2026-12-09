@@ -42,10 +42,23 @@ export class StepHistoryItem {
 
 export const StepHistoryItemSchema = SchemaFactory.createForClass(StepHistoryItem);
 
+export interface ISessionWebhookDelivery {
+  event: string;
+  target: string;
+  webhookId?: string;
+  status: 'success' | 'failed';
+  statusCode?: number | null;
+  error?: string | null;
+  at: Date;
+}
+
 @Schema({ timestamps: true })
 export class CampaignFlowSession {
   @Prop({ required: true, type: MongooseSchema.Types.ObjectId, ref: 'Campaign', index: true })
   campaignId: MongooseSchema.Types.ObjectId | string;
+
+  @Prop({ type: String, default: null, index: true })
+  flowId?: string;
 
   @Prop({ required: true, type: MongooseSchema.Types.ObjectId, ref: 'Workspace', index: true })
   workspaceId: MongooseSchema.Types.ObjectId | string;
@@ -71,8 +84,17 @@ export class CampaignFlowSession {
   @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
   collectedAnswers: Record<string, ICollectedAnswer>;
 
+  @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
+  externalContext?: Record<string, any>;
+
+  @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
+  apiContext?: Record<string, any>;
+
   @Prop({ type: [StepHistoryItemSchema], default: [] })
   stepHistory: IStepHistoryItem[];
+
+  @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
+  webhookDeliveries?: ISessionWebhookDelivery[];
 
   @Prop({ type: Date, default: Date.now })
   lastActivityAt: Date;

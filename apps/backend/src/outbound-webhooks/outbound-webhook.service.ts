@@ -17,6 +17,7 @@ import { OutboundWebhookDispatcher } from './outbound-webhook.dispatcher.js';
 import { RegisterWebhookDto, UpdateWebhookDto } from './dto/webhook.dto.js';
 import { encrypt, decrypt } from '../lib/utils/encryption.js';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
+import { assertSafeExternalUrl } from './url-safety.js';
 
 @Injectable()
 export class OutboundWebhooksService {
@@ -38,6 +39,7 @@ export class OutboundWebhooksService {
 
     const events = dto.events?.length ? dto.events : ['*'];
     this.validateEventTypes(events);
+    await this.assertValidUrl(dto.url);
 
     const plainSecret = crypto.randomBytes(32).toString('hex'); // 64-char hex
     const encryptedSecret = encrypt(plainSecret);
@@ -79,6 +81,7 @@ export class OutboundWebhooksService {
     const endpoint = await this.findAndVerifyOwnership(id, workspaceId);
 
     if (dto.events) this.validateEventTypes(dto.events);
+    if (dto.url !== undefined) await this.assertValidUrl(dto.url);
 
     Object.assign(endpoint, {
       ...(dto.description !== undefined && { description: dto.description }),
@@ -131,31 +134,47 @@ export class OutboundWebhooksService {
       throw new BadRequestException('Endpoint is disabled. Enable it before testing.');
     }
 
-    await this.dispatcher.dispatchEvent(workspaceId, 'message.inbound', {
-      _test: true,
-      message: {
-        id: `test_${Date.now()}`,
-        type: 'text',
-        body: 'This is a test payload from NotifyIQ webhook system.',
-        direction: 'inbound',
-        status: 'delivered',
-        createdAt: new Date().toISOString(),
+    const result = await this.dispatcher.dispatchEvent(
+      workspaceId,
+      'message.inbound',
+      {
+        _test: true,
+        message: {
+          id: `test_${Date.now()}`,
+          type: 'text',
+          body: 'This is a test payload from NotifyIQ webhook system.',
+          direction: 'inbound',
+          status: 'delivered',
+          createdAt: new Date().toISOString(),
+        },
+        contact: {
+          id: 'test_contact',
+          phone: '+910000000000',
+          name: 'Test Contact',
+        },
+        conversation: {
+          id: 'test_conversation',
+          sentiment: 'neutral',
+        },
       },
-      contact: {
-        id: 'test_contact',
-        phone: '+910000000000',
-        name: 'Test Contact',
-      },
-      conversation: {
-        id: 'test_conversation',
-        sentiment: 'neutral',
-      },
-    });
+      { targetWebhookIds: [id] },
+    );
 
-    return { message: 'Test payload dispatched. Check your endpoint for the test delivery.' };
+    return {
+      message: 'Test payload dispatched. Check your endpoint for the test delivery.',
+      data: result,
+    };
   }
 
   // ─────────────── Helpers ───────────────
+
+  private async assertValidUrl(url: string) {
+    try {
+      await assertSafeExternalUrl(url);
+    } catch (err: any) {
+      throw new BadRequestException(err.message);
+    }
+  }
 
   private async findAndVerifyOwnership(id: string, workspaceId: string): Promise<OutboundWebhookDocument> {
     const endpoint = await this.webhookModel.findById(id);

@@ -1,10 +1,11 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import crypto from 'crypto';
 import { OutboundWebhook, OutboundWebhookDocument, OutboundWebhookEventType } from '../database/schemas/outbound-webhook.schema.js';
 import { decrypt } from '../lib/utils/encryption.js';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
+import { assertSafeExternalUrl } from './url-safety.js';
 
 export interface WebhookEventEnvelope {
   event: OutboundWebhookEventType;
@@ -12,6 +13,30 @@ export interface WebhookEventEnvelope {
   timestamp: string;
   version: '1';
   data: Record<string, any>;
+}
+
+export interface DispatchEventOptions {
+  targetWebhookIds?: string[];
+  externalWebhookUrls?: string[];
+  externalWebhookSecret?: string;
+  includeSubscribed?: boolean;
+}
+
+export interface WebhookDeliveryAttempt {
+  webhookId?: string;
+  url: string;
+  status: 'success' | 'failed';
+  statusCode?: number | null;
+  error?: string | null;
+  durationMs?: number;
+}
+
+export interface DispatchEventResult {
+  event: OutboundWebhookEventType;
+  deliveredCount: number;
+  failedCount: number;
+  skippedReason?: string;
+  deliveries: WebhookDeliveryAttempt[];
 }
 
 const MAX_FAILURES_BEFORE_DISABLE = 50;
@@ -28,15 +53,17 @@ export class OutboundWebhookDispatcher {
   ) { }
 
   /**
-   * Dispatches a typed, enriched event to all active registered endpoints for a workspace.
-   * Each payload is HMAC-signed and delivered with a 10s timeout.
+   * Dispatches a typed, enriched event to active registered endpoints for a workspace
+   * and/or explicitly targeted webhooks / external URLs.
+   * Each registered endpoint payload is HMAC-SHA256 signed and delivered with a 10s timeout.
    * Endpoints with 50+ consecutive failures are auto-disabled.
    */
   async dispatchEvent(
     workspaceId: string,
     event: OutboundWebhookEventType,
     data: Record<string, any>,
-  ): Promise<void> {
+    options?: DispatchEventOptions,
+  ): Promise<DispatchEventResult> {
     if (this.subscriptionLockService) {
       const allowed = await this.subscriptionLockService.hasFeatureAccess(
         workspaceId,
@@ -46,18 +73,64 @@ export class OutboundWebhookDispatcher {
         this.logger.debug(
           `[Dispatcher] Skipping outbound webhook dispatch for workspace ${workspaceId}: Outbound webhooks locked for plan`,
         );
-        return;
+        return {
+          event,
+          deliveredCount: 0,
+          failedCount: 0,
+          skippedReason: 'subscription_locked',
+          deliveries: [],
+        };
       }
     }
 
-    // Find all active endpoints for this workspace subscribed to this event or '*'
-    const endpoints = await this.webhookModel.find({
-      workspaceId,
-      isActive: true,
-      $or: [{ events: '*' }, { events: event }],
-    });
+    const endpointMap = new Map<string, OutboundWebhookDocument>();
+    const hasExplicitTargets = Array.isArray(options?.targetWebhookIds) && options.targetWebhookIds.length > 0;
 
-    if (!endpoints || endpoints.length === 0) return;
+    if (hasExplicitTargets) {
+      const validIds = options!.targetWebhookIds!
+        .map((id) => String(id).trim())
+        .filter((id) => Types.ObjectId.isValid(id));
+
+      if (validIds.length > 0) {
+        const targeted = await this.webhookModel.find({
+          workspaceId,
+          isActive: true,
+          _id: { $in: validIds },
+        });
+        for (const ep of targeted || []) {
+          endpointMap.set(ep._id.toString(), ep);
+        }
+      }
+    }
+
+    if (!hasExplicitTargets || options?.includeSubscribed) {
+      const subscribed = await this.webhookModel.find({
+        workspaceId,
+        isActive: true,
+        $or: [{ events: '*' }, { events: event }],
+      });
+      for (const ep of subscribed || []) {
+        endpointMap.set(ep._id.toString(), ep);
+      }
+    }
+
+    const endpoints = Array.from(endpointMap.values());
+    const externalUrls = Array.from(
+      new Set(
+        (options?.externalWebhookUrls || [])
+          .map((u) => (typeof u === 'string' ? u.trim() : ''))
+          .filter(Boolean),
+      ),
+    );
+
+    if (endpoints.length === 0 && externalUrls.length === 0) {
+      return {
+        event,
+        deliveredCount: 0,
+        failedCount: 0,
+        deliveries: [],
+      };
+    }
 
     const envelope: WebhookEventEnvelope = {
       event,
@@ -69,28 +142,61 @@ export class OutboundWebhookDispatcher {
 
     const rawBody = JSON.stringify(envelope);
 
-    // Dispatch concurrently — do NOT await individual deliveries inside the critical path
-    await Promise.allSettled(
-      endpoints.map((endpoint) => this.deliverToEndpoint(endpoint, rawBody)),
-    );
+    const tasks: Array<Promise<WebhookDeliveryAttempt>> = [
+      ...endpoints.map((endpoint) => this.deliverToEndpoint(endpoint, rawBody, event)),
+      ...externalUrls.map((url) =>
+        this.deliverToExternalUrl(url, rawBody, event, options?.externalWebhookSecret),
+      ),
+    ];
+
+    const settled = await Promise.allSettled(tasks);
+    const deliveries: WebhookDeliveryAttempt[] = settled.map((res, idx) => {
+      if (res.status === 'fulfilled') {
+        return res.value;
+      }
+      return {
+        url: idx < endpoints.length ? endpoints[idx].url : externalUrls[idx - endpoints.length],
+        status: 'failed',
+        statusCode: null,
+        error: res.reason?.message || 'Unknown dispatch error',
+      };
+    });
+
+    const deliveredCount = deliveries.filter((d) => d.status === 'success').length;
+    const failedCount = deliveries.filter((d) => d.status === 'failed').length;
+
+    return {
+      event,
+      deliveredCount,
+      failedCount,
+      deliveries,
+    };
   }
 
   private async deliverToEndpoint(
     endpoint: OutboundWebhookDocument,
     rawBody: string,
-  ): Promise<void> {
+    event: OutboundWebhookEventType,
+  ): Promise<WebhookDeliveryAttempt> {
+    const startTime = Date.now();
     let secret: string;
     try {
       secret = decrypt(endpoint.secret);
     } catch (err: any) {
       this.logger.error(`[Dispatcher] Failed to decrypt secret for endpoint ${endpoint._id}: ${err.message}`);
-      return;
+      return {
+        webhookId: endpoint._id.toString(),
+        url: endpoint.url,
+        status: 'failed',
+        statusCode: null,
+        error: `Secret decryption failed: ${err.message}`,
+        durationMs: Date.now() - startTime,
+      };
     }
 
-    const signature = 'sha256=' + crypto
-      .createHmac('sha256', secret)
-      .update(rawBody)
-      .digest('hex');
+    const signature =
+      'sha256=' +
+      crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
 
     const controller = new AbortController();
     const timeoutHandle = setTimeout(() => controller.abort(), DELIVERY_TIMEOUT_MS);
@@ -100,16 +206,17 @@ export class OutboundWebhookDispatcher {
     let success = false;
 
     try {
-      console.log("endpoint: ", endpoint);
+      await assertSafeExternalUrl(endpoint.url);
       const response = await fetch(endpoint.url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-NotifyIQ-Signature-256': signature,
-          'X-NotifyIQ-Event': JSON.parse(rawBody).event,
+          'X-NotifyIQ-Event': event,
           'User-Agent': 'NotifyIQ-Webhooks/1.0',
         },
         body: rawBody,
+        redirect: 'manual',
         signal: controller.signal,
       });
 
@@ -119,7 +226,6 @@ export class OutboundWebhookDispatcher {
         deliveryError = `HTTP ${statusCode}`;
       }
     } catch (err: any) {
-      console.error(err);
       deliveryError = err.name === 'AbortError' ? 'Timeout after 10s' : err.message;
     } finally {
       clearTimeout(timeoutHandle);
@@ -142,7 +248,7 @@ export class OutboundWebhookDispatcher {
       });
 
       if (success) {
-        this.logger.debug(`[Dispatcher] Delivered ${JSON.parse(rawBody).event} to ${endpoint.url} → ${statusCode}`);
+        this.logger.debug(`[Dispatcher] Delivered ${event} to ${endpoint.url} → ${statusCode}`);
       } else {
         this.logger.warn(
           `[Dispatcher] Failed to deliver to ${endpoint.url}: ${deliveryError} (failures: ${failureCount}${shouldDisable ? ', auto-disabled' : ''})`,
@@ -151,5 +257,68 @@ export class OutboundWebhookDispatcher {
     } catch (dbErr: any) {
       this.logger.error(`[Dispatcher] Failed to update delivery status for endpoint ${endpoint._id}: ${dbErr.message}`);
     }
+
+    return {
+      webhookId: endpoint._id.toString(),
+      url: endpoint.url,
+      status: success ? 'success' : 'failed',
+      statusCode,
+      error: deliveryError,
+      durationMs: Date.now() - startTime,
+    };
+  }
+
+  private async deliverToExternalUrl(
+    url: string,
+    rawBody: string,
+    event: OutboundWebhookEventType,
+    secret?: string,
+  ): Promise<WebhookDeliveryAttempt> {
+    const startTime = Date.now();
+    const controller = new AbortController();
+    const timeoutHandle = setTimeout(() => controller.abort(), DELIVERY_TIMEOUT_MS);
+
+    let statusCode: number | null = null;
+    let deliveryError: string | null = null;
+    let success = false;
+
+    try {
+      await assertSafeExternalUrl(url);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-NotifyIQ-Event': event,
+        'User-Agent': 'NotifyIQ-Webhooks/1.0',
+      };
+      if (secret) {
+        headers['X-NotifyIQ-Signature-256'] =
+          'sha256=' + crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+      }
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: rawBody,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      statusCode = response.status;
+      success = response.ok;
+      if (!success) {
+        deliveryError = `HTTP ${statusCode}`;
+      }
+    } catch (err: any) {
+      deliveryError = err.name === 'AbortError' ? 'Timeout after 10s' : err.message;
+    } finally {
+      clearTimeout(timeoutHandle);
+    }
+
+    return {
+      url,
+      status: success ? 'success' : 'failed',
+      statusCode,
+      error: deliveryError,
+      durationMs: Date.now() - startTime,
+    };
   }
 }

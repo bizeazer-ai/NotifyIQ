@@ -25,11 +25,45 @@ interface CampaignStats {
   failed: number;
 }
 
+interface CampaignListItem {
+  _id: string;
+  name: string;
+  campaignMode: 'broadcast' | 'blast' | 'conversational_flow';
+  status: string;
+  flowId?: string | null;
+  triggeredBy?: 'dashboard' | 'api_key';
+  totalTargeted?: number;
+  sentCount?: number;
+  repliedCount?: number;
+  flowCompletedCount?: number;
+  targetWebhookIds?: string[];
+  externalWebhookUrls?: string[];
+  webhookDeliverySummary?: {
+    totalDispatched: number;
+    totalSuccess: number;
+    totalFailed: number;
+    lastEvent?: string;
+    lastDispatchedAt?: string;
+  };
+  createdAt?: string;
+}
+
+interface WebhookItem {
+  _id?: string;
+  id?: string;
+  description: string;
+  url: string;
+}
+
 export default function CampaignsPage() {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'broadcast' | 'flows'>('broadcast');
+  const [focusedCampaignId, setFocusedCampaignId] = useState<string | undefined>(undefined);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [campaigns, setCampaigns] = useState<CampaignListItem[]>([]);
+  const [webhooks, setWebhooks] = useState<WebhookItem[]>([]);
+  const [selectedWebhookIds, setSelectedWebhookIds] = useState<string[]>([]);
   const [stats, setStats] = useState<CampaignStats>({
     totalSent: 0,
     sent: 0,
@@ -66,18 +100,31 @@ export default function CampaignsPage() {
     setLoading(true);
     setError(null);
     try {
-      const contactsRes = await apiClient.get<{ data: Contact[] }>('/api/contacts');
+      const [contactsRes, statsRes, templatesRes, campaignsRes, webhooksRes] = await Promise.all([
+        apiClient.get<{ data: Contact[] }>('/api/contacts'),
+        apiClient.get<{ data: CampaignStats }>('/api/messages/campaigns/stats'),
+        apiClient.get<{ data: any[] }>('/api/waba/templates'),
+        apiClient.get<{ data: CampaignListItem[] }>('/api/messages/campaigns?limit=15').catch(() => ({ data: [] })),
+        apiClient.get<{ data: WebhookItem[] }>('/api/webhooks').catch(() => ({ data: [] })),
+      ]);
+
       if (contactsRes.data) {
         const eligibleContacts = contactsRes.data.filter((c) => c.consentGiven && !c.optedOut);
         setContacts(eligibleContacts);
       }
 
-      const statsRes = await apiClient.get<{ data: CampaignStats }>('/api/messages/campaigns/stats');
       if (statsRes.data) {
         setStats(statsRes.data);
       }
 
-      const templatesRes = await apiClient.get<{ data: any[] }>('/api/waba/templates');
+      if (campaignsRes.data) {
+        setCampaigns(campaignsRes.data);
+      }
+
+      if (webhooksRes.data) {
+        setWebhooks(webhooksRes.data);
+      }
+
       if (templatesRes.data) {
         setWabaTemplates(templatesRes.data);
         if (templatesRes.data.length > 0 && !templateName) {
@@ -140,6 +187,7 @@ export default function CampaignsPage() {
         languageCode,
         contactIds: selectedContactIds,
         scheduledAt: dispatchType === 'scheduled' ? scheduledAt : undefined,
+        ...(selectedWebhookIds.length > 0 ? { targetWebhookIds: selectedWebhookIds } : {}),
         templateParameters: {
           headerUrl: headerUrl || undefined,
           bodyParams: templateVariables.map((v) => bodyParams[v] || v),
@@ -167,11 +215,21 @@ export default function CampaignsPage() {
           </p>
         </div>
         <div className="page-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <button className="btn btn-secondary" onClick={loadData}>
+          <button type="button" className="btn btn-secondary" onClick={loadData}>
             <Icon name="refresh" size={14} />
             <span>Refresh</span>
           </button>
           <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setIsCreateModalOpen(true)}
+            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+          >
+            <Icon name="zap" size={14} />
+            <span>Quick Launch</span>
+          </button>
+          <button
+            type="button"
             className="btn btn-primary"
             onClick={() => navigate('/campaigns/create')}
             style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
@@ -185,6 +243,7 @@ export default function CampaignsPage() {
       {/* Campaign Mode Tabs */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '24px', borderBottom: '1px solid var(--color-border)', paddingBottom: '12px' }}>
         <button
+          type="button"
           className={`btn ${activeTab === 'broadcast' ? 'btn-primary' : 'btn-ghost'}`}
           onClick={() => setActiveTab('broadcast')}
           style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}
@@ -194,20 +253,24 @@ export default function CampaignsPage() {
         </button>
 
         <button
+          type="button"
           className={`btn ${activeTab === 'flows' ? 'btn-primary' : 'btn-ghost'}`}
           onClick={() => setActiveTab('flows')}
           style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}
         >
           <Icon name="fork" size={14} />
           <span>Conversational Flow Questionnaires</span>
-          <span className="nav-badge" style={{ backgroundColor: 'rgba(99,102,241,0.15)', color: '#6366F1', fontSize: '10px', padding: '1px 6px' }}>
+          <span className="nav-badge" style={{ backgroundColor: 'var(--color-primary-muted)', color: 'var(--color-primary)', fontSize: '10px', padding: '1px 6px' }}>
             INTERACTIVE
           </span>
         </button>
       </div>
 
       {activeTab === 'flows' ? (
-        <CampaignFlowViewer />
+        <CampaignFlowViewer
+          initialCampaignId={focusedCampaignId}
+          onCampaignFilterChange={(id) => setFocusedCampaignId(id === 'all' ? undefined : id)}
+        />
       ) : loading ? (
         <LoadingState message="Fetching campaign metrics and contact target lists..." />
       ) : error ? (
@@ -512,6 +575,37 @@ export default function CampaignsPage() {
               <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-relaxed)', margin: 0 }}>
                 NotifyIQ uses <strong>BullMQ Redis</strong> queues to rate limit campaign broadcasts, making sure we don't exceed the Meta developer API threshold of <strong>80 messages/second</strong> per active phone sender node.
               </p>
+              {webhooks.length > 0 && (
+                <>
+                  <hr style={{ border: 'none', borderTop: '1px solid var(--color-border)', margin: 0 }} />
+                  <div>
+                    <h4 style={{ margin: '0 0 6px', fontSize: 'var(--text-sm)', fontWeight: 700, color: 'var(--color-foreground)' }}>
+                      Target Webhook Apps ({selectedWebhookIds.length})
+                    </h4>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '140px', overflowY: 'auto' }}>
+                      {webhooks.map((wh) => {
+                        const whId = wh._id || wh.id || '';
+                        return (
+                          <label key={whId} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={selectedWebhookIds.includes(whId)}
+                              onChange={() =>
+                                setSelectedWebhookIds((prev) =>
+                                  prev.includes(whId) ? prev.filter((id) => id !== whId) : [...prev, whId],
+                                )
+                              }
+                            />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {wh.description}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
               <hr style={{ border: 'none', borderTop: '1px solid var(--color-border)', margin: 0 }} />
               <h4 style={{ margin: 0, fontSize: 'var(--text-sm)', fontWeight: 700, color: 'var(--color-foreground)' }}>Eligible Contacts Only</h4>
               <p className="text-secondary" style={{ fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-relaxed)', margin: 0 }}>
@@ -519,6 +613,118 @@ export default function CampaignsPage() {
               </p>
             </div>
           </div>
+
+          {/* Recent Campaigns: Flow Execution & Multi-App Webhook Transmission Status */}
+          {campaigns.length > 0 && (
+            <div className="section-card" style={{ marginTop: 'var(--space-6)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+                <h2 className="section-title" style={{ fontSize: 'var(--text-lg)', margin: 0 }}>
+                  <Icon name="webhook" className="section-title-icon" />
+                  <span>Campaigns, Flow Executions &amp; Multi-App Webhook Status</span>
+                </h2>
+                <span style={{ fontSize: '12px', color: 'var(--color-foreground-muted)' }}>
+                  Latest {campaigns.length} campaigns
+                </span>
+              </div>
+
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid var(--color-border)', color: 'var(--color-foreground-muted)', fontSize: '11px', textTransform: 'uppercase' }}>
+                      <th style={{ padding: '10px 12px' }}>Campaign</th>
+                      <th style={{ padding: '10px 12px' }}>Mode &amp; Source</th>
+                      <th style={{ padding: '10px 12px' }}>Status</th>
+                      <th style={{ padding: '10px 12px' }}>Progress</th>
+                      <th style={{ padding: '10px 12px' }}>Multi-App Webhooks</th>
+                      <th style={{ padding: '10px 12px', textAlign: 'right' }}>Inspect</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {campaigns.map((cmp) => {
+                      const whSummary = cmp.webhookDeliverySummary;
+                      const attachedApps = (cmp.targetWebhookIds?.length || 0) + (cmp.externalWebhookUrls?.length || 0);
+                      return (
+                        <tr key={cmp._id} style={{ borderBottom: '1px solid var(--color-border)' }}>
+                          <td style={{ padding: '12px', fontWeight: 700, color: 'var(--color-foreground)' }}>
+                            <div>{cmp.name}</div>
+                            {cmp.flowId && (
+                              <div style={{ fontSize: '11px', color: 'var(--color-info)', fontFamily: 'monospace', marginTop: '2px' }}>
+                                Flow: {String(cmp.flowId).slice(0, 10)}...
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ padding: '12px' }}>
+                            <span className="badge badge-neutral" style={{ fontSize: '11px', marginRight: '6px' }}>
+                              {cmp.campaignMode}
+                            </span>
+                            {cmp.triggeredBy === 'api_key' && (
+                              <span style={{ fontSize: '10px', fontWeight: 700, color: 'var(--color-primary)', backgroundColor: 'var(--color-primary-muted)', padding: '2px 6px', borderRadius: '4px' }}>
+                                API KEY
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ padding: '12px' }}>
+                            <span
+                              style={{
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                textTransform: 'uppercase',
+                                color: cmp.status === 'completed' ? 'var(--color-success)' : cmp.status === 'failed' ? 'var(--color-error)' : 'var(--color-primary)',
+                              }}
+                            >
+                              {cmp.status}
+                            </span>
+                          </td>
+                          <td style={{ padding: '12px', fontSize: '12px', color: 'var(--color-foreground-secondary)' }}>
+                            {cmp.sentCount || 0}/{cmp.totalTargeted || 0} sent
+                            {cmp.campaignMode === 'conversational_flow' && (
+                              <span> • {cmp.flowCompletedCount || 0} completed</span>
+                            )}
+                          </td>
+                          <td style={{ padding: '12px', fontSize: '12px' }}>
+                            {whSummary && whSummary.totalDispatched > 0 ? (
+                              <div>
+                                <span style={{ fontWeight: 700, color: whSummary.totalFailed > 0 ? 'var(--color-warning)' : 'var(--color-success)' }}>
+                                  {whSummary.totalSuccess}/{whSummary.totalDispatched} delivered
+                                </span>
+                                {whSummary.lastEvent && (
+                                  <div style={{ fontSize: '10.5px', fontFamily: 'monospace', color: 'var(--color-foreground-muted)' }}>
+                                    Last: {whSummary.lastEvent}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span style={{ color: 'var(--color-foreground-muted)', fontSize: '11.5px' }}>
+                                {attachedApps > 0 ? `${attachedApps} app(s) attached` : 'Workspace defaults'}
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ padding: '12px', textAlign: 'right' }}>
+                            {cmp.campaignMode === 'conversational_flow' || cmp.flowId ? (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => {
+                                  setFocusedCampaignId(cmp._id);
+                                  setActiveTab('flows');
+                                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                                }}
+                              >
+                                <Icon name="eye" size={13} />
+                                <span>Flow Sessions</span>
+                              </button>
+                            ) : (
+                              <span style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>Broadcast</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

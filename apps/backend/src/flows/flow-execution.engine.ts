@@ -1,6 +1,7 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
+import crypto from 'node:crypto';
 import { Flow, FlowDocument } from '../database/schemas/flow.schema.js';
 import { Message, MessageDocument } from '../database/schemas/message.schema.js';
 import { Contact, ContactDocument } from '../database/schemas/contact.schema.js';
@@ -8,29 +9,123 @@ import { Conversation, ConversationDocument } from '../database/schemas/conversa
 import { SocketGateway } from '../socket/socket.gateway.js';
 import { RagService } from '../ai/rag.service.js';
 import { MessagesService } from '../messages/messages.service.js';
-import { OutboundWebhookDispatcher } from '../outbound-webhooks/outbound-webhook.dispatcher.js';
+import {
+  OutboundWebhookDispatcher,
+  WebhookDeliveryAttempt,
+} from '../outbound-webhooks/outbound-webhook.dispatcher.js';
+import { OutboundWebhookEventType } from '../database/schemas/outbound-webhook.schema.js';
+import { assertSafeExternalUrl } from '../outbound-webhooks/url-safety.js';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 
+export type FlowExecutionStatus = 'completed' | 'partial' | 'failed' | 'skipped';
+
+export interface FlowExecutionLogStep {
+  nodeId: string;
+  type: string;
+  label: string;
+  status?: 'success' | 'failed' | 'timeout';
+  durationMs?: number;
+  detail?: string;
+  output?: Record<string, any>;
+}
+
 export interface FlowExecutionResult {
+  executionId?: string;
+  status?: FlowExecutionStatus;
   executed: boolean;
   reason?: string;
   flowId?: string;
   flowName?: string;
+  triggeredBy?: 'inbound' | 'api' | 'simulation' | 'campaign';
+  recipientPhone?: string;
   nodesExecuted?: string[];
   actionsTaken?: string[];
-  executionLog?: Array<{
-    nodeId: string;
-    type: string;
-    label: string;
-    status?: 'success' | 'failed' | 'timeout';
-    durationMs?: number;
-    detail?: string;
+  variables?: Record<string, any>;
+  apiResponses?: Array<{
+    nodeId?: string;
+    method: string;
+    url: string;
+    statusCode: number | null;
+    ok: boolean;
+    durationMs: number;
+    latencyMs?: number;
+    mappedVariables?: Record<string, any>;
+    error?: string;
   }>;
+  webhookDeliveries?: WebhookDeliveryAttempt[];
+  executionLog?: FlowExecutionLogStep[];
+  startedAt?: string;
+  completedAt?: string;
 }
+
+export interface ExtractedJsonPath {
+  path: string;
+  suggestedKey: string;
+  preview: string;
+  type: 'string' | 'number' | 'boolean' | 'null' | 'array' | 'object';
+}
+
+export interface TestApiCallResult {
+  ok: boolean;
+  statusCode: number | null;
+  latencyMs: number;
+  method: string;
+  url: string;
+  rawResponse: any;
+  rawBody: string;
+  mappedVariables: Record<string, any>;
+  extractedPaths: ExtractedJsonPath[];
+  error?: string;
+}
+
+export interface FlowExecutionContext {
+  contact: {
+    id?: string;
+    phone?: string;
+    name?: string;
+    tags?: string[];
+    leadStatus?: string;
+  };
+  message: {
+    body: string;
+    sentiment?: string;
+  };
+  trigger: Record<string, any>;
+  vars: Record<string, any>;
+  api: Record<string, any>;
+}
+
+export interface ApiCallNodeResult {
+  ok: boolean;
+  statusCode: number | null;
+  data: any;
+  rawBody: string;
+  mappedVariables: Record<string, any>;
+  durationMs: number;
+  url: string;
+  method: string;
+  error?: string;
+}
+
+export interface ExecuteFlowByIdOptions {
+  recipientPhone?: string;
+  recipientName?: string;
+  inputMessage?: string;
+  sentiment?: string;
+  variables?: Record<string, any>;
+  triggerPayload?: Record<string, any>;
+  targetWebhookIds?: string[];
+  externalWebhookUrls?: string[];
+  isSimulation?: boolean;
+  triggeredBy?: 'inbound' | 'api' | 'simulation' | 'campaign';
+}
+
+const MAX_EXECUTION_HISTORY = 200;
 
 @Injectable()
 export class FlowExecutionEngine {
   private readonly logger = new Logger(FlowExecutionEngine.name);
+  private readonly executionHistory = new Map<string, FlowExecutionResult & { workspaceId: string }>();
 
   constructor(
     @InjectModel(Flow.name) private readonly flowModel: Model<FlowDocument>,
@@ -42,8 +137,7 @@ export class FlowExecutionEngine {
     private readonly messagesService: MessagesService,
     @Optional() private readonly dispatcher?: OutboundWebhookDispatcher,
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
-  ) { }
-
+  ) {}
 
   /**
    * Evaluates and executes active flow graph for an inbound message
@@ -55,11 +149,36 @@ export class FlowExecutionEngine {
     messageBody: string,
     sentiment: string = 'neutral',
     isSimulation: boolean = false,
+    options?: {
+      initialVars?: Record<string, any>;
+      recipientPhone?: string;
+      recipientName?: string;
+    },
   ): Promise<FlowExecutionResult> {
+    const startedAt = new Date().toISOString();
+    const emptyTrace = (reason: string, status: FlowExecutionStatus): FlowExecutionResult => ({
+      executionId: `exec_${crypto.randomBytes(8).toString('hex')}`,
+      status,
+      executed: false,
+      reason,
+      triggeredBy: isSimulation ? 'simulation' : 'inbound',
+      nodesExecuted: [],
+      actionsTaken: [],
+      variables: { ...(options?.initialVars || {}) },
+      apiResponses: [],
+      webhookDeliveries: [],
+      executionLog: [],
+      startedAt,
+      completedAt: new Date().toISOString(),
+    });
+
     if (this.subscriptionLockService && !isSimulation) {
-      const allowed = await this.subscriptionLockService.hasFeatureAccess(workspaceId, PlatformFeature.AUTO_REPLY);
+      const allowed = await this.subscriptionLockService.hasFeatureAccess(
+        workspaceId,
+        PlatformFeature.AUTO_REPLY,
+      );
       if (!allowed) {
-        return { executed: false, reason: 'subscription_locked' };
+        return emptyTrace('subscription_locked', 'failed');
       }
     }
 
@@ -68,7 +187,7 @@ export class FlowExecutionEngine {
       .sort({ priority: -1, createdAt: -1 });
 
     if (!activeFlows || activeFlows.length === 0) {
-      return { executed: false, reason: 'no_active_flow' };
+      return emptyTrace('no_active_flow', 'skipped');
     }
 
     let targetFlow: FlowDocument | null = null;
@@ -102,7 +221,9 @@ export class FlowExecutionEngine {
       for (const flowItem of activeFlows) {
         if (!flowItem.nodes || flowItem.nodes.length === 0) continue;
         const defaultTrigger = flowItem.nodes.find(
-          (n: any) => n.type === 'trigger' && (n.data?.triggerType === 'any_message' || !n.data?.keywords?.length)
+          (n: any) =>
+            n.type === 'trigger' &&
+            (n.data?.triggerType === 'any_message' || (!n.data?.triggerType && !n.data?.keywords?.length)),
         );
         if (defaultTrigger) {
           targetFlow = flowItem;
@@ -113,35 +234,296 @@ export class FlowExecutionEngine {
     }
 
     if (!targetFlow || !matchedTriggerNode) {
-      return { executed: false, reason: 'no_matching_trigger' };
+      return emptyTrace('no_matching_trigger', 'skipped');
     }
 
-    const flow = targetFlow;
-    const matchedTrigger = matchedTriggerNode;
+    const effectiveContact =
+      options?.recipientPhone || options?.recipientName
+        ? Object.assign(contact, {
+            phone: options.recipientPhone || (contact as any).phone,
+            name: options.recipientName || (contact as any).name,
+          })
+        : contact;
+
+    return this.runFlowGraph({
+      workspaceId,
+      flow: targetFlow,
+      startNode: matchedTriggerNode,
+      conversation,
+      contact: effectiveContact,
+      messageBody,
+      sentiment,
+      isSimulation,
+      triggeredBy: isSimulation ? 'simulation' : 'inbound',
+      initialVars: options?.initialVars,
+      triggerPayload: options?.initialVars,
+    });
+  }
+
+  /**
+   * Programmatically executes a specific flow by ID (used by external API key triggers,
+   * simulations, and campaign flow integrations).
+   */
+  async executeFlowById(
+    workspaceId: string,
+    flowId: string,
+    options: ExecuteFlowByIdOptions = {},
+  ): Promise<FlowExecutionResult> {
+    const isSimulation = Boolean(options.isSimulation);
+
+    if (this.subscriptionLockService && !isSimulation) {
+      await this.subscriptionLockService.assertFeatureAccess(
+        workspaceId,
+        PlatformFeature.AUTO_REPLY,
+      );
+    }
+
+    const flow = await this.flowModel.findOne({ _id: flowId, workspaceId });
+    if (!flow) {
+      throw new NotFoundException('Automation flow layout not found');
+    }
+
+    const nodes = flow.nodes || [];
+    if (nodes.length === 0) {
+      const now = new Date().toISOString();
+      return {
+        executionId: `exec_${crypto.randomBytes(8).toString('hex')}`,
+        status: 'skipped',
+        executed: false,
+        reason: 'empty_flow',
+        flowId: flow._id.toString(),
+        flowName: flow.name,
+        triggeredBy: options.triggeredBy || (isSimulation ? 'simulation' : 'api'),
+        nodesExecuted: [],
+        actionsTaken: [],
+        variables: { ...(options.triggerPayload || {}), ...(options.variables || {}) },
+        apiResponses: [],
+        webhookDeliveries: [],
+        executionLog: [],
+        startedAt: now,
+        completedAt: now,
+      };
+    }
+
+    const triggeredBy = options.triggeredBy || (isSimulation ? 'simulation' : 'api');
+    const triggers = nodes.filter((n: any) => n.type === 'trigger');
+    const startNode =
+      triggers.find((n: any) => n.data?.triggerType === 'api_trigger' || n.data?.triggerType === 'webhook') ||
+      triggers[0] ||
+      nodes[0];
+
+    const normalizedPhone = options.recipientPhone
+      ? options.recipientPhone.trim().startsWith('+')
+        ? options.recipientPhone.trim()
+        : `+${options.recipientPhone.trim().replace(/^0+/, '')}`
+      : undefined;
+
+    let contact: any = null;
+    if (normalizedPhone && typeof this.contactModel?.findOne === 'function') {
+      try {
+        contact = await this.contactModel.findOne({ workspaceId, phone: normalizedPhone });
+      } catch {
+        contact = null;
+      }
+    }
+    if (!contact) {
+      contact = {
+        _id: 'api_trigger_contact',
+        phone: normalizedPhone || '',
+        name: options.recipientName || options.variables?.customerName || 'Customer',
+        tags: [],
+        leadStatus: 'new',
+        save: async () => {},
+      };
+    }
+
+    let conversation: any = null;
+    if (contact?._id && contact._id !== 'api_trigger_contact' && typeof this.conversationModel?.findOne === 'function') {
+      try {
+        conversation = await this.conversationModel.findOne({
+          workspaceId,
+          contactId: contact._id.toString(),
+        });
+      } catch {
+        conversation = null;
+      }
+    }
+    if (!conversation) {
+      conversation = {
+        _id: 'api_trigger_conversation',
+        sentiment: options.sentiment || 'neutral',
+        save: async () => {},
+      };
+    }
+
+    const initialVars: Record<string, any> = {
+      ...(options.triggerPayload || {}),
+      ...(options.variables || {}),
+    };
+
+    return this.runFlowGraph({
+      workspaceId,
+      flow,
+      startNode,
+      conversation,
+      contact,
+      messageBody: options.inputMessage || '',
+      sentiment: options.sentiment || 'neutral',
+      isSimulation,
+      triggeredBy,
+      initialVars,
+      triggerPayload: options.triggerPayload || options.variables || {},
+      targetWebhookIds: options.targetWebhookIds,
+      externalWebhookUrls: options.externalWebhookUrls,
+    });
+  }
+
+  /**
+   * Lists recent executions for a given flow within the workspace.
+   */
+  async getFlowExecutions(workspaceId: string, flowId: string): Promise<FlowExecutionResult[]> {
+    const flow = await this.flowModel.findOne({ _id: flowId, workspaceId }).lean();
+    if (!flow) {
+      throw new NotFoundException('Automation flow layout not found');
+    }
+
+    const persisted = Array.isArray((flow as any).recentExecutions)
+      ? [...((flow as any).recentExecutions as FlowExecutionResult[])]
+      : [];
+
+    const inMem = Array.from(this.executionHistory.values())
+      .filter((e) => e.workspaceId === workspaceId && e.flowId === flow._id.toString())
+      .map(({ workspaceId: _ws, ...rest }) => rest);
+
+    const byId = new Map<string, FlowExecutionResult>();
+    for (const item of [...persisted, ...inMem]) {
+      if (item.executionId) {
+        byId.set(item.executionId, this.normalizeExecutionTrace(item));
+      }
+    }
+
+    return Array.from(byId.values()).sort((a, b) =>
+      (b.startedAt || '').localeCompare(a.startedAt || ''),
+    );
+  }
+
+  /**
+   * Retrieves a single execution snapshot by executionId scoped to the workspace.
+   */
+  async getExecutionById(workspaceId: string, executionId: string): Promise<FlowExecutionResult> {
+    const cached = this.executionHistory.get(`${workspaceId}:${executionId}`);
+    if (cached) {
+      const { workspaceId: _ws, ...rest } = cached;
+      return this.normalizeExecutionTrace(rest);
+    }
+
+    if (typeof this.flowModel?.findOne === 'function') {
+      const flow = await this.flowModel
+        .findOne({ workspaceId, 'recentExecutions.executionId': executionId })
+        .lean();
+      const found = (flow as any)?.recentExecutions?.find(
+        (e: any) => e.executionId === executionId,
+      );
+      if (found) {
+        return this.normalizeExecutionTrace(found);
+      }
+    }
+
+    throw new NotFoundException(`Flow execution '${executionId}' not found`);
+  }
+
+  /**
+   * Core graph walker shared by inbound message triggers and programmatic API triggers.
+   */
+  private async runFlowGraph(params: {
+    workspaceId: string;
+    flow: FlowDocument;
+    startNode: any;
+    conversation: any;
+    contact: any;
+    messageBody: string;
+    sentiment: string;
+    isSimulation: boolean;
+    triggeredBy: 'inbound' | 'api' | 'simulation' | 'campaign';
+    initialVars?: Record<string, any>;
+    triggerPayload?: Record<string, any>;
+    targetWebhookIds?: string[];
+    externalWebhookUrls?: string[];
+  }): Promise<FlowExecutionResult> {
+    const {
+      workspaceId,
+      flow,
+      startNode,
+      conversation,
+      contact,
+      messageBody,
+      sentiment,
+      isSimulation,
+      triggeredBy,
+      initialVars = {},
+      triggerPayload = {},
+      targetWebhookIds,
+      externalWebhookUrls,
+    } = params;
+
+    const executionId = `exec_${crypto.randomBytes(8).toString('hex')}`;
+    const startedAt = new Date().toISOString();
 
     // Cycle detection guard: DFS cycle detection
     if (this.hasCycle(flow.nodes || [], flow.edges || [])) {
-      this.logger.warn(`[FlowExecutionEngine] Cycle detected in flow ${flow._id} (${flow.name}). Aborting execution to prevent infinite loops.`);
+      this.logger.warn(
+        `[FlowExecutionEngine] Cycle detected in flow ${flow._id} (${flow.name}). Aborting execution to prevent infinite loops.`,
+      );
       return {
+        executionId,
+        status: 'failed',
         executed: false,
         reason: 'cycle_detected',
         flowId: flow._id.toString(),
         flowName: flow.name,
+        triggeredBy,
+        nodesExecuted: [],
+        actionsTaken: [],
+        variables: { ...initialVars },
+        apiResponses: [],
+        webhookDeliveries: [],
+        executionLog: [],
+        startedAt,
+        completedAt: new Date().toISOString(),
       };
     }
 
-    const visitedNodes = new Set<string>();
-    const executionLog: Array<{
-      nodeId: string;
-      type: string;
-      label: string;
-      status?: 'success' | 'failed' | 'timeout';
-      durationMs?: number;
-      detail?: string;
-    }> = [];
-    const actionsTaken: string[] = [];
+    const ctx: FlowExecutionContext = {
+      contact: {
+        id: contact?._id?.toString?.() || undefined,
+        phone: contact?.phone || '',
+        name: contact?.name || '',
+        tags: Array.isArray(contact?.tags) ? [...contact.tags] : [],
+        leadStatus: contact?.leadStatus || 'new',
+      },
+      message: {
+        body: messageBody || '',
+        sentiment,
+      },
+      trigger: { ...triggerPayload },
+      vars: { ...initialVars },
+      api: {},
+    };
 
-    let currentNodeId: string | null = matchedTrigger.id;
+    const visitedNodes = new Set<string>();
+    const executionLog: FlowExecutionLogStep[] = [];
+    const actionsTaken: string[] = [];
+    const apiResponses: NonNullable<FlowExecutionResult['apiResponses']> = [];
+    const webhookDeliveries: WebhookDeliveryAttempt[] = [];
+
+    const combinedTargetWebhookIds = Array.from(
+      new Set([...(flow.targetWebhookIds || []), ...(targetWebhookIds || [])]),
+    );
+    const combinedExternalUrls = Array.from(
+      new Set([...(flow.externalWebhookUrls || []), ...(externalWebhookUrls || [])]),
+    );
+
+    let currentNodeId: string | null = startNode.id;
     let steps = 0;
     const maxSteps = 25;
 
@@ -167,7 +549,10 @@ export class FlowExecutionEngine {
             label: nodeLabel,
             status: 'success',
             durationMs: Date.now() - stepStartTime,
-            detail: `Matched inbound query: "${messageBody}"`,
+            detail:
+              triggeredBy === 'api'
+                ? `Triggered programmatically via API`
+                : `Matched inbound query: "${messageBody}"`,
           });
           currentNodeId = this.getNextNodeId(flow, currentNode.id, null);
           break;
@@ -175,15 +560,7 @@ export class FlowExecutionEngine {
 
         case 'condition': {
           const config = currentNode.data || {};
-          let selectedRoute: string | null = null;
-
-          if (config.conditionType === 'keyword_match' && config.value) {
-            const matches = messageBody.toLowerCase().includes(config.value.toLowerCase().trim());
-            selectedRoute = matches ? 'true' : 'false';
-          } else {
-            // Sentiment evaluation route
-            selectedRoute = sentiment;
-          }
+          const selectedRoute = this.evaluateConditionNode(config, ctx, messageBody, sentiment);
 
           executionLog.push({
             nodeId: currentNode.id,
@@ -192,15 +569,176 @@ export class FlowExecutionEngine {
             status: 'success',
             durationMs: Date.now() - stepStartTime,
             detail: `Evaluated route: ${selectedRoute}`,
+            output: { route: selectedRoute },
           });
 
           currentNodeId = this.getNextNodeId(flow, currentNode.id, selectedRoute);
           break;
         }
 
+        case 'api_call':
+        case 'http_request': {
+          const config = currentNode.data || {};
+          const apiResult = await this.executeApiCallConfig(config, ctx);
+
+          apiResponses.push({
+            nodeId: currentNode.id,
+            method: apiResult.method,
+            url: apiResult.url,
+            statusCode: apiResult.statusCode,
+            ok: apiResult.ok,
+            durationMs: apiResult.durationMs,
+            latencyMs: apiResult.durationMs,
+            mappedVariables: apiResult.mappedVariables,
+            error: apiResult.error,
+          });
+
+          actionsTaken.push(
+            `api_call ${apiResult.method} ${apiResult.url}: ${apiResult.statusCode ?? 'ERR'}`,
+          );
+
+          executionLog.push({
+            nodeId: currentNode.id,
+            type: currentNode.type,
+            label: nodeLabel,
+            status: apiResult.ok
+              ? 'success'
+              : apiResult.error?.toLowerCase().includes('timeout')
+                ? 'timeout'
+                : 'failed',
+            durationMs: apiResult.durationMs,
+            detail: apiResult.ok
+              ? `${apiResult.method} ${apiResult.url} → HTTP ${apiResult.statusCode}`
+              : `${apiResult.method} ${apiResult.url} failed: ${apiResult.error || `HTTP ${apiResult.statusCode}`}`,
+            output: {
+              statusCode: apiResult.statusCode,
+              ok: apiResult.ok,
+              mappedVariables: apiResult.mappedVariables,
+            },
+          });
+
+          // Emit flow.api_completed event for external listeners
+          if (!isSimulation && this.dispatcher) {
+            try {
+              const dispatchRes = await this.dispatcher.dispatchEvent(
+                workspaceId,
+                'flow.api_completed',
+                {
+                  executionId,
+                  flowId: flow._id.toString(),
+                  flowName: flow.name,
+                  nodeId: currentNode.id,
+                  method: apiResult.method,
+                  url: apiResult.url,
+                  statusCode: apiResult.statusCode,
+                  ok: apiResult.ok,
+                  mappedVariables: apiResult.mappedVariables,
+                  contactPhone: ctx.contact.phone,
+                },
+                combinedTargetWebhookIds.length || combinedExternalUrls.length
+                  ? {
+                      targetWebhookIds: combinedTargetWebhookIds,
+                      externalWebhookUrls: combinedExternalUrls,
+                      includeSubscribed: true,
+                    }
+                  : undefined,
+              );
+              if (dispatchRes?.deliveries) {
+                webhookDeliveries.push(...dispatchRes.deliveries);
+              }
+            } catch (err: any) {
+              this.logger.error(`[FlowEngine] Dispatcher (flow.api_completed) error: ${err.message}`);
+            }
+          }
+
+          if (!apiResult.ok && config.continueOnError === false) {
+            // Try matching an explicit error edge; stop if none exists
+            const errorEdgeTarget = this.getExplicitEdgeTarget(flow, currentNode.id, 'error') ||
+              this.getExplicitEdgeTarget(flow, currentNode.id, 'false');
+            currentNodeId = errorEdgeTarget;
+          } else {
+            const routeHint = apiResult.ok ? 'success' : 'error';
+            currentNodeId =
+              this.getExplicitEdgeTarget(flow, currentNode.id, String(apiResult.statusCode ?? '')) ||
+              this.getExplicitEdgeTarget(flow, currentNode.id, routeHint) ||
+              this.getNextNodeId(flow, currentNode.id, null);
+          }
+          break;
+        }
+
+        case 'webhook_dispatch': {
+          const config = currentNode.data || {};
+          const eventName = (config.webhookEvent || 'flow.executed') as OutboundWebhookEventType;
+          const nodeWebhookIds = Array.isArray(config.targetWebhookIds) && config.targetWebhookIds.length
+            ? config.targetWebhookIds
+            : combinedTargetWebhookIds;
+          const nodeExternalUrls = Array.isArray(config.externalWebhookUrls) && config.externalWebhookUrls.length
+            ? config.externalWebhookUrls
+            : combinedExternalUrls;
+
+          const customPayload = config.webhookPayload
+            ? this.interpolateValue(
+                typeof config.webhookPayload === 'string'
+                  ? this.safeJsonParse(config.webhookPayload, { message: config.webhookPayload })
+                  : config.webhookPayload,
+                ctx,
+              )
+            : {};
+
+          const payloadData = {
+            executionId,
+            flowId: flow._id.toString(),
+            flowName: flow.name,
+            nodeId: currentNode.id,
+            contact: ctx.contact,
+            variables: ctx.vars,
+            api: ctx.api,
+            ...(typeof customPayload === 'object' && customPayload !== null ? customPayload : { value: customPayload }),
+          };
+
+          let stepStatus: 'success' | 'failed' = 'success';
+          let detail = isSimulation
+            ? `[Simulation] Prepared webhook dispatch (${eventName})`
+            : `Dispatched webhook event '${eventName}'`;
+
+          if (!isSimulation && this.dispatcher) {
+            try {
+              const res = await this.dispatcher.dispatchEvent(workspaceId, eventName, payloadData, {
+                targetWebhookIds: nodeWebhookIds.length ? nodeWebhookIds : undefined,
+                externalWebhookUrls: nodeExternalUrls.length ? nodeExternalUrls : undefined,
+                includeSubscribed: nodeWebhookIds.length === 0,
+              });
+              if (res?.deliveries) {
+                webhookDeliveries.push(...res.deliveries);
+                detail = `Dispatched '${eventName}' (${res.deliveredCount} delivered, ${res.failedCount} failed)`;
+                if (res.deliveredCount === 0 && res.failedCount > 0) {
+                  stepStatus = 'failed';
+                }
+              }
+            } catch (err: any) {
+              stepStatus = 'failed';
+              detail = `Webhook dispatch failed: ${err.message}`;
+            }
+          }
+
+          actionsTaken.push(`webhook_dispatch: ${eventName}`);
+          executionLog.push({
+            nodeId: currentNode.id,
+            type: 'webhook_dispatch',
+            label: nodeLabel,
+            status: stepStatus,
+            durationMs: Date.now() - stepStartTime,
+            detail,
+          });
+
+          currentNodeId = this.getNextNodeId(flow, currentNode.id, null);
+          break;
+        }
+
         case 'send_message': {
           const config = currentNode.data || {};
-          const msgText = config.messageText || config.label || 'Thank you for contacting us!';
+          const rawTemplate = config.messageText || config.label || 'Thank you for contacting us!';
+          const msgText = this.interpolateString(rawTemplate, ctx);
           let stepStatus: 'success' | 'failed' = 'success';
 
           if (!isSimulation && contact?.phone) {
@@ -215,7 +753,9 @@ export class FlowExecutionEngine {
               );
             } catch (err: any) {
               stepStatus = 'failed';
-              this.logger.error(`Failed to dispatch Meta WhatsApp message for flow node ${currentNode.id}: ${err.message}`);
+              this.logger.error(
+                `Failed to dispatch Meta WhatsApp message for flow node ${currentNode.id}: ${err.message}`,
+              );
             }
           }
 
@@ -226,7 +766,9 @@ export class FlowExecutionEngine {
             label: nodeLabel,
             status: stepStatus,
             durationMs: Date.now() - stepStartTime,
-            detail: isSimulation ? `[Simulation] Dispatched message: "${msgText}"` : `Dispatched message: "${msgText}"`,
+            detail: isSimulation
+              ? `[Simulation] Dispatched message: "${msgText}"`
+              : `Dispatched message: "${msgText}"`,
           });
 
           currentNodeId = this.getNextNodeId(flow, currentNode.id, null);
@@ -237,13 +779,17 @@ export class FlowExecutionEngine {
           const config = currentNode.data || {};
           let answerText = 'Thank you for reaching out. An agent will respond shortly.';
           let stepStatus: 'success' | 'failed' = 'success';
+          const aiQuery = this.interpolateString(
+            config.systemPrompt ? `${config.systemPrompt}\n${messageBody}` : messageBody || 'Assist customer',
+            ctx,
+          );
 
           if (config.useKnowledgeBase !== false) {
             try {
               const ragRes = await this.executeWithTimeout(
                 this.ragService.queryKnowledgeBase(
                   workspaceId,
-                  messageBody,
+                  aiQuery,
                   conversation?._id ? conversation._id.toString() : undefined,
                 ),
                 10000,
@@ -257,7 +803,10 @@ export class FlowExecutionEngine {
               this.logger.error(`RAG query error in flow node ${currentNode.id}: ${err.message}`);
             }
           }
-          this.logger.log(`[Flow Simulation] , isSimulation: ${isSimulation} and contact phone: ${contact?.phone} AI response: ${answerText}`);
+
+          this.logger.log(
+            `[Flow Simulation] , isSimulation: ${isSimulation} and contact phone: ${contact?.phone} AI response: ${answerText}`,
+          );
           if (!isSimulation && contact?.phone) {
             try {
               await this.executeWithTimeout(
@@ -270,7 +819,9 @@ export class FlowExecutionEngine {
               );
             } catch (err: any) {
               stepStatus = 'failed';
-              this.logger.error(`Failed to dispatch Meta WhatsApp AI response for flow node ${currentNode.id}: ${err.message}`);
+              this.logger.error(
+                `Failed to dispatch Meta WhatsApp AI response for flow node ${currentNode.id}: ${err.message}`,
+              );
             }
           }
 
@@ -281,13 +832,14 @@ export class FlowExecutionEngine {
             label: nodeLabel,
             status: stepStatus,
             durationMs: Date.now() - stepStartTime,
-            detail: isSimulation ? `[Simulation] Generated AI answer: "${answerText.substring(0, 60)}..."` : `Generated AI answer: "${answerText.substring(0, 60)}..."`,
+            detail: isSimulation
+              ? `[Simulation] Generated AI answer: "${answerText.substring(0, 60)}..."`
+              : `Generated AI answer: "${answerText.substring(0, 60)}..."`,
           });
 
           currentNodeId = this.getNextNodeId(flow, currentNode.id, null);
           break;
         }
-
 
         case 'action': {
           const config = currentNode.data || {};
@@ -299,38 +851,81 @@ export class FlowExecutionEngine {
             if (!currentTags.includes(tagName)) {
               currentTags.push(tagName);
               (contact as any).tags = currentTags;
-              await (contact as any).save();
+              if (typeof (contact as any).save === 'function') {
+                await (contact as any).save();
+              }
             }
+            ctx.contact.tags = [...currentTags];
           } else if (actionType === 'remove_tag') {
             const currentTags: string[] = (contact as any).tags || [];
             (contact as any).tags = currentTags.filter((t) => t !== tagName);
-            await (contact as any).save();
+            if (typeof (contact as any).save === 'function') {
+              await (contact as any).save();
+            }
+            ctx.contact.tags = [...(contact as any).tags];
           } else if (actionType === 'update_lead_status' || actionType === 'lead_status') {
-            const newStatus = config.leadStatus || config.status || 'qualified';
+            const newStatus = this.interpolateString(config.leadStatus || config.status || 'qualified', ctx);
             const previousStatus = (contact as any).leadStatus || 'new';
             (contact as any).leadStatus = newStatus;
-            await (contact as any).save();
+            if (typeof (contact as any).save === 'function') {
+              await (contact as any).save();
+            }
+            ctx.contact.leadStatus = newStatus;
 
-            // Dispatch outbound webhook: lead.status_changed
-            if (this.dispatcher) {
-              this.dispatcher.dispatchEvent(workspaceId, 'lead.status_changed', {
-                contactId: contact._id.toString(),
-                phone: contact.phone,
-                name: contact.name,
-                fromStatus: previousStatus,
-                toStatus: newStatus,
-                flowId: flow._id.toString(),
-                flowName: flow.name,
-              }).catch((err) => this.logger.error(`[FlowEngine] Dispatcher (lead.status_changed) error: ${err.message}`));
+            if (!isSimulation && this.dispatcher) {
+              this.dispatcher
+                .dispatchEvent(workspaceId, 'lead.status_changed', {
+                  contactId: contact._id?.toString(),
+                  phone: contact.phone,
+                  name: contact.name,
+                  fromStatus: previousStatus,
+                  toStatus: newStatus,
+                  flowId: flow._id.toString(),
+                  flowName: flow.name,
+                })
+                .catch((err) =>
+                  this.logger.error(`[FlowEngine] Dispatcher (lead.status_changed) error: ${err.message}`),
+                );
+            }
+          } else if (actionType === 'set_variable' && config.variableName) {
+            const val = this.interpolateString(String(config.variableValue ?? ''), ctx);
+            ctx.vars[config.variableName] = val;
+          } else if (actionType === 'dispatch_webhook' && !isSimulation && this.dispatcher) {
+            const eventName = (config.webhookEvent || 'flow.executed') as OutboundWebhookEventType;
+            const res = await this.dispatcher
+              .dispatchEvent(
+                workspaceId,
+                eventName,
+                {
+                  executionId,
+                  flowId: flow._id.toString(),
+                  flowName: flow.name,
+                  contact: ctx.contact,
+                  variables: ctx.vars,
+                  api: ctx.api,
+                },
+                {
+                  targetWebhookIds: config.targetWebhookIds || combinedTargetWebhookIds,
+                  externalWebhookUrls: config.externalWebhookUrls || combinedExternalUrls,
+                  includeSubscribed: !(config.targetWebhookIds?.length || combinedTargetWebhookIds.length),
+                },
+              )
+              .catch(() => null);
+            if (res?.deliveries) {
+              webhookDeliveries.push(...res.deliveries);
             }
           }
 
-          actionsTaken.push(`action_${actionType}: ${config.leadStatus || config.status || tagName}`);
+          actionsTaken.push(
+            `action_${actionType}: ${config.leadStatus || config.status || config.variableName || tagName}`,
+          );
           executionLog.push({
             nodeId: currentNode.id,
             type: 'action',
             label: nodeLabel,
-            detail: `Applied contact action ${actionType}: ${config.leadStatus || config.status || tagName}`,
+            status: 'success',
+            durationMs: Date.now() - stepStartTime,
+            detail: `Applied contact action ${actionType}: ${config.leadStatus || config.status || config.variableName || tagName}`,
           });
 
           currentNodeId = this.getNextNodeId(flow, currentNode.id, null);
@@ -339,14 +934,19 @@ export class FlowExecutionEngine {
 
         case 'human_handoff': {
           const config = currentNode.data || {};
-          const reason = config.reason || 'Escalated by automation workflow';
+          const reason = this.interpolateString(
+            config.reason || 'Escalated by automation workflow',
+            ctx,
+          );
 
           conversation.sentiment = 'urgent';
-          await conversation.save();
+          if (typeof conversation.save === 'function') {
+            await conversation.save();
+          }
 
           this.socketGateway.emitToWorkspace(workspaceId, 'escalation.alert', {
-            messageId: conversation._id.toString(),
-            conversationId: conversation._id.toString(),
+            messageId: conversation._id?.toString(),
+            conversationId: conversation._id?.toString(),
             sentiment: 'urgent',
             body: `Flow Escalation: ${reason} (User input: "${messageBody}")`,
             timestamp: new Date(),
@@ -357,6 +957,8 @@ export class FlowExecutionEngine {
             nodeId: currentNode.id,
             type: 'human_handoff',
             label: nodeLabel,
+            status: 'success',
+            durationMs: Date.now() - stepStartTime,
             detail: `Escalated conversation to human agent: ${reason}`,
           });
 
@@ -371,14 +973,408 @@ export class FlowExecutionEngine {
       }
     }
 
-    return {
+    // Dispatch final flow.executed event to flow-level / trigger-level / subscribed webhooks
+    if (!isSimulation && this.dispatcher && (triggeredBy === 'api' || combinedTargetWebhookIds.length > 0 || combinedExternalUrls.length > 0)) {
+      try {
+        const execDispatch = await this.dispatcher.dispatchEvent(
+          workspaceId,
+          'flow.executed',
+          {
+            executionId,
+            flowId: flow._id.toString(),
+            flowName: flow.name,
+            triggeredBy,
+            recipientPhone: ctx.contact.phone,
+            nodesExecuted: Array.from(visitedNodes),
+            actionsTaken,
+            variables: ctx.vars,
+            apiResponses,
+          },
+          combinedTargetWebhookIds.length || combinedExternalUrls.length
+            ? {
+                targetWebhookIds: combinedTargetWebhookIds,
+                externalWebhookUrls: combinedExternalUrls,
+                includeSubscribed: true,
+              }
+            : undefined,
+        );
+        if (execDispatch?.deliveries) {
+          webhookDeliveries.push(...execDispatch.deliveries);
+        }
+      } catch (err: any) {
+        this.logger.error(`[FlowEngine] Dispatcher (flow.executed) error: ${err.message}`);
+      }
+    }
+
+    const completedAt = new Date().toISOString();
+    const hasFailedStep = executionLog.some(
+      (step) => step.status === 'failed' || step.status === 'timeout',
+    );
+    const result: FlowExecutionResult = {
+      executionId,
+      status: hasFailedStep ? 'partial' : 'completed',
       executed: true,
       flowId: flow._id.toString(),
       flowName: flow.name,
+      triggeredBy,
+      recipientPhone: ctx.contact.phone || undefined,
       nodesExecuted: Array.from(visitedNodes),
       actionsTaken,
+      variables: ctx.vars,
+      apiResponses,
+      webhookDeliveries,
       executionLog,
+      startedAt,
+      completedAt,
     };
+
+    await this.recordExecution(workspaceId, flow._id.toString(), result);
+
+    return result;
+  }
+
+  /**
+   * Executes a live API call test from Flow Builder / Campaign Builder before saving,
+   * reusing executeApiCallConfig (SSRF-protected) and extracting flattened JSON paths
+   * for 1-click response variable mapping. Never throws on external errors.
+   */
+  async testApiCall(
+    config: Record<string, any> & { sampleVariables?: Record<string, any> },
+  ): Promise<TestApiCallResult> {
+    const method = String(config?.method || 'GET').toUpperCase();
+    try {
+      const sampleVars =
+        config?.sampleVariables && typeof config.sampleVariables === 'object'
+          ? config.sampleVariables
+          : {};
+      const apiResult = await this.executeApiCallConfig(config || {}, sampleVars);
+      const extractedPaths = this.extractJsonLeafPaths(apiResult.data, 40);
+
+      return {
+        ok: apiResult.ok,
+        statusCode: apiResult.statusCode,
+        latencyMs: apiResult.durationMs,
+        method: apiResult.method,
+        url: apiResult.url,
+        rawResponse: apiResult.data,
+        rawBody: apiResult.rawBody,
+        mappedVariables: apiResult.mappedVariables,
+        extractedPaths,
+        ...(apiResult.error ? { error: apiResult.error } : {}),
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        statusCode: null,
+        latencyMs: 0,
+        method,
+        url: String(config?.url || ''),
+        rawResponse: null,
+        rawBody: '',
+        mappedVariables: {},
+        extractedPaths: [],
+        error: err?.message || 'API call test failed',
+      };
+    }
+  }
+
+  /**
+   * Executes an external HTTP / API request node configuration with SSRF safety,
+   * auth headers (Bearer, API Key, Basic, Custom), {{variable}} interpolation,
+   * timeout protection, and response mapping into {{api.*}} / {{vars.*}}.
+   */
+  async executeApiCallConfig(
+    config: Record<string, any>,
+    contextOrVars: FlowExecutionContext | Record<string, any> = {},
+  ): Promise<ApiCallNodeResult> {
+    const startTime = Date.now();
+    const ctx: FlowExecutionContext = this.isFlowExecutionContext(contextOrVars)
+      ? contextOrVars
+      : {
+          contact: {
+            phone:
+              contextOrVars.contactPhone ||
+              contextOrVars.recipientPhone ||
+              contextOrVars.phone ||
+              '',
+            name:
+              contextOrVars.customerName ||
+              contextOrVars.recipientName ||
+              contextOrVars.name ||
+              '',
+          },
+          message: { body: contextOrVars.inputMessage || contextOrVars.message || '' },
+          trigger: { ...contextOrVars },
+          vars: { ...contextOrVars },
+          api: {},
+        };
+
+    const method = String(config.method || 'GET').toUpperCase();
+    const rawUrl = this.interpolateString(String(config.url || ''), ctx).trim();
+
+    if (!rawUrl) {
+      return {
+        ok: false,
+        statusCode: null,
+        data: null,
+        rawBody: '',
+        mappedVariables: {},
+        durationMs: Date.now() - startTime,
+        url: '',
+        method,
+        error: 'API request URL is required',
+      };
+    }
+
+    let finalUrl = rawUrl;
+    try {
+      const parsed = new URL(rawUrl);
+      if (config.queryParams && typeof config.queryParams === 'object') {
+        for (const [k, v] of Object.entries(config.queryParams)) {
+          if (k) {
+            parsed.searchParams.set(k, this.interpolateString(String(v ?? ''), ctx));
+          }
+        }
+      }
+      finalUrl = parsed.toString();
+      await assertSafeExternalUrl(finalUrl);
+    } catch (err: any) {
+      const errMsg = err?.message || 'Invalid or blocked URL';
+      ctx.api = {
+        ok: false,
+        status: 0,
+        statusCode: 0,
+        body: null,
+        data: null,
+        error: errMsg,
+      };
+      return {
+        ok: false,
+        statusCode: null,
+        data: null,
+        rawBody: '',
+        mappedVariables: {},
+        durationMs: Date.now() - startTime,
+        url: finalUrl,
+        method,
+        error: errMsg,
+      };
+    }
+
+    // Build headers & authentication
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (config.headers && typeof config.headers === 'object') {
+      for (const [key, val] of Object.entries(config.headers)) {
+        if (key) {
+          headers[key] = this.interpolateString(String(val ?? ''), ctx);
+        }
+      }
+    }
+
+    const authType = config.authType || 'none';
+    if (authType === 'bearer' && config.authToken) {
+      headers['Authorization'] = `Bearer ${this.interpolateString(String(config.authToken), ctx)}`;
+    } else if (authType === 'api_key') {
+      const headerName = (config.apiKeyHeader || 'x-api-key').trim();
+      const keyVal = this.interpolateString(String(config.apiKeyValue || config.authToken || ''), ctx);
+      if (keyVal) {
+        headers[headerName] = keyVal;
+      }
+    } else if (authType === 'basic') {
+      const user = this.interpolateString(String(config.basicUsername || ''), ctx);
+      const pass = this.interpolateString(String(config.basicPassword || ''), ctx);
+      headers['Authorization'] = `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
+    } else if (authType === 'custom' && config.apiKeyHeader) {
+      const headerName = String(config.apiKeyHeader).trim();
+      const keyVal = this.interpolateString(String(config.apiKeyValue || config.authToken || ''), ctx);
+      if (headerName && keyVal && !headers[headerName]) {
+        headers[headerName] = keyVal;
+      }
+    }
+
+    let requestBody: string | undefined;
+    if (!['GET', 'HEAD'].includes(method) && config.body !== undefined && config.body !== null && config.body !== '') {
+      if (typeof config.body === 'object') {
+        const interpolatedObj = this.interpolateValue(config.body, ctx);
+        requestBody = JSON.stringify(interpolatedObj);
+        if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+          headers['Content-Type'] = 'application/json';
+        }
+      } else {
+        requestBody = this.interpolateString(String(config.body), ctx);
+        if (
+          !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type') &&
+          (requestBody.trim().startsWith('{') || requestBody.trim().startsWith('['))
+        ) {
+          headers['Content-Type'] = 'application/json';
+        }
+      }
+    }
+
+    const timeoutMs = Math.min(Math.max(Number(config.timeoutMs) || 10000, 500), 30000);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    let statusCode: number | null = null;
+    let ok = false;
+    let rawBody = '';
+    let parsedData: any = null;
+    let error: string | undefined;
+
+    try {
+      const response = await fetch(finalUrl, {
+        method,
+        headers,
+        body: requestBody,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      statusCode = response.status;
+      ok = response.ok;
+      rawBody = await response.text();
+      parsedData = this.safeJsonParse(rawBody, rawBody);
+
+      if (!ok) {
+        error = `HTTP ${statusCode}`;
+      }
+    } catch (err: any) {
+      error = err?.name === 'AbortError' ? `Timeout after ${timeoutMs}ms` : err?.message || 'HTTP request failed';
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const mappedVariables: Record<string, any> = {};
+    const apiSnapshot: Record<string, any> = {
+      ok,
+      status: statusCode,
+      statusCode,
+      body: parsedData,
+      data: parsedData,
+      rawBody,
+      error,
+    };
+
+    if (config.saveResponseAs && typeof config.saveResponseAs === 'string') {
+      const ns = config.saveResponseAs.trim();
+      if (ns) {
+        ctx.vars[ns] = parsedData;
+        mappedVariables[ns] = parsedData;
+      }
+    }
+
+    const mappingConfig = {
+      ...(config.responseMappings && typeof config.responseMappings === 'object' ? config.responseMappings : {}),
+      ...(config.responseMapping && typeof config.responseMapping === 'object' ? config.responseMapping : {}),
+    };
+
+    if (Object.keys(mappingConfig).length > 0) {
+      for (const [varName, jsonPath] of Object.entries(mappingConfig)) {
+        if (!varName || !jsonPath) continue;
+        let extracted = this.resolvePath(parsedData, String(jsonPath));
+        if (extracted === undefined) {
+          extracted = this.resolvePath(apiSnapshot, String(jsonPath));
+        }
+        mappedVariables[varName] = extracted;
+        ctx.vars[varName] = extracted;
+        apiSnapshot[varName] = extracted;
+      }
+    }
+
+    ctx.api = apiSnapshot;
+
+    return {
+      ok,
+      statusCode,
+      data: parsedData,
+      rawBody,
+      mappedVariables,
+      durationMs: Date.now() - startTime,
+      url: finalUrl,
+      method,
+      error,
+    };
+  }
+
+  /**
+   * Evaluates a condition node against message, sentiment, API status, or context variables.
+   */
+  private evaluateConditionNode(
+    config: Record<string, any>,
+    ctx: FlowExecutionContext,
+    messageBody: string,
+    sentiment: string,
+  ): string {
+    if (config.conditionType === 'keyword_match' && config.value) {
+      const matches = messageBody.toLowerCase().includes(String(config.value).toLowerCase().trim());
+      return matches ? 'true' : 'false';
+    }
+
+    if (config.conditionType === 'api_status') {
+      const status = ctx.api?.statusCode;
+      if (config.value !== undefined && config.value !== '') {
+        const expected = String(config.value).trim();
+        const op = config.operator || 'equals';
+        if (op === 'equals') return String(status) === expected ? 'true' : 'false';
+        if (op === 'not_equals') return String(status) !== expected ? 'true' : 'false';
+        if (op === 'gt') return Number(status) > Number(expected) ? 'true' : 'false';
+        if (op === 'lt') return Number(status) < Number(expected) ? 'true' : 'false';
+        if (op === 'in') {
+          const list = expected.split(',').map((s) => s.trim());
+          return list.includes(String(status)) ? 'true' : 'false';
+        }
+      }
+      return ctx.api?.ok ? 'true' : 'false';
+    }
+
+    if (config.conditionType === 'variable' && config.variablePath) {
+      const actual = this.resolvePath(ctx, String(config.variablePath));
+      const expectedRaw = config.value !== undefined ? this.interpolateString(String(config.value), ctx) : '';
+      const op = config.operator || 'equals';
+
+      if (op === 'exists') {
+        return actual !== undefined && actual !== null && actual !== '' ? 'true' : 'false';
+      }
+      if (op === 'equals') {
+        return String(actual ?? '').toLowerCase() === expectedRaw.toLowerCase() ? 'true' : 'false';
+      }
+      if (op === 'not_equals') {
+        return String(actual ?? '').toLowerCase() !== expectedRaw.toLowerCase() ? 'true' : 'false';
+      }
+      if (op === 'contains') {
+        return String(actual ?? '').toLowerCase().includes(expectedRaw.toLowerCase()) ? 'true' : 'false';
+      }
+      if (op === 'in') {
+        const candidates = expectedRaw.split(',').map((s) => s.trim().toLowerCase());
+        return candidates.includes(String(actual ?? '').toLowerCase()) ? 'true' : 'false';
+      }
+      if (op === 'gt') {
+        return Number(actual) > Number(expectedRaw) ? 'true' : 'false';
+      }
+      if (op === 'lt') {
+        return Number(actual) < Number(expectedRaw) ? 'true' : 'false';
+      }
+    }
+
+    // Default: Sentiment evaluation route
+    return sentiment;
+  }
+
+  private getExplicitEdgeTarget(flow: Flow, sourceNodeId: string, routeLabel: string): string | null {
+    if (!routeLabel) return null;
+    const edges = flow.edges.filter((e: any) => e.source === sourceNodeId);
+    const routeLower = routeLabel.toLowerCase().trim();
+    const matched = edges.find((e: any) => {
+      if (!e.label) return false;
+      const edgeLabelLower = e.label.toLowerCase().trim();
+      if (edgeLabelLower === routeLower || edgeLabelLower.includes(routeLower)) return true;
+      if (routeLower === 'success' && /^(true|yes|success|ok|pass|2xx)/.test(edgeLabelLower)) return true;
+      if (routeLower === 'error' && /^(false|no|error|fail|failed)/.test(edgeLabelLower)) return true;
+      return false;
+    });
+    return matched ? matched.target : null;
   }
 
   /**
@@ -396,8 +1392,18 @@ export class FlowExecutionEngine {
         const edgeLabelLower = e.label.toLowerCase().trim();
         if (edgeLabelLower.includes(routeLower) || routeLower.includes(edgeLabelLower)) return true;
         // Synonym checks for boolean condition routing
-        if ((routeLower === 'true' || routeLower === 'positive') && /^(true|yes|match|matched|positive|pass)/.test(edgeLabelLower)) return true;
-        if ((routeLower === 'false' || routeLower === 'negative') && /^(false|no|unmatched|negative|fail)/.test(edgeLabelLower)) return true;
+        if (
+          (routeLower === 'true' || routeLower === 'positive' || routeLower === 'success') &&
+          /^(true|yes|match|matched|positive|pass|success|ok)/.test(edgeLabelLower)
+        ) {
+          return true;
+        }
+        if (
+          (routeLower === 'false' || routeLower === 'negative' || routeLower === 'error') &&
+          /^(false|no|unmatched|negative|fail|error|failed)/.test(edgeLabelLower)
+        ) {
+          return true;
+        }
         if (routeLower === 'urgent' && /urgent|escalate/.test(edgeLabelLower)) return true;
         return false;
       });
@@ -407,6 +1413,233 @@ export class FlowExecutionEngine {
     // Default fallback to first outgoing edge or edge labeled 'default'
     const defaultEdge = edges.find((e: any) => e.label?.toLowerCase() === 'default') || edges[0];
     return defaultEdge ? defaultEdge.target : null;
+  }
+
+  private async recordExecution(
+    workspaceId: string,
+    flowId: string,
+    result: FlowExecutionResult,
+  ): Promise<void> {
+    if (!result.executionId) return;
+
+    if (this.executionHistory.size >= MAX_EXECUTION_HISTORY) {
+      const oldestKey = this.executionHistory.keys().next().value;
+      if (oldestKey) this.executionHistory.delete(oldestKey);
+    }
+    this.executionHistory.set(`${workspaceId}:${result.executionId}`, {
+      ...result,
+      workspaceId,
+    });
+
+    try {
+      if (typeof this.flowModel?.updateOne === 'function') {
+        await this.flowModel.updateOne(
+          { _id: flowId, workspaceId },
+          { $push: { recentExecutions: { $each: [result], $slice: -20 } } },
+        );
+      }
+    } catch {
+      // Non-fatal in mocked or read-only contexts
+    }
+  }
+
+  private isFlowExecutionContext(obj: any): obj is FlowExecutionContext {
+    return (
+      obj &&
+      typeof obj === 'object' &&
+      'contact' in obj &&
+      'message' in obj &&
+      'vars' in obj &&
+      'api' in obj
+    );
+  }
+
+  private interpolateString(template: string, ctx: FlowExecutionContext): string {
+    if (!template || typeof template !== 'string') return '';
+    return template.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_match, rawPath: string) => {
+      const key = rawPath.trim();
+      let val = this.resolvePath(ctx, key);
+      if (val === undefined) val = this.resolvePath(ctx.vars, key);
+      if (val === undefined) val = this.resolvePath(ctx.trigger, key);
+      if (val === undefined) val = this.resolvePath(ctx.api, key);
+      if (val === undefined && key === 'name') val = ctx.contact.name;
+      if (val === undefined && key === 'phone') val = ctx.contact.phone;
+      if (val === undefined || val === null) return '';
+      if (typeof val === 'object') return JSON.stringify(val);
+      return String(val);
+    });
+  }
+
+  private interpolateValue(value: any, ctx: FlowExecutionContext): any {
+    if (typeof value === 'string') {
+      return this.interpolateString(value, ctx);
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => this.interpolateValue(item, ctx));
+    }
+    if (value && typeof value === 'object') {
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(value)) {
+        out[k] = this.interpolateValue(v, ctx);
+      }
+      return out;
+    }
+    return value;
+  }
+
+  private resolvePath(obj: any, path: string): any {
+    if (obj === null || obj === undefined || !path) return undefined;
+    const normalized = path.replace(/^\$\.?/, '').replace(/\[(\d+)\]/g, '.$1');
+    const segments = normalized.split('.').filter(Boolean);
+    let current = obj;
+    for (const seg of segments) {
+      if (current === null || current === undefined || typeof current !== 'object') {
+        return undefined;
+      }
+      current = current[seg];
+    }
+    return current;
+  }
+
+  private safeJsonParse(raw: string, fallback: any): any {
+    if (!raw || typeof raw !== 'string') return fallback;
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return fallback;
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return fallback;
+    }
+  }
+
+  /**
+   * Flattens JSON object/array leaf values into up to `maxPaths` path descriptors
+   * so UI editors can offer 1-click response field mapping.
+   */
+  extractJsonLeafPaths(data: any, maxPaths = 40): ExtractedJsonPath[] {
+    if (data === null || data === undefined || typeof data !== 'object') {
+      return [];
+    }
+
+    const results: ExtractedJsonPath[] = [];
+    const usedKeys = new Set<string>();
+
+    const toSuggestedKey = (rawPath: string): string => {
+      let key = rawPath
+        .replace(/\[(\d+)\]/g, '_$1')
+        .replace(/[^a-zA-Z0-9_]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+      if (!key) key = 'value';
+      if (/^\d/.test(key)) key = `item_${key}`;
+      if (!usedKeys.has(key)) {
+        usedKeys.add(key);
+        return key;
+      }
+      let idx = 2;
+      while (usedKeys.has(`${key}_${idx}`)) idx++;
+      const unique = `${key}_${idx}`;
+      usedKeys.add(unique);
+      return unique;
+    };
+
+    const formatPreview = (val: any): string => {
+      if (val === null) return 'null';
+      if (typeof val === 'string') {
+        const clipped = val.length > 77 ? `${val.slice(0, 77)}...` : val;
+        return JSON.stringify(clipped);
+      }
+      if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+      if (Array.isArray(val)) return '[]';
+      return '{}';
+    };
+
+    const pushLeaf = (path: string, value: any, type: ExtractedJsonPath['type']) => {
+      if (results.length >= maxPaths || !path) return;
+      results.push({
+        path,
+        suggestedKey: toSuggestedKey(path),
+        preview: formatPreview(value),
+        type,
+      });
+    };
+
+    const visit = (node: any, prefix: string, depth: number) => {
+      if (results.length >= maxPaths || depth > 8) return;
+
+      if (node === null) {
+        pushLeaf(prefix, null, 'null');
+        return;
+      }
+
+      if (typeof node !== 'object') {
+        const t = typeof node;
+        if (t === 'string' || t === 'number' || t === 'boolean') {
+          pushLeaf(prefix, node, t);
+        }
+        return;
+      }
+
+      if (Array.isArray(node)) {
+        const lenPath = prefix ? `${prefix}.length` : 'length';
+        pushLeaf(lenPath, node.length, 'number');
+        const limit = Math.min(node.length, 3);
+        for (let i = 0; i < limit && results.length < maxPaths; i++) {
+          const itemPath = prefix ? `${prefix}[${i}]` : `[${i}]`;
+          visit(node[i], itemPath, depth + 1);
+        }
+        return;
+      }
+
+      const entries = Object.entries(node);
+      if (entries.length === 0) {
+        pushLeaf(prefix, {}, 'object');
+        return;
+      }
+
+      for (const [k, v] of entries) {
+        if (results.length >= maxPaths) break;
+        const nextPath = prefix ? `${prefix}.${k}` : k;
+        visit(v, nextPath, depth + 1);
+      }
+    };
+
+    visit(data, '', 0);
+    return results;
+  }
+
+  /**
+   * Ensures execution history items always expose consistent UI-ready trace fields.
+   */
+  private normalizeExecutionTrace(trace: FlowExecutionResult): FlowExecutionResult {
+    const executionLog = Array.isArray(trace.executionLog) ? trace.executionLog : [];
+    const hasFailedStep = executionLog.some(
+      (step) => step.status === 'failed' || step.status === 'timeout',
+    );
+    const derivedStatus: FlowExecutionStatus = trace.status
+      ? trace.status
+      : !trace.executed
+        ? trace.reason === 'cycle_detected' || trace.reason === 'subscription_locked'
+          ? 'failed'
+          : 'skipped'
+        : hasFailedStep
+          ? 'partial'
+          : 'completed';
+
+    return {
+      ...trace,
+      status: derivedStatus,
+      nodesExecuted: Array.isArray(trace.nodesExecuted) ? trace.nodesExecuted : [],
+      actionsTaken: Array.isArray(trace.actionsTaken) ? trace.actionsTaken : [],
+      variables: trace.variables && typeof trace.variables === 'object' ? trace.variables : {},
+      apiResponses: Array.isArray(trace.apiResponses)
+        ? trace.apiResponses.map((r) => ({
+            ...r,
+            latencyMs: r.latencyMs ?? r.durationMs,
+          }))
+        : [],
+      webhookDeliveries: Array.isArray(trace.webhookDeliveries) ? trace.webhookDeliveries : [],
+      executionLog,
+    };
   }
 
   /**

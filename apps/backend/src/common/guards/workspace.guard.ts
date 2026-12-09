@@ -2,7 +2,7 @@ import { Injectable, CanActivate, ExecutionContext, ForbiddenException, NotFound
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Workspace, WorkspaceDocument } from '../../database/schemas/workspace.schema.js';
-import { AuthenticatedRequest } from './auth.guard.js';
+import type { AuthenticatedRequest } from './auth.guard.js';
 
 @Injectable()
 export class WorkspaceGuard implements CanActivate {
@@ -13,11 +13,25 @@ export class WorkspaceGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
-    
+
+    const headerWorkspaceIdRaw = (request.headers as any)?.['x-workspace-id'];
+    const headerWorkspaceId = Array.isArray(headerWorkspaceIdRaw)
+      ? headerWorkspaceIdRaw[0]
+      : headerWorkspaceIdRaw;
+    const paramWorkspaceId = request.params?.workspaceId;
+
+    // Prevent cross-tenant spoofing when auth token / API key already bound a workspaceId
+    if (request.workspaceId) {
+      if (
+        (headerWorkspaceId && String(headerWorkspaceId) !== String(request.workspaceId)) ||
+        (paramWorkspaceId && String(paramWorkspaceId) !== String(request.workspaceId))
+      ) {
+        throw new ForbiddenException('Cross-workspace access denied');
+      }
+    }
+
     // Resolve workspaceId from user context or headers
-    const workspaceId = request.workspaceId || 
-                        request.headers['x-workspace-id'] || 
-                        request.params.workspaceId;
+    const workspaceId = request.workspaceId || headerWorkspaceId || paramWorkspaceId;
 
     if (!workspaceId) {
       throw new ForbiddenException('Workspace context is missing');

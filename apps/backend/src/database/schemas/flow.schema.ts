@@ -25,6 +25,15 @@ export class Flow {
 
   @Prop({ type: Number, default: 10 })
   priority: number;
+
+  @Prop({ type: [String], default: [] })
+  targetWebhookIds: string[];
+
+  @Prop({ type: [String], default: [] })
+  externalWebhookUrls: string[];
+
+  @Prop({ type: Array, default: [] })
+  recentExecutions: any[];
 }
 
 export const FlowSchema = SchemaFactory.createForClass(Flow);

@@ -4,27 +4,28 @@ import { MockupCard } from '@/components/docs/MockupCard';
 import { DocsPagination } from '@/components/docs/DocsPagination';
 
 export const metadata = {
-  title: 'Broadcast Campaigns & Dispatch Telemetry | NotifyIQ Documentation',
-  description: 'Launch high-throughput WhatsApp marketing broadcasts, configure dynamic variables {{1}}, schedule dispatches, and track real-time delivery telemetry.',
+  title: 'Broadcast & Conversational Flow Campaigns | NotifyIQ Documentation',
+  description:
+    'Launch high-throughput WhatsApp broadcasts or multi-step conversational flows backed by Visual Flow Builder, external API step enrichment, API Key triggers, and multi-app webhook fan-out.',
 };
 
 export default function CampaignsDocPage() {
   return (
     <article className="space-y-10">
       {/* Header & Breadcrumb */}
-      <div className="space-y-3 border-b border-slate-200 dark:border-slate-200 dark:border-slate-800 pb-6">
+      <div className="space-y-3 border-b border-slate-200 dark:border-slate-800 pb-6">
         <nav className="flex items-center gap-2 text-xs text-slate-500 font-mono">
           <Link href="/docs" className="hover:text-emerald-600 dark:hover:text-emerald-400">Docs</Link>
           <span>/</span>
           <span className="text-slate-500 dark:text-slate-400">Campaigns &amp; Templates</span>
           <span>/</span>
-          <span className="text-emerald-400 font-medium">Broadcast Campaigns</span>
+          <span className="text-emerald-400 font-medium">Broadcast &amp; Flow Campaigns</span>
         </nav>
         <h1 className="text-3xl font-extrabold text-slate-950 dark:text-white tracking-tight">
-          Broadcast Campaigns &amp; High-Throughput Delivery
+          Broadcast &amp; Conversational Flow Campaigns
         </h1>
         <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-          The high-volume outbound messaging engine. Target consent-verified audiences with pre-approved Meta message templates, map dynamic personalization variables (<code className="text-emerald-400 font-mono text-xs">{'{{1}}'}</code>), schedule deliveries, and track live read and delivery rates.
+          The high-volume outbound and interactive campaign engine. Run template broadcasts (<code className="text-emerald-400 font-mono text-xs">{'{{1}}'}</code>), attach saved Visual Flows via <code className="text-emerald-400 font-mono text-xs">flowId</code> or inline multi-step <code className="text-emerald-400 font-mono text-xs">conversational_flow</code> journeys with live <code className="text-emerald-400 font-mono text-xs">apiCall</code> step enrichment, trigger campaigns externally via API Key, and stream step/completion payloads to multiple subscribed webhook applications.
         </p>
       </div>
 
@@ -35,7 +36,7 @@ export default function CampaignsDocPage() {
           1. Purpose of the Page
         </h2>
         <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-          Broadcast Campaigns enable marketing, sales, and operations teams to deliver personalized notifications to thousands of opted-in customers simultaneously. Powered by BullMQ and Redis token-bucket rate limiters (80 msgs/sec), it ensures full compliance with Meta WhatsApp Cloud API throughput ceilings while preventing account tier penalties or delivery drops.
+          Campaigns combine Meta-compliant 80 msgs/sec BullMQ delivery with stateful multi-step WhatsApp conversations. Beyond one-way marketing blasts, teams can import any Visual Flow (<code className="text-emerald-400 font-mono text-xs">flowId</code>) or define inline interactive steps, pass per-recipient variables and <code className="text-emerald-400 font-mono text-xs">externalContext</code> via API, enrich steps with real-time HTTP lookups, and transmit <code className="text-emerald-400 font-mono text-xs">campaign.flow_started</code>, <code className="text-emerald-400 font-mono text-xs">campaign.flow_step</code>, <code className="text-emerald-400 font-mono text-xs">campaign.flow_completed</code>, and <code className="text-emerald-400 font-mono text-xs">flow.api_completed</code> events to multiple target applications.
         </p>
       </section>
 
@@ -47,120 +48,103 @@ export default function CampaignsDocPage() {
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
           <div className="p-4 rounded-xl bg-white dark:bg-slate-900/60 shadow-xs border border-slate-200 dark:border-slate-800 space-y-1.5">
-            <span className="font-bold text-slate-900 dark:text-slate-100">Marketing Directors</span>
-            <p className="text-slate-600 dark:text-slate-400">Orchestrates seasonal promotional announcements, product launches, and discount broadcasts.</p>
+            <span className="font-bold text-slate-900 dark:text-slate-100">Marketing &amp; Growth Teams</span>
+            <p className="text-slate-600 dark:text-slate-400">Launches personalized template blasts and interactive lead-qualification surveys with live delivery telemetry.</p>
           </div>
           <div className="p-4 rounded-xl bg-white dark:bg-slate-900/60 shadow-xs border border-slate-200 dark:border-slate-800 space-y-1.5">
-            <span className="font-bold text-slate-900 dark:text-slate-100">Operations Managers</span>
-            <p className="text-slate-600 dark:text-slate-400">Schedules bulk transactional alerts, system maintenance notices, and urgent customer advisories.</p>
+            <span className="font-bold text-slate-900 dark:text-slate-100">Product &amp; Backend Engineers</span>
+            <p className="text-slate-600 dark:text-slate-400">Triggers conversational flow campaigns externally via <code className="font-mono">POST /api/messages/campaigns/launch</code> using API Keys.</p>
           </div>
           <div className="p-4 rounded-xl bg-white dark:bg-slate-900/60 shadow-xs border border-slate-200 dark:border-slate-800 space-y-1.5">
-            <span className="font-bold text-slate-900 dark:text-slate-100">Growth Specialists</span>
-            <p className="text-slate-600 dark:text-slate-400">Analyzes read-rate telemetry and delivery SLA percentages to optimize messaging engagement.</p>
+            <span className="font-bold text-slate-900 dark:text-slate-100">Operations &amp; CRM Leads</span>
+            <p className="text-slate-600 dark:text-slate-400">Attaches multiple target webhook applications so ERP, CRM, and analytics platforms stay synchronized on every step.</p>
           </div>
         </div>
       </section>
 
-      {/* 7. CSS UI Mockup */}
+      {/* Interactive Visual Preview */}
       <section className="space-y-3">
         <h2 className="text-xl font-bold text-slate-950 dark:text-white flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
           Interactive Visual Preview
         </h2>
-        <MockupCard title="CampaignsPage.tsx • /campaigns" badge="80 msgs/sec BullMQ" subtitle="Template Interpolation & Stats">
+        <MockupCard title="CreateCampaignPage.tsx & CampaignsPage.tsx • /campaigns" badge="Flow + Multi-App Webhooks" subtitle="80 msgs/sec BullMQ + Session Telemetry">
           <div className="space-y-6">
             {/* 4 Telemetry Cards */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="p-3 rounded-xl bg-slate-100 dark:bg-slate-900 border border-blue-500/30 space-y-1">
-                <span className="text-[10px] text-slate-400 uppercase font-mono">Total Transmitted</span>
-                <div className="text-lg font-bold text-white">48,200</div>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-mono">Total Transmitted</span>
+                <div className="text-lg font-bold text-slate-900 dark:text-white">48,200</div>
               </div>
               <div className="p-3 rounded-xl bg-slate-100 dark:bg-slate-900 border border-emerald-500/30 space-y-1">
-                <span className="text-[10px] text-slate-400 uppercase font-mono">Delivered SLA</span>
-                <div className="text-lg font-bold text-emerald-400">47,890</div>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-mono">Active / Completed Flows</span>
+                <div className="text-lg font-bold text-emerald-400">12,480</div>
               </div>
               <div className="p-3 rounded-xl bg-slate-100 dark:bg-slate-900 border border-cyan-500/30 space-y-1">
-                <span className="text-[10px] text-slate-400 uppercase font-mono">Read (Opened)</span>
-                <div className="text-lg font-bold text-cyan-400">36,120</div>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-mono">Webhook Fan-Out Success</span>
+                <div className="text-lg font-bold text-cyan-400">99.6%</div>
               </div>
               <div className="p-3 rounded-xl bg-slate-100 dark:bg-slate-900 border border-amber-500/30 space-y-1">
-                <span className="text-[10px] text-slate-400 uppercase font-mono">Failed Dispatches</span>
-                <div className="text-lg font-bold text-amber-400">310</div>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-mono">Triggered Via</span>
+                <div className="text-lg font-bold text-amber-400 font-mono">api_key</div>
               </div>
             </div>
 
-            {/* Form + Phone Preview Grid */}
+            {/* Config + Webhook Target Grid */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              {/* Form Config (7 cols) */}
               <div className="lg:col-span-7 p-4 rounded-xl bg-white dark:bg-slate-900/60 shadow-xs border border-slate-200 dark:border-slate-800 space-y-4 text-xs">
-                <div className="font-bold text-white text-sm">Launch Broadcast Campaign</div>
+                <div className="font-bold text-slate-900 dark:text-white text-sm">Launch Conversational Flow Campaign</div>
 
-                <div>
-                  <label className="text-slate-600 dark:text-slate-400 block mb-1">Select Approved Template</label>
-                  <select disabled className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-slate-200">
-                    <option>festive_offer_2026 (en) • APPROVED</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="text-slate-600 dark:text-slate-400 block mb-1">Header Image URL (Optional)</label>
-                  <input
-                    type="text"
-                    disabled
-                    value="https://cdn.notifyiq.app/banners/festive_special.jpg"
-                    className="w-full bg-slate-50 dark:bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-200 dark:border-slate-800 rounded-lg p-2 font-mono text-[11px] text-slate-300"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-slate-600 dark:text-slate-400 block mb-1">Dynamic Body Variables</label>
-                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-200 dark:border-slate-800 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-emerald-400 w-16">{'{{1}}'}:</span>
-                      <input
-                        type="text"
-                        disabled
-                        value="{{name}} (Customer Name)"
-                        className="flex-1 bg-slate-100 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-slate-200"
-                      />
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-emerald-400 w-16">{'{{2}}'}:</span>
-                      <input
-                        type="text"
-                        disabled
-                        value="DIWALI25 (Promo Code)"
-                        className="flex-1 bg-slate-100 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-slate-200"
-                      />
-                    </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-slate-600 dark:text-slate-400 block mb-1">Campaign Mode</label>
+                    <input
+                      type="text"
+                      disabled
+                      value="conversational_flow"
+                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-2 font-mono text-emerald-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-600 dark:text-slate-400 block mb-1">Linked Visual Flow (flowId)</label>
+                    <input
+                      type="text"
+                      disabled
+                      value="Order Feedback & Upsell Flow"
+                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-2 text-slate-300"
+                    />
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-2">
-                  <span className="text-slate-500 dark:text-slate-400">Target Recipients: <strong className="text-emerald-400 font-mono">1,850 Opted-in Contacts</strong></span>
-                  <span className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs cursor-pointer shadow-lg shadow-emerald-500/20">
-                    Launch Broadcast
-                  </span>
+                <div>
+                  <label className="text-slate-600 dark:text-slate-400 block mb-1">Multi-App Target Webhooks (targetWebhookIds &amp; externalWebhookUrls)</label>
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5 font-mono text-[11px]">
+                    <div className="flex items-center justify-between text-emerald-400">
+                      <span>✓ Order ERP Pipeline (wh_675a10...01)</span>
+                      <span className="text-[10px] text-slate-400">HMAC Signed</span>
+                    </div>
+                    <div className="flex items-center justify-between text-cyan-400">
+                      <span>✓ Zoho CRM Sync (wh_675a10...02)</span>
+                      <span className="text-[10px] text-slate-400">HMAC Signed</span>
+                    </div>
+                    <div className="flex items-center justify-between text-indigo-300">
+                      <span>✓ https://bi.acmeretail.com/hooks/campaigns</span>
+                      <span className="text-[10px] text-slate-400">External URL</span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              {/* Phone Bubble Preview (5 cols) */}
+              {/* Phone Bubble Preview */}
               <div className="lg:col-span-5 p-4 rounded-xl bg-white dark:bg-slate-900/40 shadow-xs border border-slate-200 dark:border-slate-800 flex flex-col items-center">
-                <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider mb-2">Live WhatsApp Bubble Preview</span>
+                <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider mb-2">Interactive Step Preview</span>
                 <div className="w-full max-w-[260px] rounded-2xl bg-emerald-950/80 border border-emerald-800/60 p-3 text-xs space-y-2 shadow-xl text-slate-200">
-                  <div className="h-24 rounded-lg bg-slate-800/80 border border-slate-300 dark:border-slate-700 flex items-center justify-center text-slate-400 text-[10px]">
-                    🖼️ [Header Media Banner]
-                  </div>
                   <p className="leading-relaxed">
-                    Hello <strong className="text-emerald-300">Aarav Mehta</strong>, celebrate this festive season with an exclusive 25% discount using promo code <strong className="text-emerald-300">DIWALI25</strong>!
+                    Hi <strong className="text-emerald-300">Aarav Mehta</strong>, your order <strong className="text-emerald-300">ORD-88412</strong> was delivered! How would you rate your experience?
                   </p>
-                  <div className="text-[10px] text-slate-400 border-t border-emerald-900/60 pt-1">
-                    Valid until midnight Sunday. Reply STOP to opt out.
-                  </div>
                   <div className="pt-1 flex flex-col gap-1 text-center font-semibold text-emerald-300 text-[11px]">
-                    <div className="p-1.5 rounded-lg bg-emerald-900/60 border border-emerald-700/60">
-                      🎁 Claim Discount
-                    </div>
+                    <div className="p-1.5 rounded-lg bg-emerald-900/60 border border-emerald-700/60">⭐ 5 - Loved it</div>
+                    <div className="p-1.5 rounded-lg bg-emerald-900/60 border border-emerald-700/60">📦 View Product Catalog</div>
                   </div>
                 </div>
               </div>
@@ -169,124 +153,205 @@ export default function CampaignsDocPage() {
         </MockupCard>
       </section>
 
-      {/* 3. Step-by-Step Guide */}
+      {/* 3. Campaign Endpoints & API Key Scopes */}
       <section className="space-y-4">
         <h2 className="text-xl font-bold text-slate-950 dark:text-white flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-          3. Step-by-Step: Creating and Launching a Broadcast
-        </h2>
-        <ol className="space-y-3 list-decimal list-inside text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-          <li className="pl-2">
-            <strong className="text-slate-900 dark:text-white">Choose an Approved Template:</strong> Select any template in <code className="text-emerald-400 font-mono text-xs">APPROVED</code> status from the dropdown. NotifyIQ synchronizes approved templates directly from your Meta WABA account.
-          </li>
-          <li className="pl-2">
-            <strong className="text-slate-900 dark:text-white">Configure Dynamic Variables:</strong> If the template contains parameter placeholders like <code className="text-emerald-400 font-mono text-xs">{'{{1}}'}</code>, map them to dynamic attributes (such as <code className="text-slate-300 font-mono text-xs">{'{{name}}'}</code> for individual recipient names) or supply static values.
-          </li>
-          <li className="pl-2">
-            <strong className="text-slate-900 dark:text-white">Select Eligible Recipients:</strong> The recipient table displays only contacts where <code className="text-emerald-400 font-mono text-xs">consentGiven === true</code> and <code className="text-emerald-400 font-mono text-xs">optedOut !== true</code>. Click <strong className="text-slate-900 dark:text-slate-200">Select All</strong> or check specific contacts.
-          </li>
-          <li className="pl-2">
-            <strong className="text-slate-900 dark:text-white">Choose Dispatch Mode:</strong> Select <strong className="text-slate-900 dark:text-slate-200">Instant</strong> for immediate queue ingestion, or choose <strong className="text-slate-900 dark:text-slate-200">Scheduled</strong> to set a future date and time per your marketing calendar.
-          </li>
-          <li className="pl-2">
-            <strong className="text-slate-900 dark:text-white">Launch Broadcast:</strong> Click <strong className="text-emerald-400 font-bold">Launch Broadcast</strong>. BullMQ will ingest the jobs, dispatch at 80 msgs/sec, and update real-time telemetry counters as delivery receipts arrive.
-          </li>
-        </ol>
-      </section>
-
-      {/* 4. Fields and Controls */}
-      <section className="space-y-4">
-        <h2 className="text-xl font-bold text-slate-950 dark:text-white flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-          4. Fields &amp; Controls Reference
+          3. Campaign API Endpoints &amp; Scope Requirements
         </h2>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse border border-slate-200 dark:border-slate-800 rounded-xl">
             <thead>
               <tr className="bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-semibold border-b border-slate-200 dark:border-slate-800">
-                <th className="p-3">Field / Setting</th>
-                <th className="p-3">Type</th>
-                <th className="p-3">Meta Constraint</th>
-                <th className="p-3">Description</th>
+                <th className="p-3">Method &amp; Route</th>
+                <th className="p-3">API Key Scope</th>
+                <th className="p-3">Description &amp; Response Shape</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-200 dark:divide-slate-800/80 text-slate-400">
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800/80 text-slate-600 dark:text-slate-400">
               <tr>
-                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">Template Name</td>
-                <td className="p-3">Dropdown</td>
-                <td className="p-3">Status: APPROVED</td>
-                <td className="p-3">Pre-registered Meta template to be sent. Unapproved or rejected templates cannot be selected.</td>
+                <td className="p-3 font-mono text-emerald-400">POST /api/messages/campaigns/launch<br /><span className="text-[10px] text-slate-500">(aliases: /campaign, /campaigns)</span></td>
+                <td className="p-3 font-mono">send | all</td>
+                <td className="p-3">Queues a broadcast or conversational flow campaign. Resolves <code className="font-mono">contactIds</code>, <code className="font-mono">recipientPhones</code>, or <code className="font-mono">recipients</code> and attaches <code className="font-mono">flowId</code> / <code className="font-mono">flow</code> + webhook targets.</td>
               </tr>
               <tr>
-                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">Header Media URL</td>
-                <td className="p-3">Input URL</td>
-                <td className="p-3 font-mono">HTTPS image/video/doc</td>
-                <td className="p-3">Publicly accessible CDN link rendered as the visual header of the WhatsApp message.</td>
+                <td className="p-3 font-mono text-emerald-400">GET /api/messages/campaigns</td>
+                <td className="p-3 font-mono">read | all</td>
+                <td className="p-3">Returns <code className="font-mono">{`{ data: Campaign[], meta: { total, page, limit } }`}</code> with <code className="font-mono">flowId</code>, <code className="font-mono">triggeredBy</code>, and <code className="font-mono">webhookDeliverySummary</code>.</td>
               </tr>
               <tr>
-                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">Body Parameters</td>
-                <td className="p-3">Key-Value Inputs</td>
-                <td className="p-3 font-mono">Array of strings</td>
-                <td className="p-3">Values replacing <code className="text-emerald-400 font-mono">{'{{1}}'}</code>, <code className="text-emerald-400 font-mono">{'{{2}}'}</code> in the template body text per recipient.</td>
+                <td className="p-3 font-mono text-emerald-400">GET /api/messages/campaigns/:campaignId</td>
+                <td className="p-3 font-mono">read | all</td>
+                <td className="p-3">Returns full campaign metadata plus <code className="font-mono">sessionSummary: {`{ total, active, completed, timed_out, cancelled }`}</code>.</td>
               </tr>
               <tr>
-                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">Dispatch Mode</td>
-                <td className="p-3">Radio Buttons</td>
-                <td className="p-3">Instant / Scheduled</td>
-                <td className="p-3">Determines whether messages are dispatched immediately or delayed until a timestamp.</td>
+                <td className="p-3 font-mono text-emerald-400">GET /api/messages/campaigns/sessions<br /><span className="text-[10px] text-slate-500">GET /api/messages/campaigns/:campaignId/sessions</span></td>
+                <td className="p-3 font-mono">read | all</td>
+                <td className="p-3">Returns <code className="font-mono">{`{ data: CampaignFlowSession[] }`}</code> including <code className="font-mono">collectedAnswers</code>, <code className="font-mono">stepHistory</code>, <code className="font-mono">externalContext</code>, <code className="font-mono">apiContext</code>, and <code className="font-mono">webhookDeliveries</code>.</td>
               </tr>
               <tr>
-                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">Delivered SLA</td>
-                <td className="p-3">Stat Counter</td>
-                <td className="p-3 font-mono">status === &apos;delivered&apos;</td>
-                <td className="p-3">Number of messages confirmed reached by the recipient&apos;s handset via webhook receipt.</td>
+                <td className="p-3 font-mono text-emerald-400">GET /api/messages/campaigns/stats</td>
+                <td className="p-3 font-mono">read | all</td>
+                <td className="p-3">Returns aggregated workspace campaign delivery &amp; read telemetry.</td>
               </tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      {/* 5. Behind the Scenes */}
+      {/* 4. LaunchCampaignDto Fields Reference */}
       <section className="space-y-4">
         <h2 className="text-xl font-bold text-slate-950 dark:text-white flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-          5. Behind the Scenes: Queue Architecture &amp; Rate Limits
+          4. <code className="font-mono text-sm text-emerald-400">LaunchCampaignDto</code> Payload Reference
         </h2>
-        <div className="p-5 rounded-xl bg-white dark:bg-slate-900/60 shadow-xs border border-slate-200 dark:border-slate-800 space-y-4 text-xs text-slate-300 leading-relaxed">
-          <p>
-            When a broadcast is submitted, the backend routes the request through <code className="text-emerald-400 font-mono">POST /api/messages/campaigns/launch</code>:
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs border-collapse border border-slate-200 dark:border-slate-800 rounded-xl">
+            <thead>
+              <tr className="bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-semibold border-b border-slate-200 dark:border-slate-800">
+                <th className="p-3">Field</th>
+                <th className="p-3">Type</th>
+                <th className="p-3">Description</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800/80 text-slate-600 dark:text-slate-400">
+              <tr>
+                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">campaignMode</td>
+                <td className="p-3 font-mono">&apos;broadcast&apos; | &apos;blast&apos; | &apos;conversational_flow&apos;</td>
+                <td className="p-3">Automatically switches to <code className="font-mono">conversational_flow</code> when <code className="font-mono">flowId</code> or <code className="font-mono">flow</code> is provided.</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">recipients / recipientPhones / contactIds</td>
+                <td className="p-3 font-mono">Array&lt;{`{ phone, name?, variables? }`}&gt; | string[]</td>
+                <td className="p-3">Target audience. Passing <code className="font-mono">recipients</code> or <code className="font-mono">recipientPhones</code> auto-resolves or creates workspace contacts.</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">flowId / flow</td>
+                <td className="p-3 font-mono">string | CampaignFlow</td>
+                <td className="p-3">Attach a saved Visual Flow (<code className="font-mono">flowId</code>, converting <code className="font-mono">api_call</code> &amp; message nodes into steps) or supply an inline multi-step <code className="font-mono">flow</code>.</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">externalContext</td>
+                <td className="p-3 font-mono">Record&lt;string, any&gt;</td>
+                <td className="p-3">Arbitrary metadata (e.g. <code className="font-mono">orderId</code>, <code className="font-mono">storeId</code>) interpolated as <code className="font-mono">{'{{vars.*}}'}</code> / <code className="font-mono">{'{{trigger.*}}'}</code> and included in webhooks.</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">targetWebhookIds / externalWebhookUrls / webhookTargets</td>
+                <td className="p-3 font-mono">string[] | CampaignWebhookTargetInput[]</td>
+                <td className="p-3">Route <code className="font-mono">campaign.flow_started</code>, <code className="font-mono">campaign.flow_step</code>, <code className="font-mono">campaign.flow_completed</code>, and <code className="font-mono">flow.api_completed</code> across multiple apps.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* 5. Real-World Production Example */}
+      <section className="space-y-4">
+        <h2 className="text-xl font-bold text-slate-950 dark:text-white flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+          5. Production Example: Launching a Campaign Flow via API Key &amp; Multi-App Webhook Streaming
+        </h2>
+        <div className="p-5 rounded-xl bg-white dark:bg-slate-900/60 shadow-xs border border-slate-200 dark:border-slate-800 space-y-4 text-xs leading-relaxed">
+          <p className="text-slate-700 dark:text-slate-300">
+            Below is an end-to-end API call launching a <code className="text-emerald-400 font-mono">conversational_flow</code> campaign with an inline <code className="font-mono">apiCall</code> enrichment step (fetching live product listings), per-recipient variables, and multi-application webhook delivery:
           </p>
+          <pre className="p-4 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-emerald-300 overflow-x-auto leading-normal">
+{`curl -X POST "https://api.notifyiq.app/api/messages/campaigns/launch" \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer nq_live_7b31c90a48d2f0e91a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d" \\
+  -d '{
+    "name": "VIP Reorder & Product Concierge",
+    "campaignMode": "conversational_flow",
+    "recipients": [
+      {
+        "phone": "+919876543210",
+        "name": "Aarav Mehta",
+        "variables": { "orderId": "ORD-88412", "category": "audio" }
+      }
+    ],
+    "externalContext": { "sourceSystem": "shopify-erp", "batchId": "BATCH-2026-12" },
+    "targetWebhookIds": ["675a1000aa11223344556601", "675a1000aa11223344556602"],
+    "externalWebhookUrls": ["https://analytics.acmeretail.com/hooks/campaigns"],
+    "flow": {
+      "startStepId": "step_1_catalog",
+      "timeoutHours": 24,
+      "steps": [
+        {
+          "id": "step_1_catalog",
+          "title": "Recommended Products",
+          "apiCall": {
+            "enabled": true,
+            "method": "GET",
+            "url": "https://api.acmeretail.com/v1/products?category={{vars.category}}",
+            "authType": "api_key",
+            "apiKeyHeader": "x-store-key",
+            "apiKeyValue": "store_secret_123",
+            "responseMappings": { "featuredSku": "items.0.sku", "featuredPrice": "items.0.price" }
+          },
+          "messageType": "text",
+          "messageText": "Hi {{contact.name}}, based on order {{vars.orderId}}, check out {{api.featuredSku}} at {{api.featuredPrice}}. Reply YES to reserve or STOP to opt out.",
+          "transitions": [
+            { "conditionType": "keyword_contains", "matchValue": "YES", "nextStepId": "step_2_confirmed" }
+          ]
+        },
+        {
+          "id": "step_2_confirmed",
+          "title": "Reservation Confirmed",
+          "messageType": "text",
+          "messageText": "Reserved {{vars.featuredSku}}! Our team is syncing your reservation now.",
+          "transitions": []
+        }
+      ]
+    }
+  }'`}
+          </pre>
+
+          <div className="font-semibold text-slate-900 dark:text-white">Inspecting Session Progress &amp; Multi-App Webhook Deliveries</div>
+          <pre className="p-4 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-cyan-300 overflow-x-auto leading-normal">
+{`curl -X GET "https://api.notifyiq.app/api/messages/campaigns/675a9f990011223344556677/sessions" \\
+  -H "x-api-key: nq_live_7b31c90a48d2f0e91a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"`}
+          </pre>
+        </div>
+      </section>
+
+      {/* 6. Behind the Scenes */}
+      <section className="space-y-4">
+        <h2 className="text-xl font-bold text-slate-950 dark:text-white flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+          6. Behind the Scenes: Queue Rate Limits &amp; Step Webhook Fan-Out
+        </h2>
+        <div className="p-5 rounded-xl bg-white dark:bg-slate-900/60 shadow-xs border border-slate-200 dark:border-slate-800 space-y-4 text-xs leading-relaxed">
           <ul className="space-y-2 list-disc list-inside text-slate-600 dark:text-slate-400">
             <li>
-              <strong className="text-slate-900 dark:text-slate-200">BullMQ Redis Queue:</strong> Jobs are broken down into individual dispatch tasks in the Redis queue to ensure horizontal scalability without blocking Node.js event loops.
+              <strong className="text-slate-900 dark:text-slate-200">BullMQ &amp; 80 msgs/sec Token Bucket:</strong> Campaign jobs fan out through Redis queues using a Lua token bucket enforcing Meta Cloud API&apos;s 80 requests/sec limit.
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-slate-200">80 Messages / Second Token Bucket:</strong> Meta Cloud API limits standard phone number tiers to 80 requests/second. NotifyIQ uses a Redis Lua token bucket to strictly enforce this throughput ceiling, preventing HTTP 429 rate limit exceptions.
+              <strong className="text-slate-900 dark:text-slate-200">Inbound Button &amp; Text Progression:</strong> <code className="font-mono">InboundMessageListener</code> routes both standard WhatsApp text replies and interactive <code className="font-mono">msg.type === &apos;button&apos;</code> taps into active <code className="font-mono">CampaignFlowSession</code> records.
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-slate-200">Meta Graph API v20.0 Payload:</strong> The worker dispatches to <code className="text-emerald-400 font-mono">POST /v20.0/{'{phone_number_id}'}/messages</code> with <code className="text-slate-200 font-mono">type: &apos;template&apos;</code> and the interpolated components array.
+              <strong className="text-slate-900 dark:text-slate-200">Multi-App Webhook Fan-Out:</strong> At session start, each step reply, each <code className="font-mono">apiCall</code> lookup, and completion, <code className="font-mono">OutboundWebhookDispatcher</code> transmits signed events (<code className="font-mono">campaign.flow_started</code>, <code className="font-mono">campaign.flow_step</code>, <code className="font-mono">campaign.flow_completed</code>, <code className="font-mono">flow.api_completed</code>) and persists delivery statuses onto both the session and campaign <code className="font-mono">webhookDeliverySummary</code>.
             </li>
           </ul>
         </div>
       </section>
 
-      {/* 6. Common Errors & FAQs */}
+      {/* 7. Common Errors & FAQs */}
       <section className="space-y-4">
         <h2 className="text-xl font-bold text-slate-950 dark:text-white flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-          6. Common Errors &amp; FAQs
+          7. Common Errors &amp; FAQs
         </h2>
         <div className="space-y-3 text-xs">
           <div className="p-4 rounded-xl bg-white dark:bg-slate-900/40 shadow-xs border border-slate-200 dark:border-slate-800 space-y-1">
-            <div className="font-semibold text-slate-900 dark:text-slate-200">What causes &ldquo;Failed Dispatches&rdquo;?</div>
+            <div className="font-semibold text-slate-900 dark:text-slate-200">Should I query <code className="font-mono">/api/campaign-flows/sessions</code> or <code className="font-mono">/api/messages/campaigns/sessions</code>?</div>
             <p className="text-slate-600 dark:text-slate-400">
-              Dispatches usually fail if the destination phone number is no longer active on WhatsApp, if the country code is missing, or if the template parameter count does not match the approved template schema.
+              Always use <code className="font-mono text-emerald-400">GET /api/messages/campaigns/sessions</code> (or <code className="font-mono text-emerald-400">GET /api/messages/campaigns/:campaignId/sessions</code>) with an authenticated JWT or API Key possessing the <code className="font-mono">read</code> (or <code className="font-mono">all</code>) scope.
             </p>
           </div>
           <div className="p-4 rounded-xl bg-white dark:bg-slate-900/40 shadow-xs border border-slate-200 dark:border-slate-800 space-y-1">
             <div className="font-semibold text-slate-900 dark:text-slate-200">Can I send broadcasts to customers who have not opted in?</div>
             <p className="text-slate-600 dark:text-slate-400">
-              No. NotifyIQ strictly requires DPDP-compliant consent. Unsolicited marketing violates WhatsApp Business Messaging Policy and Meta Platform Terms, risking account suspension.
+              No. NotifyIQ requires DPDP-compliant opt-in consent (<code className="font-mono">consentGiven === true</code> and <code className="font-mono">optedOut !== true</code>). Contacts who reply STOP are automatically excluded.
             </p>
           </div>
         </div>

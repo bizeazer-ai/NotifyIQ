@@ -13,6 +13,8 @@ import { ExtractedLead } from '../database/schemas/extracted-lead.schema.js';
 import { Contact } from '../database/schemas/contact.schema.js';
 import { MessagesService } from '../messages/messages.service.js';
 import { SocketGateway } from '../socket/socket.gateway.js';
+import { OutboundWebhookDispatcher } from '../outbound-webhooks/outbound-webhook.dispatcher.js';
+import { FlowExecutionEngine } from './flow-execution.engine.js';
 
 describe('CampaignFlowService', () => {
   let service: CampaignFlowService;
@@ -144,6 +146,28 @@ describe('CampaignFlowService', () => {
     emitToWorkspace: jest.fn(),
   };
 
+  const mockDispatcher: any = {
+    dispatchEvent: jest.fn().mockResolvedValue({
+      event: 'campaign.flow_started',
+      deliveredCount: 2,
+      failedCount: 0,
+      deliveries: [
+        { webhookId: 'wh_1', url: 'https://crm.example.com/hook', status: 'success', statusCode: 200 },
+        { url: 'https://erp.example.com/hook', status: 'success', statusCode: 202 },
+      ],
+    }),
+  };
+
+  const mockFlowExecutionEngine: any = {
+    executeApiCallConfig: jest.fn().mockResolvedValue({
+      ok: true,
+      statusCode: 200,
+      data: { orderId: 'ORD-9001', orderStatus: 'Shipped', itemsCount: 3 },
+      mappedVariables: { orderStatus: 'Shipped', orderId: 'ORD-9001' },
+      durationMs: 42,
+    }),
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
 
@@ -174,6 +198,8 @@ describe('CampaignFlowService', () => {
         { provide: getModelToken(Contact.name), useValue: mockContactModel },
         { provide: MessagesService, useValue: mockMessagesService },
         { provide: SocketGateway, useValue: mockSocketGateway },
+        { provide: OutboundWebhookDispatcher, useValue: mockDispatcher },
+        { provide: FlowExecutionEngine, useValue: mockFlowExecutionEngine },
       ],
     }).compile();
 
@@ -592,6 +618,311 @@ describe('CampaignFlowService', () => {
       );
 
       expect(intercepted).toBe(false);
+    });
+  });
+
+  describe('External API Enrichment & Multi-App Webhook Transmission', () => {
+    it('should execute step apiCall, resolve {{api.*}} & {{vars.*}} placeholders, and transmit campaign.flow_started to multiple targets', async () => {
+      const apiBackedCampaign: any = {
+        _id: 'camp_api_1',
+        name: 'Order Status Follow-Up',
+        workspaceId: 'ws_123',
+        campaignMode: 'conversational_flow',
+        flowId: 'flow_visual_1',
+        languageCode: 'en_US',
+        externalContext: { orderId: 'ORD-9001', storeName: 'Acme Store' },
+        targetWebhookIds: ['wh_1'],
+        externalWebhookUrls: ['https://erp.example.com/hook'],
+        flow: {
+          startStepId: 'step_order_check',
+          sourceFlowId: 'flow_visual_1',
+          steps: [
+            {
+              id: 'step_order_check',
+              title: 'Order Update',
+              templateName: 'order_status_template',
+              variableMappings: {
+                '1': '{{name}}',
+                '2': '{{vars.orderId}}',
+                '3': '{{api.orderStatus}}',
+              },
+              apiCall: {
+                enabled: true,
+                method: 'GET',
+                url: 'https://shop.example.com/api/orders/{{vars.orderId}}',
+                authType: 'bearer',
+                authToken: 'secret-token',
+                responseMappings: { orderStatus: 'orderStatus' },
+              },
+              transitions: [],
+            },
+          ],
+        },
+      };
+
+      const session = await service.startFlowForRecipient(
+        'ws_123',
+        apiBackedCampaign,
+        '+919876543210',
+        'Rohit Sharma',
+      );
+
+      expect(session).toBeDefined();
+      expect(mockFlowExecutionEngine.executeApiCallConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: 'https://shop.example.com/api/orders/{{vars.orderId}}',
+        }),
+        expect.objectContaining({
+          vars: { orderId: 'ORD-9001', storeName: 'Acme Store' },
+        }),
+      );
+
+      expect(mockMessagesService.sendTemplateMessage).toHaveBeenCalledWith(
+        'ws_123',
+        expect.objectContaining({
+          templateName: 'order_status_template',
+          components: [
+            {
+              type: 'body',
+              parameters: [
+                { type: 'text', text: 'Rohit Sharma' },
+                { type: 'text', text: 'ORD-9001' },
+                { type: 'text', text: 'Shipped' },
+              ],
+            },
+          ],
+        }),
+      );
+
+      // Should emit flow.api_completed and campaign.flow_started to multi-app targets
+      expect(mockDispatcher.dispatchEvent).toHaveBeenCalledWith(
+        'ws_123',
+        'flow.api_completed',
+        expect.objectContaining({
+          campaignId: 'camp_api_1',
+          flowId: 'flow_visual_1',
+          statusCode: 200,
+        }),
+        expect.objectContaining({
+          targetWebhookIds: ['wh_1'],
+          externalWebhookUrls: ['https://erp.example.com/hook'],
+          includeSubscribed: true,
+        }),
+      );
+
+      expect(mockDispatcher.dispatchEvent).toHaveBeenCalledWith(
+        'ws_123',
+        'campaign.flow_started',
+        expect.objectContaining({
+          campaignId: 'camp_api_1',
+          flowId: 'flow_visual_1',
+          contactPhone: '919876543210',
+          externalContext: { orderId: 'ORD-9001', storeName: 'Acme Store' },
+        }),
+        expect.objectContaining({
+          targetWebhookIds: ['wh_1'],
+          externalWebhookUrls: ['https://erp.example.com/hook'],
+          includeSubscribed: true,
+        }),
+      );
+    });
+
+    it('should emit campaign.flow_step and campaign.flow_completed with answers and externalContext', async () => {
+      mockCampaign.targetWebhookIds = ['wh_crm'];
+      mockCampaign.externalWebhookUrls = ['https://analytics.example.com/events'];
+      mockSession.currentStepId = 'step_3';
+      mockSession.externalContext = { orderId: 'ORD-555' };
+      mockSession.apiContext = { orderStatus: 'Delivered' };
+      mockSession.stepHistory = [
+        { stepId: 'step_3', templateName: 'survey_thankyou', sentAt: new Date() },
+      ];
+
+      const handled = await service.handleFlowInboundReply('ws_123', '+919876543210', '5 stars!');
+
+      expect(handled).toBe(true);
+      expect(mockDispatcher.dispatchEvent).toHaveBeenCalledWith(
+        'ws_123',
+        'campaign.flow_step',
+        expect.objectContaining({
+          campaignId: 'camp_123',
+          stepId: 'step_3',
+          answer: '5 stars!',
+          externalContext: { orderId: 'ORD-555' },
+        }),
+        expect.objectContaining({
+          targetWebhookIds: ['wh_crm'],
+          externalWebhookUrls: ['https://analytics.example.com/events'],
+        }),
+      );
+
+      expect(mockDispatcher.dispatchEvent).toHaveBeenCalledWith(
+        'ws_123',
+        'campaign.flow_completed',
+        expect.objectContaining({
+          campaignId: 'camp_123',
+          externalContext: { orderId: 'ORD-555' },
+          apiContext: { orderStatus: 'Delivered' },
+        }),
+        expect.objectContaining({
+          targetWebhookIds: ['wh_crm'],
+          externalWebhookUrls: ['https://analytics.example.com/events'],
+        }),
+      );
+    });
+
+    it('should block loopback/private SSRF URLs in fallback executeStepApiCall', async () => {
+      // Remove flowExecutionEngine temporarily to exercise built-in fallback
+      (service as any).flowExecutionEngine = undefined;
+
+      const result = await service.executeStepApiCall(
+        'ws_123',
+        mockCampaign,
+        {
+          enabled: true,
+          method: 'GET',
+          url: 'http://127.0.0.1:8080/internal-secret',
+        },
+        {
+          contactPhone: '919876543210',
+          collectedAnswers: {},
+          externalContext: {},
+          apiContext: {},
+        },
+      );
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('Blocked private/loopback host');
+    });
+
+    it('should integrate real CampaignFlowService + real FlowExecutionEngine end-to-end with responseMappings', async () => {
+      const realEngine = new FlowExecutionEngine(
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        mockSocketGateway,
+        {} as any,
+        mockMessagesService,
+        mockDispatcher,
+      );
+
+      const wiredService = new CampaignFlowService(
+        mockSessionModel,
+        mockCampaignModel,
+        mockLeadModel,
+        mockContactModel,
+        mockMessagesService,
+        mockSocketGateway,
+        undefined,
+        mockDispatcher,
+        realEngine,
+      );
+
+      const originalFetch = global.fetch;
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            order: {
+              id: 'ORD-REAL-1',
+              status: 'Out for Delivery',
+              trackingCode: 'TRK-8899',
+            },
+          }),
+      } as any);
+      global.fetch = fetchMock as any;
+
+      try {
+        const realIntegrationCampaign: any = {
+          _id: 'camp_real_int_1',
+          name: 'Real Engine Order Lookup',
+          workspaceId: 'ws_123',
+          campaignMode: 'conversational_flow',
+          flowId: 'flow_real_1',
+          languageCode: 'en_US',
+          externalContext: { orderId: 'ORD-REAL-1' },
+          targetWebhookIds: ['wh_1'],
+          flow: {
+            startStepId: 'step_lookup',
+            steps: [
+              {
+                id: 'step_lookup',
+                title: 'Order Lookup',
+                templateName: 'order_update_tpl',
+                variableMappings: {
+                  '1': '{{name}}',
+                  '2': '{{api.orderStatus}}',
+                  '3': '{{api.trackingCode}}',
+                },
+                apiCall: {
+                  enabled: true,
+                  method: 'GET',
+                  url: 'https://api.shop.example.com/orders/{{vars.orderId}}',
+                  authType: 'bearer',
+                  authToken: 'live_shop_token',
+                  responseMappings: {
+                    orderStatus: 'order.status',
+                    trackingCode: 'order.trackingCode',
+                  },
+                },
+                transitions: [],
+              },
+            ],
+          },
+        };
+
+        const session = await wiredService.startFlowForRecipient(
+          'ws_123',
+          realIntegrationCampaign,
+          '+919876543210',
+          'Priya Verma',
+        );
+
+        expect(session).toBeDefined();
+        expect(fetchMock).toHaveBeenCalledWith(
+          'https://api.shop.example.com/orders/ORD-REAL-1',
+          expect.objectContaining({
+            method: 'GET',
+            redirect: 'manual',
+            headers: expect.objectContaining({
+              Authorization: 'Bearer live_shop_token',
+            }),
+          }),
+        );
+        expect(mockMessagesService.sendTemplateMessage).toHaveBeenCalledWith(
+          'ws_123',
+          expect.objectContaining({
+            templateName: 'order_update_tpl',
+            components: [
+              {
+                type: 'body',
+                parameters: [
+                  { type: 'text', text: 'Priya Verma' },
+                  { type: 'text', text: 'Out for Delivery' },
+                  { type: 'text', text: 'TRK-8899' },
+                ],
+              },
+            ],
+          }),
+        );
+        expect(mockDispatcher.dispatchEvent).toHaveBeenCalledWith(
+          'ws_123',
+          'flow.api_completed',
+          expect.objectContaining({
+            campaignId: 'camp_real_int_1',
+            statusCode: 200,
+            ok: true,
+            mappedVariables: {
+              orderStatus: 'Out for Delivery',
+              trackingCode: 'TRK-8899',
+            },
+          }),
+          expect.any(Object),
+        );
+      } finally {
+        global.fetch = originalFetch;
+      }
     });
   });
 });
