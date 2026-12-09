@@ -9,8 +9,11 @@ import { Contact, ContactDocument } from '../database/schemas/contact.schema.js'
 import { Conversation, ConversationDocument } from '../database/schemas/conversation.schema.js';
 import { Message, MessageDocument } from '../database/schemas/message.schema.js';
 import { ErrorRetryLog, ErrorRetryLogDocument } from '../database/schemas/error-retry-log.schema.js';
-import { Campaign, CampaignDocument } from '../database/schemas/campaign.schema.js';
+import { Campaign, CampaignDocument, ICampaignFlow, IFlowStep, IFlowTransition } from '../database/schemas/campaign.schema.js';
+import { Flow, FlowDocument } from '../database/schemas/flow.schema.js';
+import { CampaignFlowSession, CampaignFlowSessionDocument } from '../database/schemas/campaign-flow-session.schema.js';
 import { QueueService, QueueName } from '../queues/queue.service.js';
+import { LaunchCampaignDto } from './dto/launch-campaign.dto.js';
 import { decrypt } from '../lib/utils/encryption.js';
 import { SocketGateway } from '../socket/socket.gateway.js';
 import { env } from '@notifyiq/config';
@@ -61,6 +64,8 @@ export class MessagesService {
     @InjectModel(Message.name) private readonly messageModel: Model<MessageDocument>,
     @InjectModel(ErrorRetryLog.name) private readonly errorRetryLogModel: Model<ErrorRetryLogDocument>,
     @Optional() @InjectModel(Campaign.name) private readonly campaignModel: Model<CampaignDocument> | undefined,
+    @Optional() @InjectModel(Flow.name) private readonly flowModel: Model<FlowDocument> | undefined,
+    @Optional() @InjectModel(CampaignFlowSession.name) private readonly campaignFlowSessionModel: Model<CampaignFlowSessionDocument> | undefined,
     private readonly socketGateway: SocketGateway,
     private readonly queueService: QueueService,
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
@@ -996,39 +1001,375 @@ export class MessagesService {
     return conv;
   }
 
-  async launchCampaign(workspaceId: string, payload: {
-    name?: string;
-    templateName: string;
-    contactIds: string[];
-    languageCode?: string;
-    campaignMode?: 'broadcast' | 'blast' | 'conversational_flow';
-    flow?: any;
-    templateParameters?: any;
-  }): Promise<{ campaignId: string }> {
+  private normalizePhoneE164(raw: string): string {
+    const cleaned = String(raw || '').replace(/[\s\-()]/g, '');
+    if (!cleaned) return '';
+    return cleaned.startsWith('+') ? cleaned : `+${cleaned}`;
+  }
+
+  /**
+   * Converts a saved Visual Flow (ReactFlow nodes & edges) into a multi-step CampaignFlow
+   * so visual flows (including api_call / http_request nodes) can run seamlessly inside campaigns.
+   */
+  convertVisualFlowToCampaignFlow(
+    flowDoc: FlowDocument | any,
+    fallbackTemplateName?: string,
+  ): {
+    flow: ICampaignFlow;
+    targetWebhookIds: string[];
+    externalWebhookUrls: string[];
+  } {
+    const nodes: any[] = Array.isArray(flowDoc?.nodes) ? flowDoc.nodes : [];
+    const edges: any[] = Array.isArray(flowDoc?.edges) ? flowDoc.edges : [];
+
+    const nodeMap = new Map<string, any>(nodes.map((n) => [n.id, n]));
+    const edgesBySource = new Map<string, any[]>();
+    for (const edge of edges) {
+      const list = edgesBySource.get(edge.source) || [];
+      list.push(edge);
+      edgesBySource.set(edge.source, list);
+    }
+
+    const collectedWebhookIds = new Set<string>(
+      Array.isArray(flowDoc?.targetWebhookIds) ? flowDoc.targetWebhookIds : [],
+    );
+    const collectedWebhookUrls = new Set<string>(
+      Array.isArray(flowDoc?.externalWebhookUrls) ? flowDoc.externalWebhookUrls : [],
+    );
+    for (const n of nodes) {
+      if (n.type === 'webhook_dispatch' || n.data?.actionType === 'dispatch_webhook') {
+        if (Array.isArray(n.data?.targetWebhookIds)) {
+          n.data.targetWebhookIds.forEach((id: string) => id && collectedWebhookIds.add(id));
+        }
+        if (Array.isArray(n.data?.externalWebhookUrls)) {
+          n.data.externalWebhookUrls.forEach((u: string) => u && collectedWebhookUrls.add(u));
+        }
+      }
+    }
+
+    const stepsMap = new Map<string, IFlowStep>();
+    const stepOrder: string[] = [];
+
+    const buildApiCallFromNode = (node: any) => ({
+      enabled: true,
+      method: node.data?.method || 'GET',
+      url: node.data?.url || '',
+      authType: node.data?.authType || 'none',
+      authToken: node.data?.authToken,
+      apiKeyHeader: node.data?.apiKeyHeader,
+      apiKeyValue: node.data?.apiKeyValue,
+      basicUsername: node.data?.basicUsername,
+      basicPassword: node.data?.basicPassword,
+      headers: node.data?.headers,
+      queryParams: node.data?.queryParams,
+      body: node.data?.body,
+      responseMapping: node.data?.responseMapping || node.data?.responseMappings,
+      responseMappings: node.data?.responseMappings || node.data?.responseMapping,
+      saveResponseAs: node.data?.saveResponseAs,
+      timeoutMs: node.data?.timeoutMs,
+    });
+
+    const resolveTargetStepId = (
+      nodeId: string,
+      pendingApiCall: any,
+      visited: Set<string>,
+    ): { stepId: string | null; actionTag?: string } => {
+      if (!nodeId || visited.has(nodeId)) return { stepId: null };
+      const node = nodeMap.get(nodeId);
+      if (!node) return { stepId: null };
+
+      const nextVisited = new Set(visited);
+      nextVisited.add(nodeId);
+
+      if (node.type === 'send_message' || node.type === 'ai_respond') {
+        ensureStep(node, pendingApiCall, nextVisited);
+        return { stepId: node.id };
+      }
+
+      if (node.type === 'api_call' || node.type === 'http_request') {
+        const apiCfg = buildApiCallFromNode(node);
+        const out = edgesBySource.get(node.id) || [];
+        if (out.length === 0) {
+          // Standalone API call node with no downstream message node
+          if (!stepsMap.has(node.id)) {
+            stepsMap.set(node.id, {
+              id: node.id,
+              title: node.data?.label || 'API Operation',
+              templateName: fallbackTemplateName || '',
+              messageType: fallbackTemplateName ? 'template' : 'text',
+              messageText: '',
+              languageCode: 'en_US',
+              apiCall: apiCfg,
+              transitions: [],
+            });
+            stepOrder.push(node.id);
+          }
+          return { stepId: node.id };
+        }
+        return resolveTargetStepId(out[0].target, apiCfg, nextVisited);
+      }
+
+      if (node.type === 'action') {
+        const tag = node.data?.tagName || node.data?.leadStatus || undefined;
+        const out = edgesBySource.get(node.id) || [];
+        if (out.length > 0) {
+          const downstream = resolveTargetStepId(out[0].target, pendingApiCall, nextVisited);
+          return { stepId: downstream.stepId, actionTag: tag || downstream.actionTag };
+        }
+        return { stepId: null, actionTag: tag };
+      }
+
+      const out = edgesBySource.get(node.id) || [];
+      for (const e of out) {
+        const res = resolveTargetStepId(e.target, pendingApiCall, nextVisited);
+        if (res.stepId) return res;
+      }
+      return { stepId: null };
+    };
+
+    const ensureStep = (node: any, pendingApiCall: any, visited: Set<string>) => {
+      if (stepsMap.has(node.id)) {
+        if (pendingApiCall && !stepsMap.get(node.id)!.apiCall) {
+          stepsMap.get(node.id)!.apiCall = pendingApiCall;
+        }
+        return;
+      }
+
+      const tplName = node.data?.templateName || node.data?.templateId || fallbackTemplateName || '';
+      const msgText = node.data?.messageText || node.data?.systemPrompt || '';
+      const step: IFlowStep = {
+        id: node.id,
+        title: node.data?.label || 'Flow Step',
+        templateName: tplName,
+        messageType: tplName ? 'template' : 'text',
+        messageText: msgText,
+        languageCode: node.data?.languageCode || 'en_US',
+        variableMappings: node.data?.variableMappings || {},
+        ...(pendingApiCall ? { apiCall: pendingApiCall } : {}),
+        transitions: [],
+      };
+      stepsMap.set(node.id, step);
+      stepOrder.push(node.id);
+
+      const outEdges = edgesBySource.get(node.id) || [];
+      const transitions: IFlowTransition[] = [];
+
+      for (const edge of outEdges) {
+        const targetNode = nodeMap.get(edge.target);
+        if (!targetNode) continue;
+
+        if (targetNode.type === 'condition') {
+          const condEdges = edgesBySource.get(targetNode.id) || [];
+          const condVal = targetNode.data?.value || '';
+          for (const ce of condEdges) {
+            const resolved = resolveTargetStepId(ce.target, undefined, new Set([...visited, targetNode.id]));
+            const labelLower = String(ce.label || '').toLowerCase().trim();
+            const isTrueBranch = /^(true|yes|match|matched|positive|pass)/.test(labelLower);
+            transitions.push({
+              id: ce.id || `trans_${node.id}_${ce.target}`,
+              conditionType: isTrueBranch && condVal ? 'keyword_contains' : (ce.label ? 'keyword_contains' : 'any_reply'),
+              matchValue: isTrueBranch && condVal ? condVal : (ce.label || ''),
+              nextStepId: resolved.stepId,
+              actionTag: resolved.actionTag,
+            });
+          }
+        } else {
+          const resolved = resolveTargetStepId(edge.target, undefined, visited);
+          transitions.push({
+            id: edge.id || `trans_${node.id}_${edge.target}`,
+            conditionType: edge.label ? 'keyword_contains' : 'any_reply',
+            matchValue: edge.label || '',
+            nextStepId: resolved.stepId,
+            actionTag: resolved.actionTag,
+          });
+        }
+      }
+
+      step.transitions = transitions;
+    };
+
+    const triggerNode = nodes.find((n) => n.type === 'trigger') || nodes[0];
+    if (triggerNode) {
+      resolveTargetStepId(triggerNode.id, undefined, new Set<string>());
+    }
+
+    // Ensure any unvisited send_message / api_call nodes are also included
+    for (const n of nodes) {
+      if ((n.type === 'send_message' || n.type === 'ai_respond') && !stepsMap.has(n.id)) {
+        ensureStep(n, undefined, new Set([n.id]));
+      }
+    }
+
+    const steps = stepOrder.map((id) => stepsMap.get(id)!).filter(Boolean);
+    if (steps.length === 0) {
+      steps.push({
+        id: 'step_visual_1',
+        title: flowDoc?.name || 'Visual Flow Step',
+        templateName: fallbackTemplateName || '',
+        messageType: fallbackTemplateName ? 'template' : 'text',
+        messageText: `Workflow "${flowDoc?.name || 'Automation'}" initiated.`,
+        languageCode: 'en_US',
+        transitions: [],
+      });
+    }
+
+    return {
+      flow: {
+        startStepId: steps[0].id,
+        steps,
+        timeoutHours: 24,
+        sourceFlowId: flowDoc?._id ? String(flowDoc._id) : undefined,
+        targetWebhookIds: Array.from(collectedWebhookIds),
+        externalWebhookUrls: Array.from(collectedWebhookUrls),
+      },
+      targetWebhookIds: Array.from(collectedWebhookIds),
+      externalWebhookUrls: Array.from(collectedWebhookUrls),
+    };
+  }
+
+  async launchCampaign(
+    workspaceId: string,
+    payload: LaunchCampaignDto,
+    authContext?: { triggeredBy?: 'dashboard' | 'api_key'; apiKeyId?: string | null },
+  ): Promise<{
+    campaignId: string;
+    status: string;
+    totalTargeted: number;
+    campaignMode: string;
+    flowId?: string | null;
+  }> {
     if (this.subscriptionLockService) {
       await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.BROADCASTING);
     }
+
+    // 1. Resolve contactIds from explicit IDs, recipientPhones, or recipients[]
+    const contactIdSet = new Set<string>(
+      Array.isArray(payload.contactIds) ? payload.contactIds.filter(Boolean) : [],
+    );
+    const recipientVariables: Record<string, Record<string, any>> = {};
+
+    const recipientInputs: Array<{ phone: string; name?: string; variables?: Record<string, any> }> = [];
+    if (Array.isArray(payload.recipientPhones)) {
+      for (const p of payload.recipientPhones) {
+        if (p) recipientInputs.push({ phone: p });
+      }
+    }
+    if (Array.isArray(payload.recipients)) {
+      for (const r of payload.recipients) {
+        if (r?.phone) recipientInputs.push(r);
+      }
+    }
+
+    for (const rec of recipientInputs) {
+      const phone = this.normalizePhoneE164(rec.phone);
+      if (!phone) continue;
+      let contact = await this.contactModel.findOne({ workspaceId, phone });
+      if (!contact) {
+        contact = await this.contactModel.create({
+          workspaceId,
+          phone,
+          name: rec.name || 'WhatsApp User',
+          consentGiven: true,
+        });
+      }
+      const cid = contact._id.toString();
+      contactIdSet.add(cid);
+      if (rec.variables && typeof rec.variables === 'object') {
+        recipientVariables[cid] = rec.variables;
+        recipientVariables[phone.replace(/[\s+\-()]/g, '')] = rec.variables;
+      }
+    }
+
+    const resolvedContactIds = Array.from(contactIdSet);
+    if (resolvedContactIds.length === 0) {
+      throw new BadRequestException('At least one contactId, recipientPhone, or recipient is required to launch a campaign');
+    }
+
+    // 2. Resolve Visual Flow (flowId) if provided
+    let resolvedFlow = payload.flow || null;
+    let resolvedFlowId: string | null = payload.flowId || null;
+    let resolvedCampaignMode = payload.campaignMode || (resolvedFlowId || resolvedFlow ? 'conversational_flow' : 'broadcast');
+
+    const targetWebhookIdSet = new Set<string>(
+      Array.isArray(payload.targetWebhookIds) ? payload.targetWebhookIds.filter(Boolean) : [],
+    );
+    const externalWebhookUrlSet = new Set<string>(
+      Array.isArray(payload.externalWebhookUrls) ? payload.externalWebhookUrls.filter(Boolean) : [],
+    );
+    if (Array.isArray(payload.webhookTargets)) {
+      for (const wt of payload.webhookTargets) {
+        if (wt?.id) targetWebhookIdSet.add(wt.id);
+        if (wt?.url) externalWebhookUrlSet.add(wt.url);
+      }
+    }
+
+    if (resolvedFlowId) {
+      if (!this.flowModel) {
+        throw new BadRequestException('Flow lookup is unavailable');
+      }
+      const flowDoc = await this.flowModel.findOne({ _id: resolvedFlowId, workspaceId });
+      if (!flowDoc) {
+        throw new NotFoundException(`Visual flow '${resolvedFlowId}' not found in this workspace`);
+      }
+      if (!resolvedFlow) {
+        const converted = this.convertVisualFlowToCampaignFlow(flowDoc, payload.templateName);
+        resolvedFlow = converted.flow;
+        converted.targetWebhookIds.forEach((id) => targetWebhookIdSet.add(id));
+        converted.externalWebhookUrls.forEach((u) => externalWebhookUrlSet.add(u));
+      }
+    }
+
+    const resolvedTemplateName =
+      payload.templateName ||
+      resolvedFlow?.steps?.[0]?.templateName ||
+      (resolvedFlow || resolvedFlowId ? 'visual_flow' : '');
+
+    if (resolvedCampaignMode !== 'conversational_flow' && !resolvedTemplateName) {
+      throw new BadRequestException('templateName is required for broadcast campaigns');
+    }
+    if (resolvedCampaignMode === 'conversational_flow' && !resolvedFlow && !resolvedFlowId) {
+      throw new BadRequestException('Either flow or flowId is required for conversational_flow campaigns');
+    }
+
+    const targetWebhookIds = Array.from(targetWebhookIdSet);
+    const externalWebhookUrls = Array.from(externalWebhookUrlSet);
+
+    const scheduledDate = payload.scheduledAt ? new Date(payload.scheduledAt) : null;
+    const isScheduledFuture = scheduledDate && !isNaN(scheduledDate.getTime()) && scheduledDate.getTime() > Date.now();
+    const initialStatus = isScheduledFuture ? 'scheduled' : 'processing';
+
     let campaignId = `camp_${Date.now()}`;
     if (this.campaignModel) {
       try {
         const createdCampaign = await this.campaignModel.create({
           workspaceId,
           name: payload.name || `Campaign ${new Date().toLocaleDateString()}`,
-          templateName: payload.templateName,
-          campaignMode: payload.campaignMode || 'broadcast',
+          templateName: resolvedTemplateName,
+          campaignMode: resolvedCampaignMode,
           languageCode: payload.languageCode || 'en_US',
-          contactIds: payload.contactIds,
-          flow: payload.flow || null,
+          contactIds: resolvedContactIds,
+          flowId: resolvedFlowId,
+          flow: resolvedFlow,
           templateParameters: payload.templateParameters || null,
-          totalTargeted: payload.contactIds.length,
-          status: 'processing',
-          startedAt: new Date(),
+          externalContext: payload.externalContext || {},
+          targetWebhookIds,
+          externalWebhookUrls,
+          webhookTargets: payload.webhookTargets || [],
+          triggeredBy: authContext?.triggeredBy || 'dashboard',
+          apiKeyId: authContext?.apiKeyId || null,
+          totalTargeted: resolvedContactIds.length,
+          status: initialStatus,
+          ...(isScheduledFuture && scheduledDate ? { scheduledAt: scheduledDate } : {}),
+          ...(isScheduledFuture ? {} : { startedAt: new Date() }),
+          metadata: payload.metadata || {},
         });
         campaignId = createdCampaign._id.toString();
       } catch (err: any) {
         console.warn('[MessagesService] Could not persist Campaign record in DB, falling back to ephemeral ID:', err.message);
       }
     }
+
+    const delayMs = isScheduledFuture ? Math.max(0, scheduledDate!.getTime() - Date.now()) : undefined;
 
     await this.queueService.addJob(
       QueueName.CAMPAIGN,
@@ -1037,15 +1378,140 @@ export class MessagesService {
         campaignId,
         workspaceId,
         name: payload.name,
-        templateName: payload.templateName,
-        contactIds: payload.contactIds,
+        templateName: resolvedTemplateName,
+        contactIds: resolvedContactIds,
         languageCode: payload.languageCode || 'en',
-        campaignMode: payload.campaignMode || 'broadcast',
-        flow: payload.flow,
+        campaignMode: resolvedCampaignMode,
+        flowId: resolvedFlowId,
+        flow: resolvedFlow,
         templateParameters: payload.templateParameters,
-      }
+        externalContext: payload.externalContext || {},
+        recipientVariables,
+        targetWebhookIds,
+        externalWebhookUrls,
+        webhookTargets: payload.webhookTargets || [],
+      },
+      undefined,
+      delayMs ? { delay: delayMs } : undefined,
     );
-    return { campaignId };
+
+    return {
+      campaignId,
+      status: initialStatus,
+      totalTargeted: resolvedContactIds.length,
+      campaignMode: resolvedCampaignMode,
+      flowId: resolvedFlowId,
+    };
+  }
+
+  async listCampaigns(
+    workspaceId: string,
+    filters: { status?: string; campaignMode?: string; flowId?: string; limit?: number; page?: number } = {},
+  ): Promise<{ campaigns: any[]; total: number; page: number; limit: number }> {
+    if (!this.campaignModel) {
+      return { campaigns: [], total: 0, page: 1, limit: 20 };
+    }
+    const query: Record<string, any> = { workspaceId };
+    if (filters.status) query.status = filters.status;
+    if (filters.campaignMode) query.campaignMode = filters.campaignMode;
+    if (filters.flowId) query.flowId = filters.flowId;
+
+    const limit = Math.min(Math.max(Number(filters.limit) || 25, 1), 100);
+    const page = Math.max(Number(filters.page) || 1, 1);
+    const skip = (page - 1) * limit;
+
+    const [campaigns, total] = await Promise.all([
+      this.campaignModel.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      this.campaignModel.countDocuments(query),
+    ]);
+
+    return { campaigns, total, page, limit };
+  }
+
+  async getCampaignById(workspaceId: string, campaignId: string): Promise<any> {
+    if (!this.campaignModel) {
+      throw new NotFoundException('Campaign model unavailable');
+    }
+    const campaign = await this.campaignModel.findOne({ _id: campaignId, workspaceId }).lean();
+    if (!campaign) {
+      throw new NotFoundException('Campaign not found in this workspace');
+    }
+
+    let sessionSummary = { total: 0, active: 0, completed: 0, timed_out: 0, cancelled: 0 };
+    if (this.campaignFlowSessionModel) {
+      const sessions = await this.campaignFlowSessionModel
+        .find({ workspaceId, campaignId: campaign._id.toString() })
+        .select('status')
+        .lean();
+      sessionSummary = {
+        total: sessions.length,
+        active: sessions.filter((s) => s.status === 'active').length,
+        completed: sessions.filter((s) => s.status === 'completed').length,
+        timed_out: sessions.filter((s) => s.status === 'timed_out').length,
+        cancelled: sessions.filter((s) => s.status === 'cancelled').length,
+      };
+    }
+
+    return {
+      ...campaign,
+      sessionSummary,
+    };
+  }
+
+  async getCampaignSessions(
+    workspaceId: string,
+    campaignId?: string,
+    filters: { status?: string; contactPhone?: string; limit?: number } = {},
+  ): Promise<any[]> {
+    if (!this.campaignFlowSessionModel) {
+      return [];
+    }
+
+    const query: Record<string, any> = { workspaceId };
+    if (campaignId) {
+      // Verify campaign belongs to workspace if campaignId is specified
+      if (this.campaignModel) {
+        const exists = await this.campaignModel.findOne({ _id: campaignId, workspaceId }).select('_id').lean();
+        if (!exists) {
+          throw new NotFoundException('Campaign not found in this workspace');
+        }
+      }
+      query.campaignId = campaignId;
+    }
+    if (filters.status && filters.status !== 'all') {
+      query.status = filters.status;
+    }
+    if (filters.contactPhone) {
+      const clean = filters.contactPhone.replace(/[\s+\-()]/g, '');
+      if (clean) {
+        query.contactPhone = { $regex: clean };
+      }
+    }
+
+    const limit = Math.min(Math.max(Number(filters.limit) || 100, 1), 250);
+    const sessions = await this.campaignFlowSessionModel
+      .find(query)
+      .sort({ lastActivityAt: -1, createdAt: -1 })
+      .limit(limit)
+      .lean();
+
+    if (sessions.length === 0) return [];
+
+    // Enrich with campaignName for UI & API consumers
+    let campaignMap = new Map<string, string>();
+    if (this.campaignModel) {
+      const campaignIds = Array.from(new Set(sessions.map((s) => String(s.campaignId)).filter(Boolean)));
+      const campaigns = await this.campaignModel
+        .find({ _id: { $in: campaignIds }, workspaceId })
+        .select('_id name')
+        .lean();
+      campaignMap = new Map(campaigns.map((c: any) => [c._id.toString(), c.name]));
+    }
+
+    return sessions.map((s: any) => ({
+      ...s,
+      campaignName: campaignMap.get(String(s.campaignId)) || 'Campaign Flow',
+    }));
   }
 
   async getCampaignStats(workspaceId: string): Promise<any> {

@@ -15,6 +15,12 @@ export class FlowsService {
     description: string = '',
     customNodes?: any[],
     customEdges?: any[],
+    options?: {
+      active?: boolean;
+      priority?: number;
+      targetWebhookIds?: string[];
+      externalWebhookUrls?: string[];
+    },
   ): Promise<FlowDocument> {
     const defaultNodes = customNodes || [
       {
@@ -56,14 +62,20 @@ export class FlowsService {
     const existingCount = await this.flowModel.countDocuments({ workspaceId });
     const isFirstFlow = existingCount === 0;
 
-    return this.flowModel.create({
+    const payload: Record<string, any> = {
       workspaceId,
       name,
       description,
       nodes: defaultNodes,
       edges: defaultEdges,
-      active: isFirstFlow,
-    });
+      active: options?.active !== undefined ? options.active : isFirstFlow,
+    };
+
+    if (options?.priority !== undefined) payload.priority = options.priority;
+    if (options?.targetWebhookIds !== undefined) payload.targetWebhookIds = options.targetWebhookIds;
+    if (options?.externalWebhookUrls !== undefined) payload.externalWebhookUrls = options.externalWebhookUrls;
+
+    return this.flowModel.create(payload);
   }
 
   async getFlows(workspaceId: string): Promise<FlowDocument[]> {
@@ -81,7 +93,16 @@ export class FlowsService {
   async updateFlow(
     workspaceId: string,
     flowId: string,
-    dto: { name?: string; description?: string; nodes?: any[]; edges?: any[]; active?: boolean; priority?: number },
+    dto: {
+      name?: string;
+      description?: string;
+      nodes?: any[];
+      edges?: any[];
+      active?: boolean;
+      priority?: number;
+      targetWebhookIds?: string[];
+      externalWebhookUrls?: string[];
+    },
   ): Promise<FlowDocument> {
     const flow = await this.getFlowById(workspaceId, flowId);
 
@@ -91,6 +112,8 @@ export class FlowsService {
     if (dto.edges !== undefined) flow.edges = dto.edges;
     if (dto.active !== undefined) flow.active = dto.active;
     if (dto.priority !== undefined) flow.priority = dto.priority;
+    if (dto.targetWebhookIds !== undefined) flow.targetWebhookIds = dto.targetWebhookIds;
+    if (dto.externalWebhookUrls !== undefined) flow.externalWebhookUrls = dto.externalWebhookUrls;
 
     await flow.save();
     return flow;
@@ -106,14 +129,19 @@ export class FlowsService {
   async duplicateFlow(workspaceId: string, flowId: string): Promise<FlowDocument> {
     const sourceFlow = await this.getFlowById(workspaceId, flowId);
 
-    return this.flowModel.create({
+    const payload: Record<string, any> = {
       workspaceId,
       name: `${sourceFlow.name} (Copy)`,
       description: sourceFlow.description,
       nodes: JSON.parse(JSON.stringify(sourceFlow.nodes)),
       edges: JSON.parse(JSON.stringify(sourceFlow.edges)),
       active: false,
-    });
+    };
+    if (sourceFlow.priority !== undefined) payload.priority = sourceFlow.priority;
+    if (sourceFlow.targetWebhookIds?.length) payload.targetWebhookIds = [...sourceFlow.targetWebhookIds];
+    if (sourceFlow.externalWebhookUrls?.length) payload.externalWebhookUrls = [...sourceFlow.externalWebhookUrls];
+
+    return this.flowModel.create(payload);
   }
 
   async deleteFlow(workspaceId: string, flowId: string): Promise<{ deleted: boolean; id: string }> {

@@ -3,9 +3,10 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
-import { ApiKey, ApiKeyDocument } from '../database/schemas/api-key.schema.js';
+import { ApiKey, ApiKeyDocument, API_KEY_SCOPES } from '../database/schemas/api-key.schema.js';
 import { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
+import { extractApiKeyPrefix } from '../common/guards/api-key.guard.js';
 
 @Injectable()
 export class ApiKeysService {
@@ -40,10 +41,19 @@ export class ApiKeysService {
       expiresAt = now;
     }
 
-    const validScopes = ['send', 'read', 'webhook', 'all'];
-    const scopes = dto.scopes && dto.scopes.length > 0
-      ? dto.scopes.filter(s => validScopes.includes(s))
-      : ['send', 'read', 'webhook'];
+    const validScopes: readonly string[] = API_KEY_SCOPES;
+    let scopes: string[];
+    if (dto.scopes && dto.scopes.length > 0) {
+      const invalidScopes = dto.scopes.filter((s) => !validScopes.includes(s));
+      if (invalidScopes.length > 0) {
+        throw new BadRequestException(
+          `Invalid API key scope(s): ${invalidScopes.join(', ')}. Allowed scopes: ${validScopes.join(', ')}`,
+        );
+      }
+      scopes = Array.from(new Set(dto.scopes));
+    } else {
+      scopes = ['send', 'read', 'webhook', 'flows'];
+    }
 
     const apiKeyRecord = await this.apiKeyModel.create({
       workspaceId,
@@ -152,13 +162,7 @@ export class ApiKeysService {
       throw new UnauthorizedException('API Key is missing');
     }
 
-    let prefix = '';
-    if (apiKey.includes('_')) {
-      const parts = apiKey.split('_');
-      prefix = parts.slice(0, 3).join('_');
-    } else {
-      prefix = apiKey.slice(0, 16);
-    }
+    const prefix = extractApiKeyPrefix(apiKey);
 
     const keyRecord = await this.apiKeyModel.findOne({ keyPrefix: prefix });
     if (!keyRecord) {

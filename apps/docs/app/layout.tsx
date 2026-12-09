@@ -27,7 +27,7 @@ export const metadata: Metadata = {
   metadataBase: new URL("https://docs.notifyiq.app"),
   title: {
     template: "%s | NotifyIQ",
-    default: "NotifyIQ | Enterprise WhatsApp Automation & Intelligence Platform",
+    default: "NotifyIQ | Meta WhatsApp Cloud API & AI Automation Platform",
   },
   description:
     "NotifyIQ is an omni-channel messaging and intelligence platform integrating with Meta APIs (WhatsApp Business Platform). Streamline customer engagement, visual flow automations, and AI copilot interactions.",
@@ -41,7 +41,7 @@ export const metadata: Metadata = {
     "NotifyIQ",
     "Aadi IT Services LLP",
   ],
-  authors: [{ name: "Aadi IT Services LLP" }],
+  authors: [{ name: "Aadi IT Services LLP", url: "https://www.aadiitservices.com" }],
   creator: "Aadi IT Services LLP",
   publisher: "Aadi IT Services LLP",
   formatDetection: {
@@ -50,19 +50,28 @@ export const metadata: Metadata = {
     telephone: false,
   },
   openGraph: {
-    title: "NotifyIQ | Enterprise WhatsApp Automation & Intelligence Platform",
+    title: "NotifyIQ | Meta WhatsApp Cloud API & AI Automation Platform",
     description:
       "Enterprise WhatsApp Business API (WABA) intelligence, broadcast campaigns, visual flow automation, and AI-driven customer support.",
     url: "https://docs.notifyiq.app",
     siteName: "NotifyIQ",
     locale: "en_US",
     type: "website",
+    images: [
+      {
+        url: "/logos/NotifyIQ.jpg",
+        width: 1080,
+        height: 1080,
+        alt: "NotifyIQ — Meta WhatsApp Cloud API & AI Automation Platform",
+      },
+    ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "NotifyIQ | Enterprise WhatsApp Automation & Intelligence Platform",
+    title: "NotifyIQ | Meta WhatsApp Cloud API & AI Automation Platform",
     description:
       "Enterprise WhatsApp Business API (WABA) intelligence, broadcast campaigns, visual flow automation, and AI-driven customer support.",
+    images: ["/logos/NotifyIQ.jpg"],
   },
   robots: {
     index: true,
@@ -77,6 +86,7 @@ export const metadata: Metadata = {
     shortcut: "/favicon.ico",
     apple: [
       { url: "/apple-icon.svg", type: "image/svg+xml" },
+      { url: "/logos/NotifyIQ.png" },
     ],
   },
 };

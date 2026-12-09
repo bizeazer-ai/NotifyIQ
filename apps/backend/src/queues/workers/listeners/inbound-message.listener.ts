@@ -175,6 +175,8 @@ export class InboundMessageListener {
           msg.interactive?.list_reply?.title ||
           '[Interactive Message]';
       }
+    } else if (msg.type === 'button') {
+      messageBody = msg.button?.text || msg.button?.payload || '[Button Reply]';
     } else if (msg.type === 'image') {
       messageBody = msg.image?.caption || '[Image]';
       mediaUrl = msg.image?.id ? `/api/messages/media/${msg.image.id}` : null;
@@ -356,6 +358,8 @@ export class InboundMessageListener {
       let buttonId: string | undefined;
       if (msg.type === 'interactive') {
         buttonId = msg.interactive?.button_reply?.id || msg.interactive?.list_reply?.id;
+      } else if (msg.type === 'button') {
+        buttonId = msg.button?.payload || msg.button?.text;
       }
       const interceptedByCampaign = await this.campaignFlowService.handleCampaignInboundInterception(
         workspaceId,
@@ -501,18 +505,34 @@ export class InboundMessageListener {
       if (flowResult.executed) {
         this.logger.log(`[InboundMessage] Flow "${flowResult.flowName}" executed. Actions: ${flowResult.actionsTaken?.join(', ')}`);
 
-        // Dispatch: flow.executed
-        this.dispatcher.dispatchEvent(workspaceId, 'flow.executed', {
+        // Dispatch: flow.executed (respecting flow-level targetWebhookIds / externalWebhookUrls if present)
+        const flowTargetIds = (flowResult as any).targetWebhookIds;
+        const flowExtUrls = (flowResult as any).externalWebhookUrls;
+        const flowEventPayload: Record<string, any> = {
           flowId: flowResult.flowId,
           flowName: flowResult.flowName,
           actionsTaken: flowResult.actionsTaken,
+          ...((flowResult as any).variables ? { variables: (flowResult as any).variables } : {}),
+          ...((flowResult as any).apiResponses ? { apiResponses: (flowResult as any).apiResponses } : {}),
           contact: {
             id: contact._id.toString(),
             phone: contact.phone,
             name: contact.name,
           },
           conversationId: convId,
-        }).catch((err) => this.logger.error(`[InboundMessage] Dispatcher (flow) error: ${err.message}`));
+        };
+        const dispatchPromise =
+          (Array.isArray(flowTargetIds) && flowTargetIds.length > 0) ||
+          (Array.isArray(flowExtUrls) && flowExtUrls.length > 0)
+            ? (this.dispatcher as any).dispatchEvent(workspaceId, 'flow.executed', flowEventPayload, {
+                targetWebhookIds: flowTargetIds,
+                externalWebhookUrls: flowExtUrls,
+                includeSubscribed: true,
+              })
+            : this.dispatcher.dispatchEvent(workspaceId, 'flow.executed', flowEventPayload);
+        dispatchPromise.catch((err: any) =>
+          this.logger.error(`[InboundMessage] Dispatcher (flow) error: ${err.message}`),
+        );
 
         // Dispatch: human.handover if flow included human_handoff action
         const hadHumanHandoff = flowResult.actionsTaken?.some((a) => a.startsWith('human_handoff'));

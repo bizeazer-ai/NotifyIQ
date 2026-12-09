@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsArray } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsArray, IsBoolean, IsNumber } from 'class-validator';
 
 export class CreateFlowDto {
   @IsString()
@@ -16,4 +16,20 @@ export class CreateFlowDto {
   @IsArray()
   @IsOptional()
   edges?: any[];
+
+  @IsBoolean()
+  @IsOptional()
+  active?: boolean;
+
+  @IsNumber()
+  @IsOptional()
+  priority?: number;
+
+  @IsArray()
+  @IsOptional()
+  targetWebhookIds?: string[];
+
+  @IsArray()
+  @IsOptional()
+  externalWebhookUrls?: string[];
 }

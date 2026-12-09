@@ -1,4 +1,5 @@
-import { IsString, IsNotEmpty, IsOptional, IsArray, IsNumber, Min } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsArray, IsNumber, Min, IsIn } from 'class-validator';
+import { API_KEY_SCOPES } from '../../database/schemas/api-key.schema.js';
 
 export class CreateApiKeyDto {
   @IsString()
@@ -6,6 +7,7 @@ export class CreateApiKeyDto {
   name: string;
 
   @IsArray()
+  @IsIn(API_KEY_SCOPES, { each: true })
   @IsOptional()
   scopes?: string[];
 

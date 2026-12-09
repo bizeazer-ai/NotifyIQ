@@ -11,6 +11,7 @@ import {
   Campaign,
   CampaignDocument,
   IFlowStep,
+  IFlowStepApiCall,
   IFlowTransition,
 } from '../database/schemas/campaign.schema.js';
 import {
@@ -21,6 +22,8 @@ import { Contact, ContactDocument } from '../database/schemas/contact.schema.js'
 import { MessagesService } from '../messages/messages.service.js';
 import { SocketGateway } from '../socket/socket.gateway.js';
 import { RedisService } from '../common/services/redis.service.js';
+import { OutboundWebhookDispatcher } from '../outbound-webhooks/outbound-webhook.dispatcher.js';
+import { FlowExecutionEngine } from './flow-execution.engine.js';
 
 @Injectable()
 export class CampaignFlowService {
@@ -39,6 +42,8 @@ export class CampaignFlowService {
     private readonly messagesService: MessagesService,
     private readonly socketGateway: SocketGateway,
     @Optional() private readonly redisService?: RedisService,
+    @Optional() private readonly dispatcher?: OutboundWebhookDispatcher,
+    @Optional() private readonly flowExecutionEngine?: FlowExecutionEngine,
   ) {}
 
   /**
@@ -85,6 +90,7 @@ export class CampaignFlowService {
     campaign: CampaignDocument | any,
     recipientPhone: string,
     recipientName?: string,
+    externalContext?: Record<string, any>,
   ): Promise<CampaignFlowSessionDocument | null> {
     if (!campaign?.flow?.startStepId || !Array.isArray(campaign?.flow?.steps) || campaign.flow.steps.length === 0) {
       this.logger.warn(`[CampaignFlowService] Campaign ${campaign?._id} has no valid flow definition.`);
@@ -114,22 +120,42 @@ export class CampaignFlowService {
       { $set: { status: 'cancelled' } },
     );
 
-    // Resolve template components for the initial step
-    const resolvedComponents = this.resolveFlowComponents(
-      startStep.components || [],
-      recipientName,
-      {},
-      startStep.variableMappings,
-    );
+    const mergedExternalContext: Record<string, any> = {
+      ...(campaign.externalContext && typeof campaign.externalContext === 'object' ? campaign.externalContext : {}),
+      ...(externalContext && typeof externalContext === 'object' ? externalContext : {}),
+    };
+    let apiContext: Record<string, any> = {};
+
+    // Execute external API lookup if configured on the initial step
+    if (startStep.apiCall && (startStep.apiCall.enabled !== false && startStep.apiCall.url)) {
+      const apiRes = await this.executeStepApiCall(workspaceId, campaign, startStep.apiCall, {
+        contactPhone: cleanPhone,
+        contactName: recipientName,
+        collectedAnswers: {},
+        externalContext: mergedExternalContext,
+        apiContext,
+      });
+      if (apiRes.mappedVariables) {
+        apiContext = { ...apiContext, ...apiRes.mappedVariables };
+      }
+      if (apiRes.data !== undefined) {
+        apiContext.status = apiRes.statusCode;
+        apiContext.body = apiRes.data;
+      }
+    }
 
     let wamid = `wamid.mock_flow_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     try {
-      const sentMsg = await this.messagesService.sendTemplateMessage(workspaceId, {
-        to: cleanPhone.startsWith('+') ? cleanPhone : `+${cleanPhone}`,
-        templateName: startStep.templateName,
-        languageCode: startStep.languageCode || campaign.languageCode || 'en_US',
-        components: resolvedComponents,
-      });
+      const sentMsg = await this.dispatchStepMessage(
+        workspaceId,
+        campaign,
+        startStep,
+        cleanPhone,
+        recipientName,
+        {},
+        mergedExternalContext,
+        apiContext,
+      );
 
       if (sentMsg?.waMessageId) {
         wamid = sentMsg.waMessageId;
@@ -141,22 +167,32 @@ export class CampaignFlowService {
       return null;
     }
 
+    const flowId = campaign.flowId
+      ? String(campaign.flowId)
+      : campaign.flow?.sourceFlowId
+        ? String(campaign.flow.sourceFlowId)
+        : undefined;
+
     const session = await this.sessionModel.create({
       campaignId: campaign._id,
+      ...(flowId ? { flowId } : {}),
       workspaceId,
       contactPhone: cleanPhone,
       contactName: recipientName,
       currentStepId: startStep.id,
       status: 'active',
       collectedAnswers: {},
+      externalContext: mergedExternalContext,
+      apiContext,
       stepHistory: [
         {
           stepId: startStep.id,
-          templateName: startStep.templateName,
+          templateName: startStep.templateName || startStep.title || 'flow_step',
           wamid,
           sentAt: new Date(),
         },
       ],
+      webhookDeliveries: [],
       lastActivityAt: new Date(),
       expiresAt,
     });
@@ -165,6 +201,20 @@ export class CampaignFlowService {
       campaignId: campaign._id.toString(),
       contactPhone: cleanPhone,
       stepId: startStep.id,
+    });
+
+    await this.transmitCampaignWebhook(workspaceId, campaign, session, 'campaign.flow_started', {
+      campaignId: String(campaign._id),
+      campaignName: campaign.name,
+      flowId,
+      sessionId: String(session._id),
+      contactPhone: cleanPhone,
+      contactName: recipientName || null,
+      stepId: startStep.id,
+      stepTitle: startStep.title,
+      answers: {},
+      externalContext: mergedExternalContext,
+      apiContext,
     });
 
     this.logger.log(
@@ -361,6 +411,23 @@ export class CampaignFlowService {
       this.logger.error(`[CampaignFlowService] Lead update error: ${leadErr.message}`);
     }
 
+    // Emit step response webhook to subscribed & campaign-targeted apps
+    await this.transmitCampaignWebhook(workspaceId, campaign, session, 'campaign.flow_step', {
+      campaignId: String(campaign._id),
+      campaignName: campaign.name,
+      flowId: session.flowId || (campaign.flowId ? String(campaign.flowId) : null),
+      sessionId: String(session._id),
+      contactPhone: cleanPhone,
+      contactName: session.contactName || null,
+      stepId: currentStep.id,
+      stepTitle: currentStep.title,
+      answer: answerValue,
+      actionTag: matchedTransition?.actionTag || null,
+      answers: session.collectedAnswers,
+      externalContext: session.externalContext || {},
+      apiContext: session.apiContext || {},
+    });
+
     // 5. Next Step determination
     let nextStepId = matchedTransition?.nextStepId;
 
@@ -377,21 +444,40 @@ export class CampaignFlowService {
     if (nextStepId) {
       const nextStep = campaign.flow.steps.find((s: IFlowStep) => s.id === nextStepId);
       if (nextStep) {
-        const resolvedNextComponents = this.resolveFlowComponents(
-          nextStep.components || [],
-          session.contactName,
-          session.collectedAnswers,
-          nextStep.variableMappings,
-        );
+        let updatedApiContext = { ...(session.apiContext || {}) };
+
+        // Execute external API enrichment if configured on next step
+        if (nextStep.apiCall && nextStep.apiCall.enabled !== false && nextStep.apiCall.url) {
+          const apiRes = await this.executeStepApiCall(workspaceId, campaign, nextStep.apiCall, {
+            contactPhone: cleanPhone,
+            contactName: session.contactName,
+            collectedAnswers: session.collectedAnswers,
+            externalContext: session.externalContext || {},
+            apiContext: updatedApiContext,
+            lastAnswer: answerValue,
+          });
+          if (apiRes.mappedVariables) {
+            updatedApiContext = { ...updatedApiContext, ...apiRes.mappedVariables };
+          }
+          if (apiRes.data !== undefined) {
+            updatedApiContext.status = apiRes.statusCode;
+            updatedApiContext.body = apiRes.data;
+          }
+          session.apiContext = updatedApiContext;
+        }
 
         let nextWamid = `wamid.flow_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
         try {
-          const nextSent = await this.messagesService.sendTemplateMessage(workspaceId, {
-            to: cleanPhone.startsWith('+') ? cleanPhone : `+${cleanPhone}`,
-            templateName: nextStep.templateName,
-            languageCode: nextStep.languageCode || campaign.languageCode || 'en_US',
-            components: resolvedNextComponents,
-          });
+          const nextSent = await this.dispatchStepMessage(
+            workspaceId,
+            campaign,
+            nextStep,
+            cleanPhone,
+            session.contactName,
+            session.collectedAnswers,
+            session.externalContext || {},
+            updatedApiContext,
+          );
 
           if (nextSent?.waMessageId) {
             nextWamid = nextSent.waMessageId;
@@ -400,7 +486,7 @@ export class CampaignFlowService {
           session.currentStepId = nextStep.id;
           session.stepHistory.push({
             stepId: nextStep.id,
-            templateName: nextStep.templateName,
+            templateName: nextStep.templateName || nextStep.title || 'flow_step',
             wamid: nextWamid,
             sentAt: new Date(),
           });
@@ -430,6 +516,21 @@ export class CampaignFlowService {
     session.status = 'completed';
     session.lastActivityAt = new Date();
     await session.save();
+
+    await this.transmitCampaignWebhook(workspaceId, campaign, session, 'campaign.flow_completed', {
+      campaignId: String(campaign._id),
+      campaignName: campaign.name,
+      flowId: session.flowId || (campaign.flowId ? String(campaign.flowId) : null),
+      sessionId: String(session._id),
+      contactPhone: cleanPhone,
+      contactName: session.contactName || null,
+      stepId: currentStep.id,
+      answers: session.collectedAnswers,
+      externalContext: session.externalContext || {},
+      apiContext: session.apiContext || {},
+      stepHistory: session.stepHistory,
+      completedAt: new Date().toISOString(),
+    });
 
     await this.campaignModel.findByIdAndUpdate(campaign._id, {
       $inc: { flowCompletedCount: 1, repliedCount: 1 },
@@ -632,15 +733,408 @@ export class CampaignFlowService {
     }
   }
 
+  private getByPath(obj: any, dotPath: string): any {
+    if (!obj || !dotPath) return undefined;
+    return dotPath.split('.').reduce((acc, part) => (acc && acc[part] !== undefined ? acc[part] : undefined), obj);
+  }
+
+  private resolvePlaceholderToken(
+    rawToken: string,
+    contactName?: string,
+    collectedAnswers: Record<string, any> = {},
+    externalContext: Record<string, any> = {},
+    apiContext: Record<string, any> = {},
+    contactPhone?: string,
+  ): string | undefined {
+    const token = rawToken.trim();
+    const answerEntries = Object.entries(collectedAnswers);
+    const lastAnswer = answerEntries.length > 0 ? answerEntries[answerEntries.length - 1][1]?.answer : undefined;
+
+    if (token === 'name' || token === 'contact.name') {
+      return contactName || 'Customer';
+    }
+    if (token === 'phone' || token === 'contact.phone') {
+      return contactPhone || '';
+    }
+    if (token === 'last_answer') {
+      return lastAnswer ? String(lastAnswer).trim() : contactName || 'Customer';
+    }
+    if (token.startsWith('answers.')) {
+      const stepId = token.slice('answers.'.length);
+      if (collectedAnswers[stepId]?.answer !== undefined) {
+        return String(collectedAnswers[stepId].answer).trim();
+      }
+      return lastAnswer ? String(lastAnswer).trim() : contactName || 'Customer';
+    }
+    if (token.startsWith('api.')) {
+      const apiPath = token.slice('api.'.length);
+      const val = this.getByPath(apiContext, apiPath);
+      if (val !== undefined && val !== null) {
+        return typeof val === 'object' ? JSON.stringify(val) : String(val);
+      }
+      return undefined;
+    }
+    if (token.startsWith('vars.') || token.startsWith('trigger.') || token.startsWith('external.')) {
+      const varPath = token.replace(/^(vars|trigger|external)\./, '');
+      const val = this.getByPath(externalContext, varPath);
+      if (val !== undefined && val !== null) {
+        return typeof val === 'object' ? JSON.stringify(val) : String(val);
+      }
+      return undefined;
+    }
+    const directExt = this.getByPath(externalContext, token);
+    if (directExt !== undefined && directExt !== null) {
+      return typeof directExt === 'object' ? JSON.stringify(directExt) : String(directExt);
+    }
+    return undefined;
+  }
+
+  interpolateText(
+    template: string,
+    ctx: {
+      contactName?: string;
+      contactPhone?: string;
+      collectedAnswers?: Record<string, any>;
+      externalContext?: Record<string, any>;
+      apiContext?: Record<string, any>;
+    },
+  ): string {
+    if (!template) return '';
+    return String(template).replace(/\{\{([^}]+)\}\}/g, (_match, inner) => {
+      const resolved = this.resolvePlaceholderToken(
+        inner,
+        ctx.contactName,
+        ctx.collectedAnswers || {},
+        ctx.externalContext || {},
+        ctx.apiContext || {},
+        ctx.contactPhone,
+      );
+      return resolved !== undefined ? resolved : '';
+    });
+  }
+
+  private assertSafeExternalUrl(rawUrl: string): URL {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error(`Invalid URL: ${rawUrl}`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`Unsupported URL protocol: ${parsed.protocol}`);
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      throw new Error(`Blocked private/loopback host in external API URL: ${host}`);
+    }
+    return parsed;
+  }
+
   /**
-   * Resolves template parameters with customer name or previous answers from collectedAnswers
-   * or builds parameters from variableMappings when components is empty.
+   * Executes an external API operation configured on a campaign flow step
+   * (delegates to FlowExecutionEngine.executeApiCallConfig when available, with SSRF-safe fallback).
+   */
+  async executeStepApiCall(
+    workspaceId: string,
+    campaign: CampaignDocument | any,
+    apiCall: IFlowStepApiCall,
+    ctx: {
+      contactPhone: string;
+      contactName?: string;
+      collectedAnswers: Record<string, any>;
+      externalContext: Record<string, any>;
+      apiContext: Record<string, any>;
+      lastAnswer?: string;
+    },
+  ): Promise<{
+    ok: boolean;
+    statusCode: number;
+    data: any;
+    mappedVariables: Record<string, any>;
+    durationMs: number;
+    error?: string;
+  }> {
+    const start = Date.now();
+    const contextVars = {
+      contact: { phone: ctx.contactPhone, name: ctx.contactName || 'Customer' },
+      message: { body: ctx.lastAnswer || '' },
+      answers: Object.fromEntries(
+        Object.entries(ctx.collectedAnswers || {}).map(([k, v]: [string, any]) => [k, v?.answer]),
+      ),
+      vars: ctx.externalContext || {},
+      trigger: ctx.externalContext || {},
+      api: ctx.apiContext || {},
+    };
+
+    try {
+      let result: any;
+      const normalizedApiCall = {
+        ...apiCall,
+        responseMapping: (apiCall as any).responseMapping || apiCall.responseMappings,
+        responseMappings: apiCall.responseMappings || (apiCall as any).responseMapping,
+      };
+      if (
+        this.flowExecutionEngine &&
+        typeof (this.flowExecutionEngine as any).executeApiCallConfig === 'function'
+      ) {
+        result = await (this.flowExecutionEngine as any).executeApiCallConfig(normalizedApiCall, contextVars);
+      } else {
+        const interpolatedUrl = this.interpolateText(apiCall.url, ctx);
+        this.assertSafeExternalUrl(interpolatedUrl);
+
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        if (apiCall.headers && typeof apiCall.headers === 'object') {
+          for (const [k, v] of Object.entries(apiCall.headers)) {
+            headers[k] = this.interpolateText(String(v), ctx);
+          }
+        }
+        if (apiCall.authType === 'bearer' && apiCall.authToken) {
+          headers['Authorization'] = `Bearer ${this.interpolateText(apiCall.authToken, ctx)}`;
+        } else if (apiCall.authType === 'api_key' && apiCall.apiKeyHeader && apiCall.apiKeyValue) {
+          headers[apiCall.apiKeyHeader] = this.interpolateText(apiCall.apiKeyValue, ctx);
+        } else if (apiCall.authType === 'basic' && apiCall.basicUsername !== undefined) {
+          const creds = Buffer.from(
+            `${this.interpolateText(apiCall.basicUsername || '', ctx)}:${this.interpolateText(apiCall.basicPassword || '', ctx)}`,
+          ).toString('base64');
+          headers['Authorization'] = `Basic ${creds}`;
+        }
+
+        const method = (apiCall.method || 'GET').toUpperCase();
+        const fetchInit: RequestInit = {
+          method,
+          headers,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(apiCall.timeoutMs || 8000),
+        };
+        if (!['GET', 'HEAD'].includes(method) && apiCall.body !== undefined) {
+          headers['Content-Type'] = headers['Content-Type'] || 'application/json';
+          const bodyStr =
+            typeof apiCall.body === 'string'
+              ? this.interpolateText(apiCall.body, ctx)
+              : this.interpolateText(JSON.stringify(apiCall.body), ctx);
+          fetchInit.body = bodyStr;
+        }
+
+        const res = await fetch(interpolatedUrl, fetchInit);
+        const rawText = await res.text();
+        let parsedData: any = rawText;
+        try {
+          parsedData = JSON.parse(rawText);
+        } catch {
+          // keep text
+        }
+
+        const mappedVariables: Record<string, any> = {};
+        const mappingSpec = apiCall.responseMappings || (apiCall as any).responseMapping;
+        if (mappingSpec && typeof mappingSpec === 'object' && parsedData && typeof parsedData === 'object') {
+          for (const [varName, jsonPath] of Object.entries(mappingSpec)) {
+            const cleanedPath = String(jsonPath).replace(/^\$\.?/, '');
+            const val = this.getByPath(parsedData, cleanedPath);
+            if (val !== undefined) {
+              mappedVariables[varName] = val;
+            }
+          }
+        }
+
+        result = {
+          ok: res.ok,
+          statusCode: res.status,
+          data: parsedData,
+          mappedVariables,
+          durationMs: Date.now() - start,
+        };
+      }
+
+      if (this.dispatcher) {
+        await this.transmitCampaignWebhook(workspaceId, campaign, null, 'flow.api_completed', {
+          campaignId: String(campaign._id),
+          flowId: campaign.flowId ? String(campaign.flowId) : campaign.flow?.sourceFlowId || null,
+          contactPhone: ctx.contactPhone,
+          statusCode: result.statusCode,
+          ok: result.ok,
+          mappedVariables: result.mappedVariables || {},
+          durationMs: result.durationMs ?? Date.now() - start,
+        });
+      }
+
+      return result;
+    } catch (err: any) {
+      this.logger.warn(`[CampaignFlowService] Step API call failed: ${err.message}`);
+      return {
+        ok: false,
+        statusCode: 0,
+        data: null,
+        mappedVariables: {},
+        durationMs: Date.now() - start,
+        error: err.message,
+      };
+    }
+  }
+
+  private async dispatchStepMessage(
+    workspaceId: string,
+    campaign: CampaignDocument | any,
+    step: IFlowStep,
+    cleanPhone: string,
+    contactName?: string,
+    collectedAnswers: Record<string, any> = {},
+    externalContext: Record<string, any> = {},
+    apiContext: Record<string, any> = {},
+  ): Promise<any> {
+    const toPhone = cleanPhone.startsWith('+') ? cleanPhone : `+${cleanPhone}`;
+    const useTextMessage =
+      step.messageType === 'text' || (!step.templateName && Boolean(step.messageText));
+
+    if (useTextMessage) {
+      const rawText = step.messageText || step.title || 'Thank you for your response.';
+      const resolvedBody = this.interpolateText(rawText, {
+        contactName,
+        contactPhone: toPhone,
+        collectedAnswers,
+        externalContext,
+        apiContext,
+      });
+      return this.messagesService.sendTextMessage(workspaceId, {
+        to: toPhone,
+        body: resolvedBody || step.title,
+      });
+    }
+
+    const templateName = step.templateName || campaign.templateName;
+    const resolvedComponents = this.resolveFlowComponents(
+      step.components || [],
+      contactName,
+      collectedAnswers,
+      step.variableMappings,
+      externalContext,
+      apiContext,
+      toPhone,
+    );
+
+    return this.messagesService.sendTemplateMessage(workspaceId, {
+      to: toPhone,
+      templateName,
+      languageCode: step.languageCode || campaign.languageCode || 'en_US',
+      components: resolvedComponents,
+    });
+  }
+
+  private async transmitCampaignWebhook(
+    workspaceId: string,
+    campaign: CampaignDocument | any,
+    session: CampaignFlowSessionDocument | null,
+    event: 'campaign.flow_started' | 'campaign.flow_step' | 'campaign.flow_completed' | 'flow.api_completed',
+    payload: Record<string, any>,
+  ): Promise<void> {
+    if (!this.dispatcher) return;
+
+    const targetWebhookIdSet = new Set<string>([
+      ...(Array.isArray(campaign?.targetWebhookIds) ? campaign.targetWebhookIds : []),
+      ...(Array.isArray(campaign?.flow?.targetWebhookIds) ? campaign.flow.targetWebhookIds : []),
+    ]);
+    const externalUrlSet = new Set<string>([
+      ...(Array.isArray(campaign?.externalWebhookUrls) ? campaign.externalWebhookUrls : []),
+      ...(Array.isArray(campaign?.flow?.externalWebhookUrls) ? campaign.flow.externalWebhookUrls : []),
+    ]);
+    if (Array.isArray(campaign?.webhookTargets)) {
+      for (const wt of campaign.webhookTargets) {
+        if (!wt) continue;
+        const allowed =
+          !Array.isArray(wt.events) || wt.events.length === 0 || wt.events.includes('*') || wt.events.includes(event);
+        if (!allowed) continue;
+        if (wt.id) targetWebhookIdSet.add(wt.id);
+        if (wt.url) externalUrlSet.add(wt.url);
+      }
+    }
+
+    const targetWebhookIds = Array.from(targetWebhookIdSet).filter(Boolean);
+    const externalWebhookUrls = Array.from(externalUrlSet).filter(Boolean);
+
+    try {
+      const dispatchRes: any = await (this.dispatcher as any).dispatchEvent(
+        workspaceId,
+        event as any,
+        payload,
+        {
+          ...(targetWebhookIds.length > 0 ? { targetWebhookIds } : {}),
+          ...(externalWebhookUrls.length > 0 ? { externalWebhookUrls } : {}),
+          includeSubscribed: true,
+        },
+      );
+
+      const deliveries: any[] = Array.isArray(dispatchRes?.deliveries) ? dispatchRes.deliveries : [];
+      if (deliveries.length > 0 && session) {
+        const existing = Array.isArray(session.webhookDeliveries) ? session.webhookDeliveries : [];
+        const newEntries = deliveries.map((d) => ({
+          event,
+          target: d.url || d.webhookId || 'webhook',
+          webhookId: d.webhookId,
+          status: d.status || 'success',
+          statusCode: d.statusCode ?? null,
+          error: d.error ?? null,
+          at: new Date(),
+        }));
+        session.webhookDeliveries = [...existing, ...newEntries].slice(-50);
+        await session.save().catch(() => {});
+      }
+
+      if (campaign?._id && (deliveries.length > 0 || dispatchRes?.deliveredCount || dispatchRes?.failedCount)) {
+        const totalSuccess = dispatchRes?.deliveredCount ?? deliveries.filter((d) => d.status === 'success').length;
+        const totalFailed = dispatchRes?.failedCount ?? deliveries.filter((d) => d.status === 'failed').length;
+        const totalDispatched = totalSuccess + totalFailed;
+        if (totalDispatched > 0) {
+          await this.campaignModel
+            .findByIdAndUpdate(campaign._id, {
+              $inc: {
+                'webhookDeliverySummary.totalDispatched': totalDispatched,
+                'webhookDeliverySummary.totalSuccess': totalSuccess,
+                'webhookDeliverySummary.totalFailed': totalFailed,
+              },
+              $set: {
+                'webhookDeliverySummary.lastEvent': event,
+                'webhookDeliverySummary.lastDispatchedAt': new Date(),
+              },
+            })
+            .catch(() => {});
+        }
+      }
+
+      this.socketGateway.emitToWorkspace(workspaceId, 'campaign:webhook_delivery', {
+        campaignId: String(campaign?._id || ''),
+        sessionId: session ? String(session._id) : null,
+        event,
+        deliveredCount: dispatchRes?.deliveredCount ?? 0,
+        failedCount: dispatchRes?.failedCount ?? 0,
+      });
+    } catch (err: any) {
+      this.logger.warn(`[CampaignFlowService] Webhook transmission error (${event}): ${err.message}`);
+    }
+  }
+
+  /**
+   * Resolves template parameters with customer name, previous answers, external trigger variables,
+   * or fetched API fields, or builds parameters from variableMappings when components is empty.
    */
   resolveFlowComponents(
     components: any[] = [],
     contactName?: string,
     collectedAnswers: Record<string, any> = {},
     variableMappings?: Record<string, any>,
+    externalContext: Record<string, any> = {},
+    apiContext: Record<string, any> = {},
+    contactPhone?: string,
   ): any[] {
     const answerEntries = Object.entries(collectedAnswers);
     const lastAnswer = answerEntries.length > 0 ? answerEntries[answerEntries.length - 1][1]?.answer : undefined;
@@ -653,6 +1147,7 @@ export class CampaignFlowService {
             if (param?.type === 'text') {
               let textVal = String(param.text || '').trim();
 
+              const matchAnyPlaceholder = textVal.match(/^\{\{([^}]+)\}\}$/);
               const matchAnswerKey = textVal.match(/\{\{answers\.([a-zA-Z0-9_-]+)\}\}/);
               if (matchAnswerKey && matchAnswerKey[1]) {
                 const stepId = matchAnswerKey[1];
@@ -665,8 +1160,26 @@ export class CampaignFlowService {
                 }
               } else if (textVal === '{{name}}' || textVal === '{{contact.name}}') {
                 textVal = contactName || 'Customer';
+              } else if (matchAnyPlaceholder && matchAnyPlaceholder[1]) {
+                const resolved = this.resolvePlaceholderToken(
+                  matchAnyPlaceholder[1],
+                  contactName,
+                  collectedAnswers,
+                  externalContext,
+                  apiContext,
+                  contactPhone,
+                );
+                textVal = resolved !== undefined ? resolved : contactName || 'Customer';
               } else if (textVal.includes('{{answers') || textVal === '{{last_answer}}' || textVal === '') {
                 textVal = lastAnswer ? String(lastAnswer).trim() : contactName || 'Customer';
+              } else if (textVal.includes('{{')) {
+                textVal = this.interpolateText(textVal, {
+                  contactName,
+                  contactPhone,
+                  collectedAnswers,
+                  externalContext,
+                  apiContext,
+                });
               } else if (idx === 0 && (!textVal || textVal.toLowerCase().includes('default'))) {
                 textVal = contactName || 'Customer';
               }
@@ -697,6 +1210,7 @@ export class CampaignFlowService {
         let textVal = rawVal;
 
         const matchAnswerKey = rawVal.match(/\{\{answers\.([a-zA-Z0-9_-]+)\}\}/);
+        const matchAnyPlaceholder = rawVal.match(/^\{\{([^}]+)\}\}$/);
         if (matchAnswerKey && matchAnswerKey[1]) {
           const stepId = matchAnswerKey[1];
           textVal = collectedAnswers[stepId]?.answer || lastAnswer || contactName || 'Customer';
@@ -704,6 +1218,24 @@ export class CampaignFlowService {
           textVal = contactName || 'Customer';
         } else if (rawVal === '{{last_answer}}') {
           textVal = lastAnswer || contactName || 'Customer';
+        } else if (matchAnyPlaceholder && matchAnyPlaceholder[1]) {
+          const resolved = this.resolvePlaceholderToken(
+            matchAnyPlaceholder[1],
+            contactName,
+            collectedAnswers,
+            externalContext,
+            apiContext,
+            contactPhone,
+          );
+          textVal = resolved !== undefined ? resolved : contactName || 'Customer';
+        } else if (rawVal.includes('{{')) {
+          textVal = this.interpolateText(rawVal, {
+            contactName,
+            contactPhone,
+            collectedAnswers,
+            externalContext,
+            apiContext,
+          });
         }
 
         textVal = String(textVal).replace(/[{}]/g, '').trim() || contactName || 'Customer';

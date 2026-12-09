@@ -1,4 +1,5 @@
-import React, { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { apiClient } from '../../lib/api/apiClient';
 import { Icon } from '../../components/ui/Icon';
 import { ErrorAlert } from '../../components/ui/ErrorAlert';
@@ -29,6 +30,7 @@ export default function CreateCampaignModal({
   templates,
   contacts,
 }: CreateCampaignModalProps) {
+  const navigate = useNavigate();
   const [campaignName, setCampaignName] = useState('');
   const [campaignMode, setCampaignMode] = useState<'broadcast' | 'conversational_flow'>('conversational_flow');
   const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
@@ -36,16 +38,19 @@ export default function CreateCampaignModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const defaultTemplateName = templates[0]?.name || '';
+  const defaultLanguage = templates[0]?.language || 'en_US';
+
   // Standard broadcast state
-  const [broadcastTemplate, setBroadcastTemplate] = useState(templates[0]?.name || '');
+  const [broadcastTemplate, setBroadcastTemplate] = useState(defaultTemplateName);
 
   // Conversational Flow Multi-Step Drafts
   const [steps, setSteps] = useState<FlowStepDraft[]>([
     {
       id: 'step_1_welcome',
       title: 'Step 1: Introduction & Interest Check',
-      templateName: templates[0]?.name || '',
-      languageCode: 'en',
+      templateName: defaultTemplateName,
+      languageCode: defaultLanguage,
       conditionType: 'button_click',
       matchValue: 'Wholesale',
       actionTag: 'Wholesale Lead',
@@ -53,13 +58,27 @@ export default function CreateCampaignModal({
     {
       id: 'step_2_details',
       title: 'Step 2: Budget & Requirements',
-      templateName: templates[0]?.name || '',
-      languageCode: 'en',
+      templateName: defaultTemplateName,
+      languageCode: defaultLanguage,
       conditionType: 'any_reply',
       matchValue: '',
       actionTag: 'Qualified',
     },
   ]);
+
+  useEffect(() => {
+    if (templates.length > 0) {
+      const first = templates[0];
+      setBroadcastTemplate((prev: string) => prev || first.name);
+      setSteps((prev) =>
+        prev.map((s) =>
+          s.templateName
+            ? s
+            : { ...s, templateName: first.name, languageCode: first.language || 'en_US' },
+        ),
+      );
+    }
+  }, [templates]);
 
   if (!isOpen) return null;
 
@@ -70,8 +89,8 @@ export default function CreateCampaignModal({
       {
         id: `step_${nextIndex}_question`,
         title: `Step ${nextIndex}: Follow-up Question`,
-        templateName: templates[0]?.name || '',
-        languageCode: 'en',
+        templateName: defaultTemplateName,
+        languageCode: defaultLanguage,
         conditionType: 'any_reply',
         matchValue: '',
         actionTag: '',
@@ -89,7 +108,16 @@ export default function CreateCampaignModal({
 
   const handleStepChange = (index: number, field: keyof FlowStepDraft, value: string) => {
     const updated = [...steps];
-    (updated[index] as any)[field] = value;
+    if (field === 'templateName') {
+      const matched = templates.find((t) => t.name === value);
+      updated[index] = {
+        ...updated[index],
+        templateName: value,
+        languageCode: matched?.language || updated[index].languageCode || 'en_US',
+      };
+    } else {
+      (updated[index] as any)[field] = value;
+    }
     setSteps(updated);
   };
 
@@ -99,6 +127,11 @@ export default function CreateCampaignModal({
     } else {
       setSelectedContactIds(contacts.map((c) => c._id));
     }
+  };
+
+  const handleOpenFullStudio = () => {
+    onClose();
+    navigate('/campaigns/create');
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -118,25 +151,28 @@ export default function CreateCampaignModal({
 
     try {
       if (campaignMode === 'conversational_flow') {
-        // Construct flow payload
         const flowSteps = steps.map((s, idx) => ({
           id: s.id,
           title: s.title,
-          templateName: s.templateName,
-          languageCode: s.languageCode,
+          messageType: 'template',
+          templateName: s.templateName || defaultTemplateName || 'welcome_and_qualification',
+          languageCode: s.languageCode || 'en_US',
           transitions: [
             {
+              id: `trans_${s.id}`,
               conditionType: s.conditionType,
-              matchValue: s.matchValue || undefined,
-              nextStepId: idx + 1 < steps.length ? steps[idx + 1]!.id : undefined,
-              actionTag: s.actionTag || undefined,
+              ...(s.matchValue?.trim() ? { matchValue: s.matchValue.trim() } : {}),
+              nextStepId: idx + 1 < steps.length ? steps[idx + 1]!.id : null,
+              ...(s.actionTag?.trim() ? { actionTag: s.actionTag.trim() } : {}),
             },
           ],
         }));
 
-        await apiClient.post('/api/campaign-flows/create', {
+        await apiClient.post('/api/messages/campaigns/launch', {
           name: campaignName.trim(),
           campaignMode: 'conversational_flow',
+          templateName: flowSteps[0]?.templateName || defaultTemplateName || 'welcome_and_qualification',
+          languageCode: flowSteps[0]?.languageCode || 'en_US',
           contactIds: selectedContactIds,
           flow: {
             startStepId: steps[0]?.id || 'step_1_welcome',
@@ -147,10 +183,17 @@ export default function CreateCampaignModal({
 
         toast.success(`Conversational flow "${campaignName}" launched for ${selectedContactIds.length} recipients!`);
       } else {
-        // Standard broadcast
+        const selectedTpl = templates.find((t) => t.name === broadcastTemplate);
+        if (!broadcastTemplate) {
+          setError('Please select a WhatsApp broadcast template.');
+          setSubmitting(false);
+          return;
+        }
         await apiClient.post('/api/messages/campaigns/launch', {
           name: campaignName.trim(),
+          campaignMode: 'broadcast',
           templateName: broadcastTemplate,
+          languageCode: selectedTpl?.language || 'en_US',
           contactIds: selectedContactIds,
         });
 
@@ -160,7 +203,7 @@ export default function CreateCampaignModal({
       onSuccess();
       onClose();
     } catch (err: any) {
-      setError(err?.message || 'Failed to create campaign. Please check inputs.');
+      setError(err?.message || 'Failed to launch campaign. Please check inputs.');
     } finally {
       setSubmitting(false);
     }
@@ -171,17 +214,59 @@ export default function CreateCampaignModal({
       <div
         className="modal-content"
         onClick={(e) => e.stopPropagation()}
-        style={{ maxWidth: '720px', width: '100%', borderRadius: '16px', padding: '28px', maxHeight: '90vh', overflowY: 'auto' }}
+        style={{
+          maxWidth: '720px',
+          width: '100%',
+          borderRadius: '16px',
+          padding: '28px',
+          maxHeight: '90vh',
+          overflowY: 'auto',
+          backgroundColor: 'var(--color-surface)',
+          color: 'var(--color-foreground)',
+          border: '1px solid var(--color-border)',
+        }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800 }}>Create WhatsApp Campaign</h2>
+            <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: 'var(--color-foreground)' }}>
+              Quick Launch WhatsApp Campaign
+            </h2>
             <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--color-foreground-muted)' }}>
-              Choose between an interactive multi-step questionnaire flow or a standard template broadcast.
+              Launch an interactive questionnaire or template broadcast, or open the Full Campaign Studio for API lookups &amp; multi-app webhooks.
             </p>
           </div>
-          <button className="btn btn-ghost btn-sm" onClick={onClose} disabled={submitting}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} disabled={submitting} aria-label="Close modal">
             <Icon name="close" size={18} />
+          </button>
+        </div>
+
+        {/* Handoff Banner to Full Campaign Studio */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            flexWrap: 'wrap',
+            padding: '10px 14px',
+            borderRadius: '10px',
+            marginBottom: '18px',
+            backgroundColor: 'var(--color-primary-muted)',
+            border: '1px solid var(--color-border)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: 'var(--color-foreground-secondary)' }}>
+            <Icon name="sparkles" size={15} style={{ color: 'var(--color-primary)' }} />
+            <span>Need Starter Recipes, Visual Flow import, live API testing, or Multi-App Webhooks?</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={handleOpenFullStudio}
+            style={{ fontSize: '12px', fontWeight: 700, whiteSpace: 'nowrap' }}
+          >
+            <span>Open Full Studio</span>
+            <Icon name="arrow-right" size={13} />
           </button>
         </div>
 
@@ -190,7 +275,7 @@ export default function CreateCampaignModal({
         <form onSubmit={handleSubmit}>
           {/* Campaign Name */}
           <div style={{ marginBottom: '18px' }}>
-            <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, marginBottom: '6px' }}>
+            <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, marginBottom: '6px', color: 'var(--color-foreground)' }}>
               Campaign Name *
             </label>
             <input
@@ -207,49 +292,53 @@ export default function CreateCampaignModal({
 
           {/* Mode Selector */}
           <div style={{ marginBottom: '22px' }}>
-            <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, marginBottom: '8px' }}>
+            <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, marginBottom: '8px', color: 'var(--color-foreground)' }}>
               Select Campaign Mode
             </label>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-              <div
+              <button
+                type="button"
                 onClick={() => setCampaignMode('conversational_flow')}
                 style={{
                   padding: '14px 16px',
                   borderRadius: '10px',
                   border: `2px solid ${campaignMode === 'conversational_flow' ? 'var(--color-primary)' : 'var(--color-border)'}`,
-                  backgroundColor: campaignMode === 'conversational_flow' ? 'rgba(37, 99, 235, 0.05)' : 'transparent',
+                  backgroundColor: campaignMode === 'conversational_flow' ? 'var(--color-primary-muted)' : 'var(--color-surface-secondary)',
                   cursor: 'pointer',
+                  textAlign: 'left',
                   transition: 'all 0.15s ease',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '14px', color: 'var(--color-primary)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '14px', color: campaignMode === 'conversational_flow' ? 'var(--color-primary)' : 'var(--color-foreground)' }}>
                   <Icon name="fork" size={16} />
                   <span>Conversational Flow</span>
                 </div>
                 <div style={{ fontSize: '12px', color: 'var(--color-foreground-secondary)', marginTop: '4px' }}>
                   Multi-step questionnaire with dynamic reply transitions and CRM lead categorization.
                 </div>
-              </div>
+              </button>
 
-              <div
+              <button
+                type="button"
                 onClick={() => setCampaignMode('broadcast')}
                 style={{
                   padding: '14px 16px',
                   borderRadius: '10px',
                   border: `2px solid ${campaignMode === 'broadcast' ? 'var(--color-primary)' : 'var(--color-border)'}`,
-                  backgroundColor: campaignMode === 'broadcast' ? 'rgba(37, 99, 235, 0.05)' : 'transparent',
+                  backgroundColor: campaignMode === 'broadcast' ? 'var(--color-primary-muted)' : 'var(--color-surface-secondary)',
                   cursor: 'pointer',
+                  textAlign: 'left',
                   transition: 'all 0.15s ease',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '14px', color: 'var(--color-foreground)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '14px', color: campaignMode === 'broadcast' ? 'var(--color-primary)' : 'var(--color-foreground)' }}>
                   <Icon name="plane" size={16} />
                   <span>Standard Broadcast</span>
                 </div>
                 <div style={{ fontSize: '12px', color: 'var(--color-foreground-secondary)', marginTop: '4px' }}>
                   One-time HSM template message dispatched to an audience list.
                 </div>
-              </div>
+              </button>
             </div>
           </div>
 
@@ -257,7 +346,7 @@ export default function CreateCampaignModal({
           {campaignMode === 'conversational_flow' ? (
             <div style={{ marginBottom: '22px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
-                <span style={{ fontSize: '13px', fontWeight: 700 }}>
+                <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--color-foreground)' }}>
                   Questionnaire Steps Sequence ({steps.length})
                 </span>
                 <button
@@ -301,7 +390,7 @@ export default function CreateCampaignModal({
 
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '8px' }}>
                       <div>
-                        <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--color-foreground-muted)' }}>
+                        <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--color-foreground-muted)', marginBottom: '4px' }}>
                           Step Template
                         </label>
                         <select
@@ -310,22 +399,26 @@ export default function CreateCampaignModal({
                           onChange={(e) => handleStepChange(idx, 'templateName', e.target.value)}
                           style={{ height: '34px', fontSize: '12px', width: '100%' }}
                         >
-                          {templates.map((t) => (
-                            <option key={t.name} value={t.name}>
-                              {t.name} ({t.language || 'en'})
-                            </option>
-                          ))}
+                          {templates.length === 0 ? (
+                            <option value="">Default starter template</option>
+                          ) : (
+                            templates.map((t) => (
+                              <option key={t.name} value={t.name}>
+                                {t.name} ({t.language || 'en'})
+                              </option>
+                            ))
+                          )}
                         </select>
                       </div>
 
                       <div>
-                        <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--color-foreground-muted)' }}>
+                        <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--color-foreground-muted)', marginBottom: '4px' }}>
                           Transition Trigger
                         </label>
                         <select
                           className="input"
                           value={step.conditionType}
-                          onChange={(e) => handleStepChange(idx, 'conditionType', e.target.value as any)}
+                          onChange={(e) => handleStepChange(idx, 'conditionType', e.target.value)}
                           style={{ height: '34px', fontSize: '12px', width: '100%' }}
                         >
                           <option value="button_click">Button Click (Payload Match)</option>
@@ -336,10 +429,10 @@ export default function CreateCampaignModal({
                       </div>
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: step.conditionType !== 'any_reply' && step.conditionType !== 'default' ? '1fr 1fr' : '1fr', gap: '10px' }}>
                       {step.conditionType !== 'any_reply' && step.conditionType !== 'default' && (
                         <div>
-                          <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--color-foreground-muted)' }}>
+                          <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--color-foreground-muted)', marginBottom: '4px' }}>
                             Expected Match Text
                           </label>
                           <input
@@ -354,7 +447,7 @@ export default function CreateCampaignModal({
                       )}
 
                       <div>
-                        <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--color-foreground-muted)' }}>
+                        <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, color: 'var(--color-foreground-muted)', marginBottom: '4px' }}>
                           Apply Lead Status Tag
                         </label>
                         <input
@@ -388,7 +481,7 @@ export default function CreateCampaignModal({
             </div>
           ) : (
             <div style={{ marginBottom: '22px' }}>
-              <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, marginBottom: '6px' }}>
+              <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, marginBottom: '6px', color: 'var(--color-foreground)' }}>
                 Broadcast WhatsApp Template
               </label>
               <select
@@ -397,11 +490,15 @@ export default function CreateCampaignModal({
                 onChange={(e) => setBroadcastTemplate(e.target.value)}
                 style={{ width: '100%', height: '40px' }}
               >
-                {templates.map((t) => (
-                  <option key={t.name} value={t.name}>
-                    {t.name} ({t.language || 'en'})
-                  </option>
-                ))}
+                {templates.length === 0 ? (
+                  <option value="">No templates found</option>
+                ) : (
+                  templates.map((t) => (
+                    <option key={t.name} value={t.name}>
+                      {t.name} ({t.language || 'en'})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
           )}
@@ -409,7 +506,7 @@ export default function CreateCampaignModal({
           {/* Contact Audience Selection */}
           <div style={{ marginBottom: '24px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <label style={{ fontSize: '13px', fontWeight: 700 }}>
+              <label style={{ fontSize: '13px', fontWeight: 700, color: 'var(--color-foreground)' }}>
                 Target Recipients ({selectedContactIds.length} of {contacts.length} Selected)
               </label>
               <button
@@ -418,7 +515,7 @@ export default function CreateCampaignModal({
                 onClick={handleSelectAllContacts}
                 style={{ fontSize: '12px', padding: '2px 8px' }}
               >
-                {selectedContactIds.length === contacts.length ? 'Deselect All' : 'Select All Eligible'}
+                {selectedContactIds.length === contacts.length && contacts.length > 0 ? 'Deselect All' : 'Select All Eligible'}
               </button>
             </div>
 
@@ -432,6 +529,7 @@ export default function CreateCampaignModal({
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '6px',
+                backgroundColor: 'var(--color-surface-secondary)',
               }}
             >
               {contacts.length === 0 ? (
@@ -450,6 +548,7 @@ export default function CreateCampaignModal({
                         gap: '8px',
                         fontSize: '13px',
                         cursor: 'pointer',
+                        color: 'var(--color-foreground)',
                       }}
                     >
                       <input
@@ -483,7 +582,7 @@ export default function CreateCampaignModal({
               disabled={submitting || selectedContactIds.length === 0}
               style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
             >
-              {submitting && <Icon name="spinner" size={14} className="animate-spin" />}
+              {submitting && <Icon name="spinner" size={14} className="spin" />}
               <span>{submitting ? 'Launching...' : 'Launch Campaign'}</span>
             </button>
           </div>

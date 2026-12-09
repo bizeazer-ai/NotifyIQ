@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { apiClient } from '../../lib/api/apiClient';
 import { Icon } from '../../components/ui/Icon';
 import { LoadingState } from '../../components/ui/LoadingState';
@@ -82,6 +83,30 @@ const EVENT_METADATA: Record<string, { label: string; group: string; desc: strin
     desc: 'Triggered when Meta changes a WhatsApp Flow status (PUBLISHED, THROTTLED, BLOCKED).',
     color: '#0EA5E9',
   },
+  'flow.api_completed': {
+    label: 'Flow API Call Completed',
+    group: 'AI & Automation',
+    desc: 'Triggered when an api_call or http_request node/step completes an external HTTP lookup.',
+    color: '#0EA5E9',
+  },
+  'campaign.flow_started': {
+    label: 'Campaign Flow Started',
+    group: 'Campaign Flows',
+    desc: 'Triggered when a contact enters a conversational campaign flow or linked visual flow.',
+    color: '#6366F1',
+  },
+  'campaign.flow_step': {
+    label: 'Campaign Flow Step',
+    group: 'Campaign Flows',
+    desc: 'Triggered when a contact replies and advances to the next step with collected answers.',
+    color: '#8B5CF6',
+  },
+  'campaign.flow_completed': {
+    label: 'Campaign Flow Completed',
+    group: 'Campaign Flows',
+    desc: 'Triggered when a contact finishes a campaign flow with full collected answers & API context.',
+    color: '#10B981',
+  },
   'lead.status_changed': {
     label: 'Lead Status Changed',
     group: 'CRM & Contacts',
@@ -148,6 +173,11 @@ export default function WebhooksPage() {
 
   // Verification code tab
   const [activeCodeTab, setActiveCodeTab] = useState<'node' | 'python'>('node');
+
+  // Filter & Search states for Multi-App Webhook directory
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused' | 'degraded'>('all');
+  const [eventGroupFilter, setEventGroupFilter] = useState<string>('all');
 
   const fetchInitialData = async () => {
     setLoading(true);
@@ -401,6 +431,39 @@ export default function WebhooksPage() {
   const activeCount = webhooks.filter((w) => w.isActive).length;
   const failingCount = webhooks.filter((w) => w.failureCount > 0).length;
 
+  const eventGroups = Array.from(new Set(Object.values(EVENT_METADATA).map((m) => m.group)));
+
+  const filteredWebhooks = webhooks.filter((wh) => {
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      wh.description.toLowerCase().includes(q) ||
+      wh.url.toLowerCase().includes(q) ||
+      (wh._id || wh.id || '').toLowerCase().includes(q);
+    const matchesStatus =
+      statusFilter === 'all' ||
+      (statusFilter === 'active' && wh.isActive) ||
+      (statusFilter === 'paused' && !wh.isActive) ||
+      (statusFilter === 'degraded' && wh.failureCount > 0);
+    const matchesGroup =
+      eventGroupFilter === 'all' ||
+      wh.events.includes('*') ||
+      wh.events.some((ev) => EVENT_METADATA[ev]?.group === eventGroupFilter);
+    return matchesSearch && matchesStatus && matchesGroup;
+  });
+
+  const handleSelectEventGroupPreset = (group: string) => {
+    const groupEvents = Object.entries(EVENT_METADATA)
+      .filter(([, meta]) => meta.group === group)
+      .map(([ev]) => ev);
+    const merged = Array.from(new Set([...(formData.allEvents ? [] : formData.events.filter((e) => e !== '*')), ...groupEvents]));
+    setFormData({
+      ...formData,
+      allEvents: false,
+      events: merged.length > 0 ? merged : ['*'],
+    });
+  };
+
   return (
     <div className="page-container" style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box', paddingBottom: '60px' }}>
       {/* Header */}
@@ -506,6 +569,38 @@ export default function WebhooksPage() {
         </div>
       </div>
 
+      {/* Multi-App Fan-Out Architecture Clarity Banner */}
+      <div
+        className="card"
+        style={{
+          padding: '14px 18px',
+          borderRadius: '12px',
+          border: '1px solid var(--color-border)',
+          backgroundColor: 'var(--color-primary-muted)',
+          marginBottom: '20px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '12px',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: '260px' }}>
+          <Icon name="fork" size={18} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
+          <div style={{ fontSize: '13px', color: 'var(--color-foreground)' }}>
+            <strong>Multi-App Webhook Routing:</strong> Attach one or multiple registered endpoints directly inside{' '}
+            <Link to="/campaigns/create" style={{ color: 'var(--color-primary)', fontWeight: 700, textDecoration: 'underline' }}>
+              Create Campaign
+            </Link>{' '}
+            or{' '}
+            <Link to="/flows" style={{ color: 'var(--color-primary)', fontWeight: 700, textDecoration: 'underline' }}>
+              Visual Flow Builder
+            </Link>{' '}
+            via <code>targetWebhookIds</code> to stream <code>campaign.flow_*</code> and <code>flow.api_completed</code> payloads simultaneously.
+          </div>
+        </div>
+      </div>
+
       {/* Global Alert / Test Delivery Feedback */}
       {testResult && (
         <div
@@ -513,8 +608,8 @@ export default function WebhooksPage() {
             padding: '16px 20px',
             borderRadius: '10px',
             marginBottom: '24px',
-            backgroundColor: testResult.success ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-            border: `1px solid ${testResult.success ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
+            backgroundColor: testResult.success ? 'var(--color-success-muted)' : 'var(--color-error-muted)',
+            border: `1px solid ${testResult.success ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.35)'}`,
             display: 'flex',
             alignItems: 'flex-start',
             justifyContent: 'space-between',
@@ -528,7 +623,7 @@ export default function WebhooksPage() {
                 width: '32px',
                 height: '32px',
                 borderRadius: '50%',
-                backgroundColor: testResult.success ? '#10B981' : '#EF4444',
+                backgroundColor: testResult.success ? 'var(--color-success)' : 'var(--color-error)',
                 color: '#FFF',
                 display: 'flex',
                 alignItems: 'center',
@@ -538,7 +633,7 @@ export default function WebhooksPage() {
               <Icon name={testResult.success ? 'check' : 'close'} size={16} />
             </div>
             <div>
-              <div style={{ fontWeight: 700, fontSize: '14px', color: testResult.success ? '#065F46' : '#991B1B' }}>
+              <div style={{ fontWeight: 700, fontSize: '14px', color: testResult.success ? 'var(--color-success)' : 'var(--color-error)' }}>
                 {testResult.success ? 'Webhook Ping Delivered Successfully' : 'Webhook Ping Delivery Failed'}
               </div>
               <div style={{ fontSize: '13px', color: 'var(--color-foreground-secondary)', marginTop: '2px' }}>
@@ -555,11 +650,85 @@ export default function WebhooksPage() {
             </div>
           </div>
           <button
+            type="button"
             onClick={() => setTestResult(null)}
             style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-foreground-muted)' }}
           >
             <Icon name="close" size={16} />
           </button>
+        </div>
+      )}
+
+      {/* Search & Event Group Filter Bar */}
+      {!loading && !error && webhooks.length > 0 && (
+        <div
+          className="card"
+          style={{
+            padding: '12px 16px',
+            borderRadius: '12px',
+            border: '1px solid var(--color-border)',
+            marginBottom: '20px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: '220px' }}>
+            <Icon name="search" size={15} style={{ color: 'var(--color-foreground-muted)' }} />
+            <input
+              type="text"
+              className="input"
+              placeholder="Filter webhooks by app name, URL, or ID..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              style={{ width: '100%', maxWidth: '320px', height: '34px', fontSize: '13px' }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <select
+              className="input"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as any)}
+              style={{ height: '34px', fontSize: '12px', padding: '0 10px' }}
+            >
+              <option value="all">All Status ({webhooks.length})</option>
+              <option value="active">Active ({activeCount})</option>
+              <option value="paused">Paused ({webhooks.length - activeCount})</option>
+              <option value="degraded">With Failures ({failingCount})</option>
+            </select>
+
+            <select
+              className="input"
+              value={eventGroupFilter}
+              onChange={(e) => setEventGroupFilter(e.target.value)}
+              style={{ height: '34px', fontSize: '12px', padding: '0 10px' }}
+            >
+              <option value="all">All Event Groups</option>
+              {eventGroups.map((grp) => (
+                <option key={grp} value={grp}>
+                  {grp}
+                </option>
+              ))}
+            </select>
+
+            {(searchQuery || statusFilter !== 'all' || eventGroupFilter !== 'all') && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setSearchQuery('');
+                  setStatusFilter('all');
+                  setEventGroupFilter('all');
+                }}
+                style={{ fontSize: '12px' }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -606,10 +775,28 @@ export default function WebhooksPage() {
             <span>Create Your First Webhook</span>
           </button>
         </div>
+      ) : filteredWebhooks.length === 0 ? (
+        <div className="card" style={{ padding: '40px 20px', textAlign: 'center', borderRadius: '12px', border: '1px solid var(--color-border)' }}>
+          <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--color-foreground)' }}>No webhooks match your current filters</div>
+          <div style={{ fontSize: '13px', color: 'var(--color-foreground-muted)', marginTop: '4px', marginBottom: '12px' }}>
+            Try clearing your search query or event group filter.
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              setSearchQuery('');
+              setStatusFilter('all');
+              setEventGroupFilter('all');
+            }}
+          >
+            Reset Filters
+          </button>
+        </div>
       ) : (
         /* Endpoints List */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          {webhooks.map((wh) => {
+          {filteredWebhooks.map((wh) => {
             const id = wh._id || wh.id || '';
             const isToggling = !!actionLoading[`toggle-${id}`];
             const isTesting = !!actionLoading[`test-${id}`];
@@ -806,13 +993,13 @@ export default function WebhooksPage() {
                               fontWeight: 600,
                               padding: '3px 8px',
                               borderRadius: '6px',
-                              backgroundColor: 'rgba(0, 0, 0, 0.04)',
+                              backgroundColor: 'var(--color-surface-secondary)',
                               color: meta?.color || 'var(--color-foreground-secondary)',
                               border: `1px solid ${meta?.color ? `${meta.color}40` : 'var(--color-border)'}`,
                             }}
                             title={meta?.desc || ev}
                           >
-                            {ev}
+                            {meta?.group ? `${meta.group}: ` : ''}{ev}
                           </span>
                         );
                       })
@@ -832,7 +1019,28 @@ export default function WebhooksPage() {
                     color: 'var(--color-foreground-muted)',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(id, false, `id-${id}`)}
+                      title="Copy Webhook ID for targetWebhookIds"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        padding: '2px 7px',
+                        borderRadius: '5px',
+                        backgroundColor: 'var(--color-surface-secondary)',
+                        border: '1px solid var(--color-border)',
+                        color: 'var(--color-foreground-secondary)',
+                        fontFamily: 'monospace',
+                        fontSize: '11px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span>ID: {id.slice(0, 8)}...</span>
+                      <Icon name={copiedUrlId === `id-${id}` ? 'check' : 'copy'} size={11} />
+                    </button>
                     <span>
                       Created: {new Date(wh.createdAt).toLocaleDateString()}
                     </span>
@@ -1111,63 +1319,92 @@ async def receive_webhook(
                 </div>
 
                 {!formData.allEvents && (
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '10px',
-                      maxHeight: '260px',
-                      overflowY: 'auto',
-                      padding: '12px',
-                      borderRadius: '8px',
-                      border: '1px solid var(--color-border)',
-                      backgroundColor: 'var(--color-background)',
-                    }}
-                  >
-                    {supportedEvents
-                      .filter((ev) => ev !== '*')
-                      .map((ev) => {
-                        const meta = EVENT_METADATA[ev];
-                        const isChecked = formData.events.includes(ev);
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+                      <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--color-foreground-muted)' }}>Quick Add Group:</span>
+                      {eventGroups.map((grp) => (
+                        <button
+                          key={grp}
+                          type="button"
+                          onClick={() => handleSelectEventGroupPreset(grp)}
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            padding: '2px 8px',
+                            borderRadius: '6px',
+                            backgroundColor: 'var(--color-surface-secondary)',
+                            border: '1px solid var(--color-border)',
+                            color: 'var(--color-primary)',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          + {grp}
+                        </button>
+                      ))}
+                    </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px',
+                        maxHeight: '260px',
+                        overflowY: 'auto',
+                        padding: '12px',
+                        borderRadius: '8px',
+                        border: '1px solid var(--color-border)',
+                        backgroundColor: 'var(--color-background)',
+                      }}
+                    >
+                      {supportedEvents
+                        .filter((ev) => ev !== '*')
+                        .map((ev) => {
+                          const meta = EVENT_METADATA[ev];
+                          const isChecked = formData.events.includes(ev);
 
-                        return (
-                          <label
-                            key={ev}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'flex-start',
-                              gap: '10px',
-                              padding: '8px 10px',
-                              borderRadius: '6px',
-                              backgroundColor: isChecked ? 'rgba(37, 99, 235, 0.05)' : 'transparent',
-                              cursor: 'pointer',
-                              border: isChecked ? '1px solid rgba(37, 99, 235, 0.2)' : '1px solid transparent',
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() => handleToggleEvent(ev)}
-                              style={{ marginTop: '3px' }}
-                            />
-                            <div style={{ flex: 1 }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-foreground)' }}>
-                                  {meta?.label || ev}
-                                </span>
-                                <span style={{ fontSize: '11px', fontFamily: 'monospace', color: 'var(--color-foreground-muted)' }}>
-                                  ({ev})
-                                </span>
+                          return (
+                            <label
+                              key={ev}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'flex-start',
+                                gap: '10px',
+                                padding: '8px 10px',
+                                borderRadius: '6px',
+                                backgroundColor: isChecked ? 'var(--color-primary-muted)' : 'transparent',
+                                cursor: 'pointer',
+                                border: isChecked ? '1px solid var(--color-primary)' : '1px solid transparent',
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => handleToggleEvent(ev)}
+                                style={{ marginTop: '3px' }}
+                              />
+                              <div style={{ flex: 1 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                  <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-foreground)' }}>
+                                    {meta?.label || ev}
+                                  </span>
+                                  {meta?.group && (
+                                    <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: '4px', backgroundColor: 'var(--color-surface-secondary)', color: 'var(--color-foreground-secondary)' }}>
+                                      {meta.group}
+                                    </span>
+                                  )}
+                                  <span style={{ fontSize: '11px', fontFamily: 'monospace', color: 'var(--color-foreground-muted)' }}>
+                                    ({ev})
+                                  </span>
+                                </div>
+                                {meta?.desc && (
+                                  <p style={{ margin: '2px 0 0', fontSize: '12px', color: 'var(--color-foreground-secondary)' }}>
+                                    {meta.desc}
+                                  </p>
+                                )}
                               </div>
-                              {meta?.desc && (
-                                <p style={{ margin: '2px 0 0', fontSize: '12px', color: 'var(--color-foreground-secondary)' }}>
-                                  {meta.desc}
-                                </p>
-                              )}
-                            </div>
-                          </label>
-                        );
-                      })}
+                            </label>
+                          );
+                        })}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1241,9 +1478,9 @@ async def receive_webhook(
               style={{
                 padding: '12px 16px',
                 borderRadius: '8px',
-                backgroundColor: 'rgba(245, 158, 11, 0.1)',
-                border: '1px solid rgba(245, 158, 11, 0.3)',
-                color: '#B45309',
+                backgroundColor: 'var(--color-warning-muted)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                color: 'var(--color-warning)',
                 fontSize: '12.5px',
                 textAlign: 'left',
                 marginBottom: '16px',

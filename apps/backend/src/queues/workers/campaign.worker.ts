@@ -29,7 +29,13 @@ interface CampaignJobData {
     buttonParams?: string[];
   };
   campaignMode?: 'broadcast' | 'blast' | 'conversational_flow';
+  flowId?: string | null;
   flow?: any;
+  externalContext?: Record<string, any>;
+  recipientVariables?: Record<string, Record<string, any>>;
+  targetWebhookIds?: string[];
+  externalWebhookUrls?: string[];
+  webhookTargets?: any[];
 }
 
 @Injectable()
@@ -134,24 +140,37 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         let successCount = 0;
         let skipCount = 0;
 
-        // Check if campaign is configured for Conversational Multi-Step Flow
+        // Check if campaign is configured for Conversational Multi-Step Flow (inline or attached flowId)
+        const typedJobData = job.data as CampaignJobData;
         let campaignDoc: CampaignDocument | null = null;
         if (this.campaignModel && campaignId && /^[0-9a-fA-F]{24}$/.test(campaignId)) {
           campaignDoc = await this.campaignModel.findById(campaignId).exec();
         }
 
         const isConversational =
-          (job.data as CampaignJobData).campaignMode === 'conversational_flow' ||
-          campaignDoc?.campaignMode === 'conversational_flow';
+          typedJobData.campaignMode === 'conversational_flow' ||
+          campaignDoc?.campaignMode === 'conversational_flow' ||
+          Boolean(typedJobData.flowId) ||
+          Boolean(campaignDoc?.flowId);
 
         if (isConversational && this.campaignFlowService) {
           const flowCampaign: any = campaignDoc || {
             _id: campaignId,
             workspaceId,
-            name: (job.data as CampaignJobData).name || `Campaign ${campaignId}`,
+            name: typedJobData.name || `Campaign ${campaignId}`,
             campaignMode: 'conversational_flow',
             languageCode: languageCode || 'en_US',
-            flow: (job.data as CampaignJobData).flow,
+            flowId: typedJobData.flowId || null,
+            flow: typedJobData.flow,
+            externalContext: typedJobData.externalContext || {},
+            targetWebhookIds: typedJobData.targetWebhookIds || [],
+            externalWebhookUrls: typedJobData.externalWebhookUrls || [],
+            webhookTargets: typedJobData.webhookTargets || [],
+          };
+
+          const baseExternalContext = {
+            ...(campaignDoc?.externalContext || {}),
+            ...(typedJobData.externalContext || {}),
           };
 
           for (const contactId of contactIds) {
@@ -161,15 +180,46 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
               continue;
             }
             await this.enforceRateLimit(phoneNumberId);
-            const session = await this.campaignFlowService.startFlowForRecipient(
-              workspaceId,
-              flowCampaign,
-              contact.phone,
-              contact.name || undefined,
-            );
+
+            const cleanPhone = contact.phone.replace(/[\s+\-()]/g, '');
+            const perRecipientVars =
+              typedJobData.recipientVariables?.[contactId] ||
+              typedJobData.recipientVariables?.[cleanPhone] ||
+              {};
+            const mergedRecipientContext = {
+              ...baseExternalContext,
+              ...perRecipientVars,
+            };
+
+            const session =
+              Object.keys(mergedRecipientContext).length > 0
+                ? await this.campaignFlowService.startFlowForRecipient(
+                    workspaceId,
+                    flowCampaign,
+                    contact.phone,
+                    contact.name || undefined,
+                    mergedRecipientContext,
+                  )
+                : await this.campaignFlowService.startFlowForRecipient(
+                    workspaceId,
+                    flowCampaign,
+                    contact.phone,
+                    contact.name || undefined,
+                  );
+
             if (session) {
               successCount++;
+            } else {
+              skipCount++;
             }
+          }
+
+          if (this.campaignModel && campaignId && /^[0-9a-fA-F]{24}$/.test(campaignId)) {
+            await this.campaignModel.findByIdAndUpdate(campaignId, {
+              sentCount: successCount,
+              failedCount: skipCount,
+              ...(successCount === 0 ? { status: 'failed', completedAt: new Date() } : {}),
+            });
           }
 
           console.log(
@@ -221,10 +271,23 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
 
           let resolvedBody = templateBodyText;
           if (templateParameters?.bodyParams && templateParameters.bodyParams.length > 0) {
+            const cleanPhone = contact.phone.replace(/[\s+\-()]/g, '');
+            const mergedVars = {
+              ...(campaignDoc?.externalContext || {}),
+              ...(typedJobData.externalContext || {}),
+              ...(typedJobData.recipientVariables?.[contactId] || {}),
+              ...(typedJobData.recipientVariables?.[cleanPhone] || {}),
+            };
             const bodyParams = templateParameters.bodyParams.map((p, idx) => {
-              const val = p
+              let val = String(p)
                 .replace(/\{\{name\}\}/gi, contact.name || 'Customer')
-                .replace(/\{\{phone\}\}/gi, contact.phone);
+                .replace(/\{\{phone\}\}/gi, contact.phone)
+                .replace(/\{\{(?:vars|trigger|external)\.([a-zA-Z0-9_.-]+)\}\}/g, (_m, key) => {
+                  const found = key
+                    .split('.')
+                    .reduce((acc: any, part: string) => (acc && acc[part] !== undefined ? acc[part] : undefined), mergedVars);
+                  return found !== undefined && found !== null ? String(found) : '';
+                });
               if (resolvedBody) {
                 resolvedBody = resolvedBody.replace(new RegExp(`\\{\\{${idx + 1}\\}\\}`, 'g'), val);
               }

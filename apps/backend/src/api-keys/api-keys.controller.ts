@@ -1,5 +1,5 @@
 import { Controller, Get, Post, Delete, Body, Param, UseGuards, Req } from '@nestjs/common';
-import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, RequireScopes } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
 import { ApiKeysService } from './api-keys.service.js';
 import { CreateApiKeyDto } from './dto/create-api-key.dto.js';
@@ -10,6 +10,7 @@ export class ApiKeysController {
   constructor(private readonly apiKeysService: ApiKeysService) {}
 
   @Get()
+  @RequireScopes('read', 'all')
   async listKeys(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
     const keys = await this.apiKeysService.listApiKeys(workspaceId);
@@ -20,6 +21,7 @@ export class ApiKeysController {
   }
 
   @Post()
+  @RequireScopes('all')
   async createKey(@Req() req: AuthenticatedRequest, @Body() dto: CreateApiKeyDto) {
     const workspaceId = req.workspaceId as string;
     const result = await this.apiKeysService.createApiKey(workspaceId, dto);
@@ -30,6 +32,7 @@ export class ApiKeysController {
   }
 
   @Delete(':id')
+  @RequireScopes('all')
   async revokeKey(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;
     const result = await this.apiKeysService.revokeApiKey(workspaceId, id);
@@ -37,6 +40,7 @@ export class ApiKeysController {
   }
 
   @Post(':id/rotate')
+  @RequireScopes('all')
   async rotateKey(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;
     const result = await this.apiKeysService.rotateApiKey(workspaceId, id);

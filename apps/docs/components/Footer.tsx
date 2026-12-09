@@ -63,7 +63,16 @@ export function Footer() {
         {/* Divider and Exact Trademark Requirement */}
         <div className="mt-8 pt-6 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
           <p className="font-medium text-center sm:text-left">
-            NotifyIQ is a product of Aadi IT Services LLP. Trademark Registration is under process.
+            &copy; {new Date().getFullYear()} <strong>NotifyIQ</strong>. NotifyIQ is a product of{" "}
+            <a
+              href="https://www.aadiitservices.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
+            >
+              Aadi IT Services LLP
+            </a>
+            . Trademark Registration is under process.
           </p>
           <p className="text-slate-400 dark:text-slate-500 font-mono text-[11px]">
             Meta WhatsApp Cloud API v20.0 Verified

@@ -10,6 +10,7 @@ import {
   Res,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
   UseInterceptors,
   UploadedFile,
   Query,
@@ -80,12 +81,20 @@ export class MessagesController {
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
   ) {}
 
+  private assertApiKeyScope(req: AuthenticatedRequest, requiredScope: 'send' | 'read' | 'webhook') {
+    if (!req.apiKey) return;
+    const scopes = req.apiKey.scopes || [];
+    if (scopes.includes('all') || scopes.includes(requiredScope)) return;
+    throw new ForbiddenException(`API Key lacks required '${requiredScope}' scope`);
+  }
+
   @Post('send')
   @UseGuards(AuthGuard, WorkspaceGuard)
   async sendMessage(
     @Req() req: AuthenticatedRequest,
     @Body() body: SendMessageDto,
   ) {
+    this.assertApiKeyScope(req, 'send');
     const workspaceId = req.workspaceId as string;
     const message = await this.messagesService.sendTextMessage(workspaceId, body);
     
@@ -101,6 +110,7 @@ export class MessagesController {
     @Req() req: AuthenticatedRequest,
     @Body() body: SendMediaDto,
   ) {
+    this.assertApiKeyScope(req, 'send');
     const workspaceId = req.workspaceId as string;
     const message = await this.messagesService.sendMediaMessage(workspaceId, body);
 
@@ -116,6 +126,7 @@ export class MessagesController {
     @Req() req: AuthenticatedRequest,
     @Body() body: SendTemplateDto,
   ) {
+    this.assertApiKeyScope(req, 'send');
     const workspaceId = req.workspaceId as string;
     const message = await this.messagesService.sendTemplateMessage(workspaceId, body);
 
@@ -372,6 +383,7 @@ export class MessagesController {
   @Get('conversations')
   @UseGuards(AuthGuard, WorkspaceGuard)
   async getConversations(@Req() req: AuthenticatedRequest) {
+    this.assertApiKeyScope(req, 'read');
     const workspaceId = req.workspaceId as string;
     const conversations = await this.messagesService.getConversations(workspaceId);
     
@@ -389,6 +401,7 @@ export class MessagesController {
     @Query('limit') limitStr?: string,
     @Query('before') before?: string,
   ) {
+    this.assertApiKeyScope(req, 'read');
     const workspaceId = req.workspaceId as string;
     const limit = limitStr ? parseInt(limitStr, 10) : 20;
     const messages = await this.messagesService.getMessageHistory(workspaceId, conversationId, limit, before);
@@ -406,11 +419,18 @@ export class MessagesController {
     @Req() req: AuthenticatedRequest,
     @Body() body: LaunchCampaignDto,
   ) {
+    this.assertApiKeyScope(req, 'send');
     const workspaceId = req.workspaceId as string;
     if (this.subscriptionLockService) {
+      if (req.apiKey) {
+        await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.API_KEYS);
+      }
       await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.BROADCASTING);
     }
-    const result = await this.messagesService.launchCampaign(workspaceId, body);
+    const result = await this.messagesService.launchCampaign(workspaceId, body, {
+      triggeredBy: req.apiKey ? 'api_key' : 'dashboard',
+      apiKeyId: req.apiKey?.id || null,
+    });
 
     return {
       message: 'Campaign queued for high-throughput broadcast successfully',
@@ -418,15 +438,130 @@ export class MessagesController {
     };
   }
 
+  @Post('campaign')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async launchCampaignSingularAlias(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: LaunchCampaignDto,
+  ) {
+    return this.launchCampaign(req, body);
+  }
+
+  @Post('campaigns')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async launchCampaignAlias(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: LaunchCampaignDto,
+  ) {
+    return this.launchCampaign(req, body);
+  }
+
+  @Get('campaigns')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async listCampaigns(
+    @Req() req: AuthenticatedRequest,
+    @Query('status') status?: string,
+    @Query('campaignMode') campaignMode?: string,
+    @Query('flowId') flowId?: string,
+    @Query('limit') limitStr?: string,
+    @Query('page') pageStr?: string,
+  ) {
+    this.assertApiKeyScope(req, 'read');
+    const workspaceId = req.workspaceId as string;
+    if (req.apiKey && this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.API_KEYS);
+    }
+    const result = await this.messagesService.listCampaigns(workspaceId, {
+      status,
+      campaignMode,
+      flowId,
+      limit: limitStr ? parseInt(limitStr, 10) : undefined,
+      page: pageStr ? parseInt(pageStr, 10) : undefined,
+    });
+
+    return {
+      message: 'Campaigns retrieved successfully',
+      data: result.campaigns,
+      meta: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+      },
+    };
+  }
+
   @Get('campaigns/stats')
   @UseGuards(AuthGuard, WorkspaceGuard)
   async getCampaignStats(@Req() req: AuthenticatedRequest) {
+    this.assertApiKeyScope(req, 'read');
     const workspaceId = req.workspaceId as string;
     const stats = await this.messagesService.getCampaignStats(workspaceId);
     
     return {
       message: 'Campaign statistics retrieved successfully',
       data: stats,
+    };
+  }
+
+  @Get('campaigns/sessions')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async getAllCampaignSessions(
+    @Req() req: AuthenticatedRequest,
+    @Query('campaignId') campaignId?: string,
+    @Query('status') status?: string,
+    @Query('contactPhone') contactPhone?: string,
+    @Query('limit') limitStr?: string,
+  ) {
+    this.assertApiKeyScope(req, 'read');
+    const workspaceId = req.workspaceId as string;
+    const sessions = await this.messagesService.getCampaignSessions(workspaceId, campaignId, {
+      status,
+      contactPhone,
+      limit: limitStr ? parseInt(limitStr, 10) : undefined,
+    });
+
+    return {
+      message: 'Campaign flow sessions retrieved successfully',
+      data: sessions,
+    };
+  }
+
+  @Get('campaigns/:campaignId')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async getCampaignDetails(
+    @Req() req: AuthenticatedRequest,
+    @Param('campaignId') campaignId: string,
+  ) {
+    this.assertApiKeyScope(req, 'read');
+    const workspaceId = req.workspaceId as string;
+    const campaign = await this.messagesService.getCampaignById(workspaceId, campaignId);
+
+    return {
+      message: 'Campaign details retrieved successfully',
+      data: campaign,
+    };
+  }
+
+  @Get('campaigns/:campaignId/sessions')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async getCampaignSessions(
+    @Req() req: AuthenticatedRequest,
+    @Param('campaignId') campaignId: string,
+    @Query('status') status?: string,
+    @Query('contactPhone') contactPhone?: string,
+    @Query('limit') limitStr?: string,
+  ) {
+    this.assertApiKeyScope(req, 'read');
+    const workspaceId = req.workspaceId as string;
+    const sessions = await this.messagesService.getCampaignSessions(workspaceId, campaignId, {
+      status,
+      contactPhone,
+      limit: limitStr ? parseInt(limitStr, 10) : undefined,
+    });
+
+    return {
+      message: 'Campaign flow sessions retrieved successfully',
+      data: sessions,
     };
   }
 

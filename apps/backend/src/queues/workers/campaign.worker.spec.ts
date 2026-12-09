@@ -193,5 +193,76 @@ describe('CampaignWorker', () => {
         mode: 'conversational_flow',
       });
     });
+
+    it('should forward externalContext and per-recipient variables when starting flowId campaign', async () => {
+      const jobData = {
+        data: {
+          campaignId: 'camp_flow_104',
+          workspaceId: 'ws_123',
+          campaignMode: 'conversational_flow',
+          flowId: 'flow_visual_99',
+          contactIds: ['contact_1'],
+          externalContext: { storeName: 'Acme Shop' },
+          recipientVariables: {
+            contact_1: { orderId: 'ORD-4242' },
+          },
+          targetWebhookIds: ['wh_1', 'wh_2'],
+          flow: {
+            startStepId: 'step_1',
+            steps: [{ id: 'step_1', title: 'Order Check', templateName: 'order_tmpl' }],
+          },
+        },
+      };
+
+      const result = await processor(jobData);
+
+      expect(mockCampaignFlowService.startFlowForRecipient).toHaveBeenCalledWith(
+        'ws_123',
+        expect.objectContaining({
+          campaignMode: 'conversational_flow',
+          flowId: 'flow_visual_99',
+          targetWebhookIds: ['wh_1', 'wh_2'],
+        }),
+        '+919876543210',
+        undefined,
+        { storeName: 'Acme Shop', orderId: 'ORD-4242' },
+      );
+
+      expect(result).toEqual({
+        successCount: 1,
+        skipCount: 0,
+        mode: 'conversational_flow',
+      });
+    });
+
+    it('should interpolate {{vars.*}} in broadcast templateParameters.bodyParams', async () => {
+      const jobData = {
+        data: {
+          campaignId: 'camp_broadcast_105',
+          workspaceId: 'ws_123',
+          templateName: 'order_shipped',
+          contactIds: ['contact_1'],
+          languageCode: 'en_US',
+          externalContext: { carrier: 'BlueDart' },
+          recipientVariables: {
+            contact_1: { trackingId: 'BD-9988' },
+          },
+          templateParameters: {
+            bodyParams: ['{{name}}', '{{vars.carrier}}', '{{vars.trackingId}}'],
+          },
+        },
+      };
+
+      const result = await processor(jobData);
+
+      expect(result.successCount).toBe(1);
+      expect(mockMessageModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: 'ws_123',
+          type: 'template',
+          status: 'sent',
+        }),
+      );
+    });
   });
 });
