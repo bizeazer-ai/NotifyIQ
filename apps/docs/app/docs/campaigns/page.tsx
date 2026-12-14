@@ -4,9 +4,9 @@ import { MockupCard } from '@/components/docs/MockupCard';
 import { DocsPagination } from '@/components/docs/DocsPagination';
 
 export const metadata = {
-  title: 'Broadcast & Conversational Flow Campaigns | NotifyIQ Documentation',
+  title: 'Broadcast, Conversational & WhatsApp Flow Campaigns | NotifyIQ Documentation',
   description:
-    'Launch high-throughput WhatsApp broadcasts or multi-step conversational flows backed by Visual Flow Builder, external API step enrichment, API Key triggers, and multi-app webhook fan-out.',
+    'Launch high-throughput WhatsApp broadcasts, multi-step conversational flows, or interactive WhatsApp Flow Form campaigns (campaignMode: whatsapp_flow) with API Key triggers and multi-app webhook fan-out.',
 };
 
 export default function CampaignsDocPage() {
@@ -22,10 +22,10 @@ export default function CampaignsDocPage() {
           <span className="text-emerald-400 font-medium">Broadcast &amp; Flow Campaigns</span>
         </nav>
         <h1 className="text-3xl font-extrabold text-slate-950 dark:text-white tracking-tight">
-          Broadcast &amp; Conversational Flow Campaigns
+          Broadcast, Conversational &amp; WhatsApp Flow Campaigns
         </h1>
         <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-          The high-volume outbound and interactive campaign engine. Run template broadcasts (<code className="text-emerald-400 font-mono text-xs">{'{{1}}'}</code>), attach saved Visual Flows via <code className="text-emerald-400 font-mono text-xs">flowId</code> or inline multi-step <code className="text-emerald-400 font-mono text-xs">conversational_flow</code> journeys with live <code className="text-emerald-400 font-mono text-xs">apiCall</code> step enrichment, trigger campaigns externally via API Key, and stream step/completion payloads to multiple subscribed webhook applications.
+          The high-volume outbound and interactive campaign engine. Run template broadcasts (<code className="text-emerald-400 font-mono text-xs">{'{{1}}'}</code>), attach saved Visual Flows via <code className="text-emerald-400 font-mono text-xs">flowId</code> or inline <code className="text-emerald-400 font-mono text-xs">conversational_flow</code> steps, or launch interactive/template <code className="text-emerald-400 font-mono text-xs">whatsapp_flow</code> forms (<code className="text-emerald-400 font-mono text-xs">whatsappFlowId</code>) to multiple recipients via API Key and stream submissions across subscribed webhook applications.
         </p>
       </div>
 
@@ -36,7 +36,7 @@ export default function CampaignsDocPage() {
           1. Purpose of the Page
         </h2>
         <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-          Campaigns combine Meta-compliant 80 msgs/sec BullMQ delivery with stateful multi-step WhatsApp conversations. Beyond one-way marketing blasts, teams can import any Visual Flow (<code className="text-emerald-400 font-mono text-xs">flowId</code>) or define inline interactive steps, pass per-recipient variables and <code className="text-emerald-400 font-mono text-xs">externalContext</code> via API, enrich steps with real-time HTTP lookups, and transmit <code className="text-emerald-400 font-mono text-xs">campaign.flow_started</code>, <code className="text-emerald-400 font-mono text-xs">campaign.flow_step</code>, <code className="text-emerald-400 font-mono text-xs">campaign.flow_completed</code>, and <code className="text-emerald-400 font-mono text-xs">flow.api_completed</code> events to multiple target applications.
+          Campaigns combine Meta-compliant 80 msgs/sec BullMQ delivery with both stateful conversational flows and native Meta WhatsApp Flow Forms. Teams can import any Visual Flow (<code className="text-emerald-400 font-mono text-xs">flowId</code>), define inline interactive steps, or attach a published/draft WhatsApp Flow Form (<code className="text-emerald-400 font-mono text-xs">campaignMode: &apos;whatsapp_flow&apos;</code>), pass per-recipient variables and <code className="text-emerald-400 font-mono text-xs">externalContext</code> via API, and transmit <code className="text-emerald-400 font-mono text-xs">whatsapp_flow.dispatched</code>, <code className="text-emerald-400 font-mono text-xs">whatsapp_flow.submitted</code>, <code className="text-emerald-400 font-mono text-xs">campaign.flow_started</code>, <code className="text-emerald-400 font-mono text-xs">campaign.flow_step</code>, <code className="text-emerald-400 font-mono text-xs">campaign.flow_completed</code>, and <code className="text-emerald-400 font-mono text-xs">flow.api_completed</code> events to multiple target applications.
         </p>
       </section>
 
@@ -177,12 +177,17 @@ export default function CampaignsDocPage() {
               <tr>
                 <td className="p-3 font-mono text-emerald-400">GET /api/messages/campaigns</td>
                 <td className="p-3 font-mono">read | all</td>
-                <td className="p-3">Returns <code className="font-mono">{`{ data: Campaign[], meta: { total, page, limit } }`}</code> with <code className="font-mono">flowId</code>, <code className="font-mono">triggeredBy</code>, and <code className="font-mono">webhookDeliverySummary</code>.</td>
+                <td className="p-3">Supports <code className="font-mono">?whatsappFlowId=</code> filter. Returns <code className="font-mono">{`{ data: Campaign[], meta: { total, page, limit } }`}</code> with <code className="font-mono">flowId</code>, <code className="font-mono">whatsappFlowId</code>, <code className="font-mono">flowSubmissionCount</code>, <code className="font-mono">flowSubmissionSummary</code>, <code className="font-mono">triggeredBy</code>, and <code className="font-mono">webhookDeliverySummary</code>.</td>
               </tr>
               <tr>
                 <td className="p-3 font-mono text-emerald-400">GET /api/messages/campaigns/:campaignId</td>
                 <td className="p-3 font-mono">read | all</td>
-                <td className="p-3">Returns full campaign metadata plus <code className="font-mono">sessionSummary: {`{ total, active, completed, timed_out, cancelled }`}</code>.</td>
+                <td className="p-3">Returns full campaign metadata plus <code className="font-mono">sessionSummary: {`{ total, active, completed, timed_out, cancelled }`}</code> and <code className="font-mono">flowSubmissionSummary: {`{ dispatched, sent, submitted, expired, submissionsCount }`}</code>.</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-mono text-emerald-400">GET /api/messages/campaigns/:campaignId/flow-submissions</td>
+                <td className="p-3 font-mono">read | all</td>
+                <td className="p-3">Supports <code className="font-mono">?status=&amp;limit=</code>. Returns <code className="font-mono">{`{ campaignId, campaignName, campaignMode, whatsappFlowId, summary: { dispatched, sent, submitted, expired, submissionsCount, responseRate }, dispatches, submissions }`}</code> with per-submission <code className="font-mono">webhookDeliveries</code>.</td>
               </tr>
               <tr>
                 <td className="p-3 font-mono text-emerald-400">GET /api/messages/campaigns/sessions<br /><span className="text-[10px] text-slate-500">GET /api/messages/campaigns/:campaignId/sessions</span></td>
@@ -217,8 +222,13 @@ export default function CampaignsDocPage() {
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/80 text-slate-600 dark:text-slate-400">
               <tr>
                 <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">campaignMode</td>
-                <td className="p-3 font-mono">&apos;broadcast&apos; | &apos;blast&apos; | &apos;conversational_flow&apos;</td>
-                <td className="p-3">Automatically switches to <code className="font-mono">conversational_flow</code> when <code className="font-mono">flowId</code> or <code className="font-mono">flow</code> is provided.</td>
+                <td className="p-3 font-mono">&apos;broadcast&apos; | &apos;blast&apos; | &apos;template&apos; | &apos;conversational_flow&apos; | &apos;whatsapp_flow&apos;</td>
+                <td className="p-3">Auto-resolves to <code className="font-mono">whatsapp_flow</code> when <code className="font-mono">whatsappFlowId</code> is provided, or <code className="font-mono">conversational_flow</code> when <code className="font-mono">flowId</code> / <code className="font-mono">flow</code> is provided.</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">whatsappFlowId / whatsappFlowDispatchType / whatsappFlowConfig</td>
+                <td className="p-3 font-mono">string | &apos;interactive&apos; | &apos;template&apos; | object</td>
+                <td className="p-3">For <code className="font-mono">whatsapp_flow</code> campaigns. <code className="font-mono">whatsappFlowDispatchType</code> defaults to <code className="font-mono">&apos;template&apos;</code> when <code className="font-mono">templateName</code> is provided, else <code className="font-mono">&apos;interactive&apos;</code>. <code className="font-mono">whatsappFlowConfig</code> supports <code className="font-mono">ctaText</code>, <code className="font-mono">headerText</code>, <code className="font-mono">bodyText</code>, <code className="font-mono">footerText</code>, <code className="font-mono">templateName</code>, <code className="font-mono">languageCode</code>, <code className="font-mono">initialScreen</code>, <code className="font-mono">initialData</code>, and <code className="font-mono">draftMode</code>.</td>
               </tr>
               <tr>
                 <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 font-mono">recipients / recipientPhones / contactIds</td>
@@ -311,6 +321,43 @@ export default function CampaignsDocPage() {
 {`curl -X GET "https://api.notifyiq.app/api/messages/campaigns/675a9f990011223344556677/sessions" \\
   -H "x-api-key: nq_live_7b31c90a48d2f0e91a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"`}
           </pre>
+
+          <div className="font-semibold text-slate-900 dark:text-white pt-2">Launching a WhatsApp Flow Form Campaign (<code className="font-mono text-emerald-400">campaignMode: &apos;whatsapp_flow&apos;</code>) &amp; Reading Submissions</div>
+          <p className="text-slate-700 dark:text-slate-300">
+            Transmit an interactive (24h) or approved <code className="font-mono">FLOW</code> template (outside 24h) WhatsApp Flow Form to multiple recipients. <code className="font-mono">CampaignWorker</code> merges <code className="font-mono">{'{ ...whatsappFlowConfig.initialData, ...externalContext, ...recipient.variables }'}</code> into each recipient&apos;s <code className="font-mono">initialData</code> and streams <code className="font-mono">whatsapp_flow.dispatched</code> &amp; <code className="font-mono">whatsapp_flow.submitted</code> to all attached target apps:
+          </p>
+          <pre className="p-4 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-emerald-300 overflow-x-auto leading-normal">
+{`# 1. Launch WhatsApp Flow Form campaign across multiple webhook target apps
+curl -X POST "https://api.notifyiq.app/api/messages/campaigns/launch" \\
+  -H "Content-Type: application/json" \\
+  -H "x-api-key: nq_live_7b31c90a48d2f0e91a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d" \\
+  -d '{
+    "name": "Q4 Order & Catalog Reorder Form Campaign",
+    "campaignMode": "whatsapp_flow",
+    "whatsappFlowId": "675b2c10a8e1d20012345679",
+    "whatsappFlowDispatchType": "template",
+    "whatsappFlowConfig": {
+      "templateName": "vip_order_catalog_flow_v1",
+      "languageCode": "en_US",
+      "ctaText": "Open Order Form",
+      "initialScreen": "ORDER_LOOKUP",
+      "initialData": { "store_region": "IN-WEST" }
+    },
+    "recipients": [
+      { "phone": "+919876543210", "name": "Aarav Mehta", "variables": { "order_id": "ORD-88412" } },
+      { "phone": "+919811223344", "name": "Priya Nair", "variables": { "order_id": "ORD-88499" } }
+    ],
+    "externalContext": { "sourceSystem": "shopify-erp", "batchId": "BATCH-WA-09" },
+    "targetWebhookIds": ["675a1000aa11223344556601"],
+    "webhookTargets": [
+      { "name": "ERP Fulfillment", "url": "https://erp.acmeretail.com/hooks/flow-submit" }
+    ]
+  }'
+
+# 2. Fetch WhatsApp Flow Form dispatches, nfm_reply submissions, responseRate & webhookDeliveries
+curl -X GET "https://api.notifyiq.app/api/messages/campaigns/675a9f990011223344556677/flow-submissions" \\
+  -H "x-api-key: nq_live_7b31c90a48d2f0e91a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"`}
+          </pre>
         </div>
       </section>
 
@@ -326,10 +373,10 @@ export default function CampaignsDocPage() {
               <strong className="text-slate-900 dark:text-slate-200">BullMQ &amp; 80 msgs/sec Token Bucket:</strong> Campaign jobs fan out through Redis queues using a Lua token bucket enforcing Meta Cloud API&apos;s 80 requests/sec limit.
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-slate-200">Inbound Button &amp; Text Progression:</strong> <code className="font-mono">InboundMessageListener</code> routes both standard WhatsApp text replies and interactive <code className="font-mono">msg.type === &apos;button&apos;</code> taps into active <code className="font-mono">CampaignFlowSession</code> records.
+              <strong className="text-slate-900 dark:text-slate-200">Inbound Button, Text &amp; <code className="font-mono">nfm_reply</code> Progression:</strong> <code className="font-mono">InboundMessageListener</code> routes text/button replies into active <code className="font-mono">CampaignFlowSession</code> records and routes WhatsApp Flow Form <code className="font-mono">nfm_reply</code> submissions through <code className="font-mono">WhatsappFlowsService</code>—automatically updating <code className="font-mono">Campaign.repliedCount</code>, <code className="font-mono">flowCompletedCount</code>, and <code className="font-mono">webhookDeliverySummary</code>, emitting <code className="font-mono">campaign:progress</code>, and optionally invoking <code className="font-mono">FlowExecutionEngine</code> when <code className="font-mono">triggerAutomationFlowId</code> is set.
             </li>
             <li>
-              <strong className="text-slate-900 dark:text-slate-200">Multi-App Webhook Fan-Out:</strong> At session start, each step reply, each <code className="font-mono">apiCall</code> lookup, and completion, <code className="font-mono">OutboundWebhookDispatcher</code> transmits signed events (<code className="font-mono">campaign.flow_started</code>, <code className="font-mono">campaign.flow_step</code>, <code className="font-mono">campaign.flow_completed</code>, <code className="font-mono">flow.api_completed</code>) and persists delivery statuses onto both the session and campaign <code className="font-mono">webhookDeliverySummary</code>.
+              <strong className="text-slate-900 dark:text-slate-200">Multi-App Webhook Fan-Out:</strong> At session start, step replies, API lookups, and WhatsApp Flow dispatch/submission, <code className="font-mono">OutboundWebhookDispatcher</code> transmits HMAC-SHA256 signed events (<code className="font-mono">whatsapp_flow.dispatched</code>, <code className="font-mono">whatsapp_flow.submitted</code>, <code className="font-mono">campaign.flow_started</code>, <code className="font-mono">campaign.flow_step</code>, <code className="font-mono">campaign.flow_completed</code>, <code className="font-mono">flow.api_completed</code>) and persists delivery statuses onto both session/submission records and campaign <code className="font-mono">webhookDeliverySummary</code>.
             </li>
           </ul>
         </div>

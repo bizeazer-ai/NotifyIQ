@@ -28,4 +28,12 @@ export class TestSimulationDto {
   @IsObject()
   @IsOptional()
   context?: Record<string, any>;
+
+  @IsString()
+  @IsOptional()
+  awaitingNodeId?: string;
+
+  @IsString()
+  @IsOptional()
+  buttonId?: string;
 }

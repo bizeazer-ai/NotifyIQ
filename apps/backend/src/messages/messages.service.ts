@@ -12,6 +12,13 @@ import { ErrorRetryLog, ErrorRetryLogDocument } from '../database/schemas/error-
 import { Campaign, CampaignDocument, ICampaignFlow, IFlowStep, IFlowTransition } from '../database/schemas/campaign.schema.js';
 import { Flow, FlowDocument } from '../database/schemas/flow.schema.js';
 import { CampaignFlowSession, CampaignFlowSessionDocument } from '../database/schemas/campaign-flow-session.schema.js';
+import { WhatsappFlow, WhatsappFlowDocument } from '../database/schemas/whatsapp-flow.schema.js';
+import {
+  WhatsappFlowDispatch,
+  WhatsappFlowDispatchDocument,
+  WhatsappFlowSubmission,
+  WhatsappFlowSubmissionDocument,
+} from '../database/schemas/whatsapp-flow-submission.schema.js';
 import { QueueService, QueueName } from '../queues/queue.service.js';
 import { LaunchCampaignDto } from './dto/launch-campaign.dto.js';
 import { decrypt } from '../lib/utils/encryption.js';
@@ -55,6 +62,26 @@ export interface SendInteractiveFlowParams {
   draftMode?: boolean;
 }
 
+export interface SendInteractiveButtonsParams {
+  to: string;
+  bodyText: string;
+  headerText?: string;
+  footerText?: string;
+  buttons: Array<{ id: string; title: string }>;
+}
+
+export interface SendInteractiveListParams {
+  to: string;
+  bodyText: string;
+  headerText?: string;
+  footerText?: string;
+  buttonText?: string;
+  sections: Array<{
+    title: string;
+    rows: Array<{ id: string; title: string; description?: string }>;
+  }>;
+}
+
 @Injectable()
 export class MessagesService {
   constructor(
@@ -69,6 +96,9 @@ export class MessagesService {
     private readonly socketGateway: SocketGateway,
     private readonly queueService: QueueService,
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
+    @Optional() @InjectModel(WhatsappFlow.name) private readonly whatsappFlowModel?: Model<WhatsappFlowDocument>,
+    @Optional() @InjectModel(WhatsappFlowDispatch.name) private readonly whatsappFlowDispatchModel?: Model<WhatsappFlowDispatchDocument>,
+    @Optional() @InjectModel(WhatsappFlowSubmission.name) private readonly whatsappFlowSubmissionModel?: Model<WhatsappFlowSubmissionDocument>,
   ) { }
 
   /**
@@ -854,6 +884,182 @@ export class MessagesService {
     return messageRecord;
   }
 
+  /**
+   * Sends a WhatsApp Interactive Reply Buttons message (up to 3 quick-reply buttons).
+   */
+  async sendInteractiveButtonsMessage(
+    workspaceId: string,
+    dto: SendInteractiveButtonsParams,
+  ): Promise<MessageDocument> {
+    const {
+      phoneNumberId,
+      decryptedToken,
+      phone,
+      contact,
+      conversation,
+      isMock,
+    } = await this.prepareOutboundContext(workspaceId, dto.to, false);
+
+    const normalizedButtons = (dto.buttons || []).slice(0, 3).map((b, idx) => ({
+      type: 'reply',
+      reply: {
+        id: (b.id || `btn_${idx + 1}`).slice(0, 256),
+        title: (b.title || `Option ${idx + 1}`).trim().slice(0, 20),
+      },
+    }));
+
+    const interactivePayload: Record<string, any> = {
+      type: 'button',
+      body: { text: dto.bodyText.slice(0, 1024) },
+      action: { buttons: normalizedButtons },
+    };
+    if (dto.headerText?.trim()) {
+      interactivePayload.header = { type: 'text', text: dto.headerText.trim().slice(0, 60) };
+    }
+    if (dto.footerText?.trim()) {
+      interactivePayload.footer = { text: dto.footerText.trim().slice(0, 60) };
+    }
+
+    let waMessageId = '';
+    if (!isMock) {
+      const version = process.env.META_API_VERSION || 'v20.0';
+      const metaUrl = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
+      const response = await this.metaFetch(metaUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${decryptedToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: phone.replace('+', ''),
+          type: 'interactive',
+          interactive: interactivePayload,
+        }),
+      });
+      const data = (await response.json()) as any;
+      if (!response.ok || !data.messages?.[0]?.id) {
+        throw new BadRequestException(
+          data.error?.message || `Meta interactive buttons error (${response.status})`,
+        );
+      }
+      waMessageId = data.messages[0].id;
+    } else {
+      waMessageId = `wamid.mock_btns_${crypto.randomBytes(12).toString('hex')}`;
+    }
+
+    const summaryLabels = normalizedButtons.map((b) => `[${b.reply.title}]`).join(' ');
+    const messageRecord = await this.messageModel.create({
+      workspaceId,
+      conversationId: conversation._id.toString(),
+      waMessageId,
+      direction: 'outbound',
+      type: 'interactive',
+      status: 'sent',
+      body: `${dto.bodyText}\n${summaryLabels}`,
+    });
+
+    this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+      message: messageRecord,
+      contact,
+      conversation,
+    });
+
+    return messageRecord;
+  }
+
+  /**
+   * Sends a WhatsApp Interactive List Menu message (up to 10 total rows across sections).
+   */
+  async sendInteractiveListMessage(
+    workspaceId: string,
+    dto: SendInteractiveListParams,
+  ): Promise<MessageDocument> {
+    const {
+      phoneNumberId,
+      decryptedToken,
+      phone,
+      contact,
+      conversation,
+      isMock,
+    } = await this.prepareOutboundContext(workspaceId, dto.to, false);
+
+    const normalizedSections = (dto.sections || []).slice(0, 10).map((sec, sIdx) => ({
+      title: (sec.title || `Options ${sIdx + 1}`).trim().slice(0, 24),
+      rows: (sec.rows || []).slice(0, 10).map((r, rIdx) => ({
+        id: (r.id || `row_${sIdx}_${rIdx}`).slice(0, 200),
+        title: (r.title || `Item ${rIdx + 1}`).trim().slice(0, 24),
+        ...(r.description?.trim() ? { description: r.description.trim().slice(0, 72) } : {}),
+      })),
+    }));
+
+    const interactivePayload: Record<string, any> = {
+      type: 'list',
+      body: { text: dto.bodyText.slice(0, 1024) },
+      action: {
+        button: (dto.buttonText || 'View Options').trim().slice(0, 20),
+        sections: normalizedSections,
+      },
+    };
+    if (dto.headerText?.trim()) {
+      interactivePayload.header = { type: 'text', text: dto.headerText.trim().slice(0, 60) };
+    }
+    if (dto.footerText?.trim()) {
+      interactivePayload.footer = { text: dto.footerText.trim().slice(0, 60) };
+    }
+
+    let waMessageId = '';
+    if (!isMock) {
+      const version = process.env.META_API_VERSION || 'v20.0';
+      const metaUrl = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
+      const response = await this.metaFetch(metaUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${decryptedToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: phone.replace('+', ''),
+          type: 'interactive',
+          interactive: interactivePayload,
+        }),
+      });
+      const data = (await response.json()) as any;
+      if (!response.ok || !data.messages?.[0]?.id) {
+        throw new BadRequestException(
+          data.error?.message || `Meta interactive list error (${response.status})`,
+        );
+      }
+      waMessageId = data.messages[0].id;
+    } else {
+      waMessageId = `wamid.mock_list_${crypto.randomBytes(12).toString('hex')}`;
+    }
+
+    const rowSummary = normalizedSections
+      .flatMap((s) => s.rows.map((r) => `• ${r.title}`))
+      .join('\n');
+    const messageRecord = await this.messageModel.create({
+      workspaceId,
+      conversationId: conversation._id.toString(),
+      waMessageId,
+      direction: 'outbound',
+      type: 'interactive',
+      status: 'sent',
+      body: `${dto.bodyText}\n${rowSummary}`,
+    });
+
+    this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+      message: messageRecord,
+      contact,
+      conversation,
+    });
+
+    return messageRecord;
+  }
+
   async getConversations(workspaceId: string): Promise<any[]> {
     // 1. Fetch conversations for workspace sorted by lastMessageAt desc (limit 150 for responsiveness)
     const conversations = await this.conversationModel
@@ -1237,6 +1443,8 @@ export class MessagesService {
     totalTargeted: number;
     campaignMode: string;
     flowId?: string | null;
+    whatsappFlowId?: string | null;
+    whatsappFlowDispatchType?: 'interactive' | 'template';
   }> {
     if (this.subscriptionLockService) {
       await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.BROADCASTING);
@@ -1285,10 +1493,17 @@ export class MessagesService {
       throw new BadRequestException('At least one contactId, recipientPhone, or recipient is required to launch a campaign');
     }
 
-    // 2. Resolve Visual Flow (flowId) if provided
+    // 2. Resolve Visual Flow (flowId) or WhatsApp Flow Form (whatsappFlowId) if provided
     let resolvedFlow = payload.flow || null;
     let resolvedFlowId: string | null = payload.flowId || null;
-    let resolvedCampaignMode = payload.campaignMode || (resolvedFlowId || resolvedFlow ? 'conversational_flow' : 'broadcast');
+    let resolvedWhatsappFlowId: string | null = payload.whatsappFlowId || null;
+    let resolvedCampaignMode =
+      payload.campaignMode ||
+      (resolvedWhatsappFlowId
+        ? 'whatsapp_flow'
+        : resolvedFlowId || resolvedFlow
+          ? 'conversational_flow'
+          : 'broadcast');
 
     const targetWebhookIdSet = new Set<string>(
       Array.isArray(payload.targetWebhookIds) ? payload.targetWebhookIds.filter(Boolean) : [],
@@ -1302,6 +1517,57 @@ export class MessagesService {
         if (wt?.url) externalWebhookUrlSet.add(wt.url);
       }
     }
+
+    let whatsappFlowDoc: WhatsappFlowDocument | null = null;
+    if (resolvedWhatsappFlowId) {
+      if (this.whatsappFlowModel) {
+        whatsappFlowDoc = await this.whatsappFlowModel.findOne({
+          _id: resolvedWhatsappFlowId,
+          workspaceId,
+        });
+        if (!whatsappFlowDoc) {
+          throw new NotFoundException(
+            `WhatsApp Flow '${resolvedWhatsappFlowId}' not found in this workspace`,
+          );
+        }
+      }
+    }
+
+    if (resolvedCampaignMode === 'whatsapp_flow' && !resolvedWhatsappFlowId) {
+      throw new BadRequestException(
+        'whatsappFlowId is required for whatsapp_flow campaigns',
+      );
+    }
+
+    const flowConfigTemplateName =
+      payload.whatsappFlowConfig?.templateName?.trim() ||
+      payload.templateName?.trim() ||
+      '';
+    const resolvedWhatsappFlowDispatchType: 'interactive' | 'template' =
+      payload.whatsappFlowDispatchType ||
+      (flowConfigTemplateName ? 'template' : 'interactive');
+
+    if (
+      resolvedCampaignMode === 'whatsapp_flow' &&
+      resolvedWhatsappFlowDispatchType === 'template' &&
+      !flowConfigTemplateName
+    ) {
+      throw new BadRequestException(
+        'templateName (in payload or whatsappFlowConfig) is required when whatsappFlowDispatchType is template',
+      );
+    }
+
+    const resolvedWhatsappFlowConfig =
+      resolvedWhatsappFlowId &&
+      (payload.whatsappFlowConfig || flowConfigTemplateName || payload.languageCode)
+        ? {
+            ...(payload.whatsappFlowConfig || {}),
+            ...(flowConfigTemplateName ? { templateName: flowConfigTemplateName } : {}),
+            ...(payload.languageCode && !payload.whatsappFlowConfig?.languageCode
+              ? { languageCode: payload.languageCode }
+              : {}),
+          }
+        : payload.whatsappFlowConfig || null;
 
     if (resolvedFlowId) {
       if (!this.flowModel) {
@@ -1321,10 +1587,16 @@ export class MessagesService {
 
     const resolvedTemplateName =
       payload.templateName ||
+      payload.whatsappFlowConfig?.templateName ||
       resolvedFlow?.steps?.[0]?.templateName ||
+      (resolvedWhatsappFlowId ? whatsappFlowDoc?.name || 'whatsapp_flow' : '') ||
       (resolvedFlow || resolvedFlowId ? 'visual_flow' : '');
 
-    if (resolvedCampaignMode !== 'conversational_flow' && !resolvedTemplateName) {
+    if (
+      resolvedCampaignMode !== 'conversational_flow' &&
+      resolvedCampaignMode !== 'whatsapp_flow' &&
+      !resolvedTemplateName
+    ) {
       throw new BadRequestException('templateName is required for broadcast campaigns');
     }
     if (resolvedCampaignMode === 'conversational_flow' && !resolvedFlow && !resolvedFlowId) {
@@ -1350,6 +1622,11 @@ export class MessagesService {
           contactIds: resolvedContactIds,
           flowId: resolvedFlowId,
           flow: resolvedFlow,
+          whatsappFlowId: resolvedWhatsappFlowId,
+          ...(resolvedWhatsappFlowId
+            ? { whatsappFlowDispatchType: resolvedWhatsappFlowDispatchType }
+            : {}),
+          whatsappFlowConfig: resolvedWhatsappFlowConfig,
           templateParameters: payload.templateParameters || null,
           externalContext: payload.externalContext || {},
           targetWebhookIds,
@@ -1384,6 +1661,11 @@ export class MessagesService {
         campaignMode: resolvedCampaignMode,
         flowId: resolvedFlowId,
         flow: resolvedFlow,
+        whatsappFlowId: resolvedWhatsappFlowId,
+        ...(resolvedWhatsappFlowId
+          ? { whatsappFlowDispatchType: resolvedWhatsappFlowDispatchType }
+          : {}),
+        whatsappFlowConfig: resolvedWhatsappFlowConfig,
         templateParameters: payload.templateParameters,
         externalContext: payload.externalContext || {},
         recipientVariables,
@@ -1401,12 +1683,143 @@ export class MessagesService {
       totalTargeted: resolvedContactIds.length,
       campaignMode: resolvedCampaignMode,
       flowId: resolvedFlowId,
+      whatsappFlowId: resolvedWhatsappFlowId,
+      ...(resolvedWhatsappFlowId
+        ? { whatsappFlowDispatchType: resolvedWhatsappFlowDispatchType }
+        : {}),
     };
+  }
+
+  /**
+   * Cancels an existing campaign: marks status='cancelled', removes pending/delayed
+   * BullMQ jobs, and cancels any active multi-step CampaignFlowSession records.
+   */
+  async cancelCampaign(
+    workspaceId: string,
+    campaignId: string,
+  ): Promise<{ campaign: any; cancelledSessionsCount: number; removedQueuedJobs: number }> {
+    if (!this.campaignModel) {
+      throw new NotFoundException('Campaign store unavailable');
+    }
+
+    const campaign = await this.campaignModel.findOne({ _id: campaignId, workspaceId });
+    if (!campaign) {
+      throw new NotFoundException('Campaign not found in this workspace');
+    }
+
+    campaign.status = 'cancelled';
+    campaign.completedAt = new Date();
+    await campaign.save();
+
+    let removedQueuedJobs = 0;
+    try {
+      const queue: any = this.queueService?.getQueue?.(QueueName.CAMPAIGN);
+      if (queue && typeof queue.getJobs === 'function') {
+        const queuedJobs = await queue.getJobs(['waiting', 'delayed', 'paused']);
+        for (const job of queuedJobs || []) {
+          if (String(job?.data?.campaignId || '') === String(campaignId)) {
+            await job.remove().catch(() => {});
+            removedQueuedJobs++;
+          }
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[MessagesService] Queue job cleanup warning during cancelCampaign: ${err?.message}`);
+    }
+
+    let cancelledSessionsCount = 0;
+    if (this.campaignFlowSessionModel && typeof this.campaignFlowSessionModel.updateMany === 'function') {
+      const res = await this.campaignFlowSessionModel.updateMany(
+        { workspaceId, campaignId: String(campaignId), status: 'active' },
+        { $set: { status: 'cancelled', lastActivityAt: new Date() } },
+      );
+      cancelledSessionsCount = Number((res as any)?.modifiedCount ?? (res as any)?.nModified ?? 0);
+    }
+
+    this.socketGateway.emitToWorkspace(workspaceId, 'campaign:status', {
+      campaignId: String(campaignId),
+      status: 'cancelled',
+      cancelledSessionsCount,
+      removedQueuedJobs,
+    });
+
+    return {
+      campaign,
+      cancelledSessionsCount,
+      removedQueuedJobs,
+    };
+  }
+
+  private async getWhatsappFlowMetricsForCampaigns(
+    workspaceId: string,
+    campaignIds: string[],
+  ): Promise<
+    Map<
+      string,
+      {
+        dispatched: number;
+        sent: number;
+        submitted: number;
+        expired: number;
+        submissionsCount: number;
+      }
+    >
+  > {
+    const metricsMap = new Map<
+      string,
+      { dispatched: number; sent: number; submitted: number; expired: number; submissionsCount: number }
+    >();
+    if (campaignIds.length === 0) return metricsMap;
+
+    const ensureEntry = (cid: string) => {
+      let entry = metricsMap.get(cid);
+      if (!entry) {
+        entry = { dispatched: 0, sent: 0, submitted: 0, expired: 0, submissionsCount: 0 };
+        metricsMap.set(cid, entry);
+      }
+      return entry;
+    };
+
+    if (this.whatsappFlowDispatchModel) {
+      const dispatches = await this.whatsappFlowDispatchModel
+        .find({ workspaceId, campaignId: { $in: campaignIds } })
+        .select('campaignId status')
+        .lean();
+      for (const d of dispatches || []) {
+        if (!d.campaignId) continue;
+        const entry = ensureEntry(String(d.campaignId));
+        entry.dispatched++;
+        if (d.status === 'submitted') entry.submitted++;
+        else if (d.status === 'expired') entry.expired++;
+        else entry.sent++;
+      }
+    }
+
+    if (this.whatsappFlowSubmissionModel) {
+      const submissions = await this.whatsappFlowSubmissionModel
+        .find({ workspaceId, campaignId: { $in: campaignIds } })
+        .select('campaignId')
+        .lean();
+      for (const s of submissions || []) {
+        if (!s.campaignId) continue;
+        const entry = ensureEntry(String(s.campaignId));
+        entry.submissionsCount++;
+      }
+    }
+
+    return metricsMap;
   }
 
   async listCampaigns(
     workspaceId: string,
-    filters: { status?: string; campaignMode?: string; flowId?: string; limit?: number; page?: number } = {},
+    filters: {
+      status?: string;
+      campaignMode?: string;
+      flowId?: string;
+      whatsappFlowId?: string;
+      limit?: number;
+      page?: number;
+    } = {},
   ): Promise<{ campaigns: any[]; total: number; page: number; limit: number }> {
     if (!this.campaignModel) {
       return { campaigns: [], total: 0, page: 1, limit: 20 };
@@ -1415,6 +1828,7 @@ export class MessagesService {
     if (filters.status) query.status = filters.status;
     if (filters.campaignMode) query.campaignMode = filters.campaignMode;
     if (filters.flowId) query.flowId = filters.flowId;
+    if (filters.whatsappFlowId) query.whatsappFlowId = filters.whatsappFlowId;
 
     const limit = Math.min(Math.max(Number(filters.limit) || 25, 1), 100);
     const page = Math.max(Number(filters.page) || 1, 1);
@@ -1425,7 +1839,27 @@ export class MessagesService {
       this.campaignModel.countDocuments(query),
     ]);
 
-    return { campaigns, total, page, limit };
+    const campaignIds = campaigns.map((c: any) => String(c._id)).filter(Boolean);
+    const metricsMap = await this.getWhatsappFlowMetricsForCampaigns(workspaceId, campaignIds);
+
+    const enrichedCampaigns = campaigns.map((c: any) => {
+      const cid = String(c._id);
+      const wfMetrics = metricsMap.get(cid) || {
+        dispatched: 0,
+        sent: 0,
+        submitted: 0,
+        expired: 0,
+        submissionsCount: 0,
+      };
+      return {
+        ...c,
+        whatsappFlowId: c.whatsappFlowId ? String(c.whatsappFlowId) : null,
+        flowSubmissionCount: wfMetrics.submissionsCount,
+        flowSubmissionSummary: wfMetrics,
+      };
+    });
+
+    return { campaigns: enrichedCampaigns, total, page, limit };
   }
 
   async getCampaignById(workspaceId: string, campaignId: string): Promise<any> {
@@ -1452,9 +1886,101 @@ export class MessagesService {
       };
     }
 
+    const metricsMap = await this.getWhatsappFlowMetricsForCampaigns(workspaceId, [
+      campaign._id.toString(),
+    ]);
+    const flowSubmissionSummary = metricsMap.get(campaign._id.toString()) || {
+      dispatched: 0,
+      sent: 0,
+      submitted: 0,
+      expired: 0,
+      submissionsCount: 0,
+    };
+
     return {
       ...campaign,
+      whatsappFlowId: campaign.whatsappFlowId ? String(campaign.whatsappFlowId) : null,
       sessionSummary,
+      flowSubmissionCount: flowSubmissionSummary.submissionsCount,
+      flowSubmissionSummary,
+    };
+  }
+
+  async getCampaignFlowSubmissions(
+    workspaceId: string,
+    campaignId: string,
+    filters: { status?: string; limit?: number } = {},
+  ): Promise<{
+    campaignId: string;
+    campaignName: string;
+    campaignMode: string;
+    whatsappFlowId: string | null;
+    summary: {
+      dispatched: number;
+      sent: number;
+      submitted: number;
+      expired: number;
+      submissionsCount: number;
+      responseRate: number;
+    };
+    dispatches: any[];
+    submissions: any[];
+  }> {
+    if (!this.campaignModel) {
+      throw new NotFoundException('Campaign model unavailable');
+    }
+    const campaign = await this.campaignModel.findOne({ _id: campaignId, workspaceId }).lean();
+    if (!campaign) {
+      throw new NotFoundException('Campaign not found in this workspace');
+    }
+
+    const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), 500);
+    const cid = campaign._id.toString();
+
+    const [allDispatches, submissions] = await Promise.all([
+      this.whatsappFlowDispatchModel
+        ? this.whatsappFlowDispatchModel
+            .find({ workspaceId, campaignId: cid })
+            .sort({ createdAt: -1 })
+            .limit(limit)
+            .lean()
+        : Promise.resolve([]),
+      this.whatsappFlowSubmissionModel
+        ? this.whatsappFlowSubmissionModel
+            .find({ workspaceId, campaignId: cid })
+            .sort({ submittedAt: -1, createdAt: -1 })
+            .limit(limit)
+            .lean()
+        : Promise.resolve([]),
+    ]);
+
+    const dispatched = allDispatches.length;
+    const sent = allDispatches.filter((d: any) => d.status === 'sent').length;
+    const submitted = allDispatches.filter((d: any) => d.status === 'submitted').length;
+    const expired = allDispatches.filter((d: any) => d.status === 'expired').length;
+    const submissionsCount = submissions.length;
+    const responseRate = dispatched > 0 ? Math.round((submissionsCount / dispatched) * 100) : 0;
+
+    const filteredDispatches =
+      filters.status && filters.status !== 'all'
+        ? allDispatches.filter((d: any) => d.status === filters.status)
+        : allDispatches;
+
+    return {
+      campaignId: cid,
+      campaignName: campaign.name,
+      campaignMode: campaign.campaignMode,
+      whatsappFlowId: campaign.whatsappFlowId ? String(campaign.whatsappFlowId) : null,
+      summary: {
+        dispatched,
+        sent,
+        submitted,
+        expired,
+        submissionsCount,
+        responseRate,
+      },
+      dispatches: filteredDispatches,
+      submissions,
     };
   }
 

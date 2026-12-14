@@ -15,14 +15,17 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, RequireScopes } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
 import { verifyMetaSignature } from '../lib/utils/metaSignature.js';
 import { WhatsappFlowsService } from './whatsapp-flows.service.js';
 import {
   CreateWhatsappFlowDto,
   UpdateFlowAssetsDto,
+  UpdateWhatsappFlowConfigDto,
   SendWhatsappFlowDto,
+  SendBatchWhatsappFlowDto,
+  TestFlowOperationDto,
   DynamicDataExchangeDto,
 } from './dto/index.js';
 import { FlowDecryptionException } from './flow-crypto.js';
@@ -38,6 +41,7 @@ export class WhatsappFlowsController {
 
   @Post()
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows')
   async createFlow(
     @Req() req: AuthenticatedRequest,
     @Body() dto: CreateWhatsappFlowDto,
@@ -53,6 +57,7 @@ export class WhatsappFlowsController {
 
   @Get()
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'read')
   async listFlows(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
     const data = await this.whatsappFlowsService.listFlows(workspaceId);
@@ -64,6 +69,7 @@ export class WhatsappFlowsController {
 
   @Post('sync')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows')
   async syncFromMeta(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
     const data = await this.whatsappFlowsService.syncFromMeta(workspaceId);
@@ -75,6 +81,7 @@ export class WhatsappFlowsController {
 
   @Get('encryption/status')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'read')
   async getEncryptionStatus(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
     const data = await this.whatsappFlowsService.getEncryptionStatus(workspaceId);
@@ -86,6 +93,7 @@ export class WhatsappFlowsController {
 
   @Post('encryption/setup')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows')
   async setupEncryption(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
     const userId = req.user?.userId;
@@ -98,6 +106,7 @@ export class WhatsappFlowsController {
 
   @Get('submissions/all')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'read')
   async listAllSubmissions(
     @Req() req: AuthenticatedRequest,
     @Query('flowId') flowId?: string,
@@ -110,8 +119,42 @@ export class WhatsappFlowsController {
     };
   }
 
+  @Get('dispatches')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'read')
+  async listAllDispatches(
+    @Req() req: AuthenticatedRequest,
+    @Query('flowId') flowId?: string,
+    @Query('campaignId') campaignId?: string,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const data = await this.whatsappFlowsService.listDispatches(workspaceId, flowId, campaignId);
+    return {
+      message: 'WhatsApp Flow dispatches retrieved successfully',
+      data,
+    };
+  }
+
+  @Post('test-operation')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'send')
+  async testOperation(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: TestFlowOperationDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const data = await this.whatsappFlowsService.testOperation(workspaceId, dto);
+    return {
+      message: data.ok
+        ? 'External flow operation test succeeded'
+        : 'External flow operation test completed with error',
+      data,
+    };
+  }
+
   @Get(':id')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'read')
   async getFlow(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;
     const data = await this.whatsappFlowsService.getFlowById(workspaceId, id);
@@ -121,8 +164,26 @@ export class WhatsappFlowsController {
     };
   }
 
+  @Put(':id/config')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows')
+  async updateConfig(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: UpdateWhatsappFlowConfigDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const userId = req.user?.userId;
+    const data = await this.whatsappFlowsService.updateFlowConfig(workspaceId, id, dto, userId);
+    return {
+      message: 'WhatsApp Flow integration & routing config updated successfully',
+      data,
+    };
+  }
+
   @Put(':id/assets')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows')
   async uploadAssets(
     @Req() req: AuthenticatedRequest,
     @Param('id') id: string,
@@ -139,6 +200,7 @@ export class WhatsappFlowsController {
 
   @Post(':id/publish')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows')
   async publishFlow(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;
     const userId = req.user?.userId;
@@ -151,6 +213,7 @@ export class WhatsappFlowsController {
 
   @Post(':id/clone')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows')
   async cloneFlow(
     @Req() req: AuthenticatedRequest,
     @Param('id') id: string,
@@ -167,6 +230,7 @@ export class WhatsappFlowsController {
 
   @Post(':id/send')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'send')
   async sendFlow(
     @Req() req: AuthenticatedRequest,
     @Param('id') id: string,
@@ -180,8 +244,59 @@ export class WhatsappFlowsController {
     };
   }
 
+  @Post(':id/send-batch')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'send')
+  async sendFlowBatch(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: SendBatchWhatsappFlowDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const data = await this.whatsappFlowsService.dispatchFlowBatch(workspaceId, id, dto);
+    return {
+      message: `WhatsApp Flow batch dispatch completed (${data.sentCount}/${data.total} sent)`,
+      data,
+    };
+  }
+
+  @Post(':id/trigger')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'send')
+  async triggerFlow(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: SendWhatsappFlowDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const data = await this.whatsappFlowsService.dispatchFlow(workspaceId, id, dto);
+    return {
+      message: 'WhatsApp Flow triggered successfully',
+      data,
+    };
+  }
+
+  @Post(':id/test-operation')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'send')
+  async testFlowOperation(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: TestFlowOperationDto,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const data = await this.whatsappFlowsService.testOperation(workspaceId, dto, id);
+    return {
+      message: data.ok
+        ? 'External flow operation test succeeded'
+        : 'External flow operation test completed with error',
+      data,
+    };
+  }
+
   @Get(':id/submissions')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'read')
   async getFlowSubmissions(
     @Req() req: AuthenticatedRequest,
     @Param('id') id: string,
@@ -194,8 +309,25 @@ export class WhatsappFlowsController {
     };
   }
 
+  @Get(':id/dispatches')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows', 'read')
+  async getFlowDispatches(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Query('campaignId') campaignId?: string,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const data = await this.whatsappFlowsService.listDispatches(workspaceId, id, campaignId);
+    return {
+      message: 'WhatsApp Flow dispatches retrieved successfully',
+      data,
+    };
+  }
+
   @Delete(':id')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  @RequireScopes('flows')
   async deleteFlow(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;
     const data = await this.whatsappFlowsService.deleteOrDeprecateFlow(workspaceId, id);
@@ -245,4 +377,3 @@ export class WhatsappFlowsController {
     }
   }
 }
-

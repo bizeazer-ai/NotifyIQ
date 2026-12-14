@@ -55,6 +55,16 @@ export interface FlowExecutionResult {
   }>;
   webhookDeliveries?: WebhookDeliveryAttempt[];
   executionLog?: FlowExecutionLogStep[];
+  awaitingResponse?: boolean;
+  awaitingNodeId?: string;
+  interactiveOptions?: {
+    type: 'buttons' | 'list';
+    headerText?: string;
+    bodyText: string;
+    footerText?: string;
+    buttonText?: string;
+    items: Array<{ id: string; title: string; description?: string }>;
+  };
   startedAt?: string;
   completedAt?: string;
 }
@@ -119,6 +129,8 @@ export interface ExecuteFlowByIdOptions {
   externalWebhookUrls?: string[];
   isSimulation?: boolean;
   triggeredBy?: 'inbound' | 'api' | 'simulation' | 'campaign';
+  awaitingNodeId?: string;
+  buttonId?: string;
 }
 
 const MAX_EXECUTION_HISTORY = 200;
@@ -195,28 +207,86 @@ export class FlowExecutionEngine {
 
     let targetFlow: FlowDocument | null = null;
     let matchedTriggerNode: any = null;
+    let resumedVars: Record<string, any> = {};
 
-    // 1. Pass 1: Look for explicit keyword / button match across active flows
-    for (const flowItem of activeFlows) {
-      if (!flowItem.nodes || flowItem.nodes.length === 0) continue;
-      const triggers = flowItem.nodes.filter((n: any) => n.type === 'trigger');
+    // 0. Pass 0: Check if this conversation is awaiting an interactive button/list reply
+    const pendingState = (conversation as any)?.activeFlowState;
+    if (pendingState?.flowId && pendingState?.awaitingNodeId) {
+      const pendingFlow = activeFlows.find(
+        (f) => f._id?.toString() === String(pendingState.flowId),
+      );
+      if (pendingFlow) {
+        const waitingNode = (pendingFlow.nodes || []).find(
+          (n: any) => n.id === pendingState.awaitingNodeId,
+        );
+        const isTimedOut =
+          Boolean(pendingState.timeoutAt) && new Date(pendingState.timeoutAt) < new Date();
+        if (waitingNode) {
+          const nextNode = this.resolveInteractiveBranchNode(
+            pendingFlow,
+            waitingNode,
+            messageBody,
+            undefined,
+            isTimedOut,
+          );
+          if (!isSimulation) {
+            (conversation as any).activeFlowState = null;
+            if (typeof conversation.save === 'function') {
+              await conversation.save().catch(() => {});
+            }
+          }
+          if (nextNode) {
+            targetFlow = pendingFlow;
+            matchedTriggerNode = nextNode;
+            resumedVars = {
+              ...(pendingState.variables || {}),
+              lastSelectedOption: messageBody,
+            };
+          }
+        }
+      }
+    }
 
-      for (const tn of triggers) {
-        const config = tn.data || {};
-        if (config.triggerType === 'keyword' && Array.isArray(config.keywords) && config.keywords.length > 0) {
-          const isKeywordMatched = config.keywords.some((kw: string) => {
-            if (!kw) return false;
-            const cleanKw = kw.trim().toLowerCase();
-            return cleanKw.length > 0 && messageBody.toLowerCase().includes(cleanKw);
-          });
-          if (isKeywordMatched) {
+    // 1. Pass 1: Look for explicit keyword / regex / AI-keyword match across active flows
+    if (!targetFlow) {
+      for (const flowItem of activeFlows) {
+        if (!flowItem.nodes || flowItem.nodes.length === 0) continue;
+        const triggers = flowItem.nodes.filter((n: any) => n.type === 'trigger');
+
+        for (const tn of triggers) {
+          const config = tn.data || {};
+          const triggerType = config.triggerType || 'any_message';
+          const matchesKeywords =
+            Array.isArray(config.keywords) &&
+            config.keywords.some((kw: string) => {
+              const cleanKw = String(kw || '').trim().toLowerCase();
+              return cleanKw.length > 0 && messageBody.toLowerCase().includes(cleanKw);
+            });
+
+          let matchesRegex = false;
+          if (typeof config.regex === 'string' && config.regex.trim().length > 0) {
+            try {
+              const re = new RegExp(config.regex.trim(), config.caseSensitiveRegex ? '' : 'i');
+              matchesRegex = re.test(messageBody);
+            } catch {
+              matchesRegex = false;
+            }
+          }
+
+          if (
+            (triggerType === 'keyword' && (matchesKeywords || matchesRegex)) ||
+            (triggerType !== 'whatsapp_flow_submitted' &&
+              triggerType !== 'api_trigger' &&
+              triggerType !== 'webhook' &&
+              (matchesKeywords || matchesRegex))
+          ) {
             targetFlow = flowItem;
             matchedTriggerNode = tn;
             break;
           }
         }
+        if (targetFlow) break;
       }
-      if (targetFlow) break;
     }
 
     // 2. Pass 2: If no explicit keyword matched, find default catch-all active flow (exclude whatsapp_flow_submitted triggers)
@@ -226,7 +296,8 @@ export class FlowExecutionEngine {
         const defaultTrigger = flowItem.nodes.find(
           (n: any) =>
             n.type === 'trigger' &&
-            (n.data?.triggerType === 'any_message' || (!n.data?.triggerType && !n.data?.keywords?.length)),
+            (n.data?.triggerType === 'any_message' ||
+              (!n.data?.triggerType && !n.data?.keywords?.length && !n.data?.regex)),
         );
         if (defaultTrigger) {
           targetFlow = flowItem;
@@ -258,8 +329,8 @@ export class FlowExecutionEngine {
       sentiment,
       isSimulation,
       triggeredBy: isSimulation ? 'simulation' : 'inbound',
-      initialVars: options?.initialVars,
-      triggerPayload: options?.initialVars,
+      initialVars: { ...resumedVars, ...(options?.initialVars || {}) },
+      triggerPayload: { ...resumedVars, ...(options?.initialVars || {}) },
     });
   }
 
@@ -310,10 +381,26 @@ export class FlowExecutionEngine {
 
     const triggeredBy = options.triggeredBy || (isSimulation ? 'simulation' : 'api');
     const triggers = nodes.filter((n: any) => n.type === 'trigger');
-    const startNode =
+    let startNode =
       triggers.find((n: any) => n.data?.triggerType === 'api_trigger' || n.data?.triggerType === 'webhook') ||
       triggers[0] ||
       nodes[0];
+
+    if (options.awaitingNodeId) {
+      const waitingNode = nodes.find((n: any) => n.id === options.awaitingNodeId);
+      if (waitingNode) {
+        const branched = this.resolveInteractiveBranchNode(
+          flow,
+          waitingNode,
+          options.inputMessage || '',
+          options.buttonId,
+          false,
+        );
+        if (branched) {
+          startNode = branched;
+        }
+      }
+    }
 
     const normalizedPhone = options.recipientPhone
       ? options.recipientPhone.trim().startsWith('+')
@@ -525,6 +612,10 @@ export class FlowExecutionEngine {
     const combinedExternalUrls = Array.from(
       new Set([...(flow.externalWebhookUrls || []), ...(externalWebhookUrls || [])]),
     );
+
+    let awaitingResponse = false;
+    let awaitingNodeId: string | undefined;
+    let interactiveOptions: FlowExecutionResult['interactiveOptions'] | undefined;
 
     let currentNodeId: string | null = startNode.id;
     let steps = 0;
@@ -740,20 +831,94 @@ export class FlowExecutionEngine {
 
         case 'send_message': {
           const config = currentNode.data || {};
+          const delaySec = Math.min(Math.max(Number(config.delaySeconds) || 0, 0), 15);
+          if (delaySec > 0 && !isSimulation) {
+            await new Promise((resolve) => setTimeout(resolve, delaySec * 1000));
+          }
+
+          const rawHeader = config.headerText ? this.interpolateString(config.headerText, ctx) : '';
+          const rawFooter = config.footerText ? this.interpolateString(config.footerText, ctx) : '';
           const rawTemplate = config.messageText || config.label || 'Thank you for contacting us!';
           const msgText = this.interpolateString(rawTemplate, ctx);
           let stepStatus: 'success' | 'failed' = 'success';
 
+          const buttonsList = Array.isArray(config.buttons)
+            ? config.buttons
+                .filter((b: any) => b?.title?.trim())
+                .slice(0, 3)
+                .map((b: any, idx: number) => ({
+                  id: String(b.id || `btn_${idx + 1}`),
+                  title: this.interpolateString(b.title, ctx).slice(0, 20),
+                }))
+            : [];
+
+          const listSections = Array.isArray(config.listSections)
+            ? config.listSections
+                .map((sec: any, sIdx: number) => ({
+                  title: this.interpolateString(sec.title || `Options ${sIdx + 1}`, ctx).slice(0, 24),
+                  rows: Array.isArray(sec.rows)
+                    ? sec.rows
+                        .filter((r: any) => r?.title?.trim())
+                        .map((r: any, rIdx: number) => ({
+                          id: String(r.id || `list_${sIdx}_${rIdx}`),
+                          title: this.interpolateString(r.title, ctx).slice(0, 24),
+                          description: r.description
+                            ? this.interpolateString(r.description, ctx).slice(0, 72)
+                            : undefined,
+                        }))
+                    : [],
+                }))
+                .filter((sec: any) => sec.rows.length > 0)
+            : [];
+
+          const listItemsFlat = listSections.flatMap((sec: any) => sec.rows);
+          const hasList = listItemsFlat.length > 0;
+          const hasButtons = !hasList && buttonsList.length > 0;
+
           if (!isSimulation && contact?.phone) {
             try {
-              await this.executeWithTimeout(
-                this.messagesService.sendTextMessage(workspaceId, {
-                  to: contact.phone,
-                  body: msgText,
-                }),
-                10000,
-                null,
-              );
+              if (
+                hasList &&
+                typeof (this.messagesService as any).sendInteractiveListMessage === 'function'
+              ) {
+                await this.executeWithTimeout(
+                  (this.messagesService as any).sendInteractiveListMessage(workspaceId, {
+                    to: contact.phone,
+                    headerText: rawHeader || undefined,
+                    bodyText: msgText,
+                    footerText: rawFooter || undefined,
+                    buttonText: config.listButtonText || 'View Options',
+                    sections: listSections,
+                  }),
+                  10000,
+                  null,
+                );
+              } else if (
+                hasButtons &&
+                typeof (this.messagesService as any).sendInteractiveButtonsMessage === 'function'
+              ) {
+                await this.executeWithTimeout(
+                  (this.messagesService as any).sendInteractiveButtonsMessage(workspaceId, {
+                    to: contact.phone,
+                    headerText: rawHeader || undefined,
+                    bodyText: msgText,
+                    footerText: rawFooter || undefined,
+                    buttons: buttonsList,
+                  }),
+                  10000,
+                  null,
+                );
+              } else {
+                const formattedBody = [rawHeader, msgText, rawFooter].filter(Boolean).join('\n\n');
+                await this.executeWithTimeout(
+                  this.messagesService.sendTextMessage(workspaceId, {
+                    to: contact.phone,
+                    body: formattedBody,
+                  }),
+                  10000,
+                  null,
+                );
+              }
             } catch (err: any) {
               stepStatus = 'failed';
               this.logger.error(
@@ -762,7 +927,9 @@ export class FlowExecutionEngine {
             }
           }
 
-          actionsTaken.push(`sent_message: ${msgText}`);
+          actionsTaken.push(
+            `sent_message: ${msgText}${hasButtons ? ` [${buttonsList.map((b: any) => b.title).join(', ')}]` : ''}${hasList ? ` [List: ${listItemsFlat.map((r: any) => r.title).join(', ')}]` : ''}`,
+          );
           executionLog.push({
             nodeId: currentNode.id,
             type: 'send_message',
@@ -770,11 +937,47 @@ export class FlowExecutionEngine {
             status: stepStatus,
             durationMs: Date.now() - stepStartTime,
             detail: isSimulation
-              ? `[Simulation] Dispatched message: "${msgText}"`
+              ? `[Simulation${delaySec > 0 ? `, +${delaySec}s delay` : ''}] Dispatched message: "${msgText}"`
               : `Dispatched message: "${msgText}"`,
           });
 
-          currentNodeId = this.getNextNodeId(flow, currentNode.id, null);
+          const nodeEdges = (flow.edges || []).filter((e: any) => e.source === currentNode.id);
+          const hasInteractiveHandles =
+            (hasButtons || hasList) &&
+            (nodeEdges.some((e: any) => e.sourceHandle && e.sourceHandle !== 'default' && e.sourceHandle !== 'timeout') ||
+              nodeEdges.length === 0);
+
+          if (hasInteractiveHandles) {
+            awaitingResponse = true;
+            awaitingNodeId = currentNode.id;
+            interactiveOptions = {
+              type: hasList ? 'list' : 'buttons',
+              headerText: rawHeader || undefined,
+              bodyText: msgText,
+              footerText: rawFooter || undefined,
+              buttonText: hasList ? config.listButtonText || 'View Options' : undefined,
+              items: hasList ? listItemsFlat : buttonsList,
+            };
+
+            if (!isSimulation && conversation) {
+              const timeoutSec =
+                config.timeoutEnabled && Number(config.timeoutSeconds) > 0
+                  ? Number(config.timeoutSeconds)
+                  : null;
+              (conversation as any).activeFlowState = {
+                flowId: flow._id.toString(),
+                awaitingNodeId: currentNode.id,
+                timeoutAt: timeoutSec ? new Date(Date.now() + timeoutSec * 1000) : null,
+                variables: ctx.vars,
+              };
+              if (typeof conversation.save === 'function') {
+                await conversation.save().catch(() => {});
+              }
+            }
+            currentNodeId = null;
+          } else {
+            currentNodeId = this.getNextNodeId(flow, currentNode.id, null);
+          }
           break;
         }
 
@@ -1074,6 +1277,7 @@ export class FlowExecutionEngine {
       apiResponses,
       webhookDeliveries,
       executionLog,
+      ...(awaitingResponse ? { awaitingResponse, awaitingNodeId, interactiveOptions } : {}),
       startedAt,
       completedAt,
     };
@@ -1428,7 +1632,70 @@ export class FlowExecutionEngine {
   }
 
   /**
-   * Resolves the next node ID based on edge definitions and route label match
+   * Resolves the target node from an awaiting interactive Message node based on tapped button/list ID or text.
+   */
+  private resolveInteractiveBranchNode(
+    flow: Flow,
+    waitingNode: any,
+    inboundText: string,
+    explicitButtonId?: string,
+    isTimedOut?: boolean,
+  ): any | null {
+    const edges = (flow.edges || []).filter((e: any) => e.source === waitingNode.id);
+    if (edges.length === 0) return null;
+
+    if (isTimedOut) {
+      const timeoutEdge = edges.find(
+        (e: any) =>
+          e.sourceHandle === 'timeout' || String(e.label || '').toLowerCase() === 'timeout',
+      );
+      if (timeoutEdge) {
+        return (flow.nodes || []).find((n: any) => n.id === timeoutEdge.target) || null;
+      }
+    }
+
+    const inputNorm = String(inboundText || '').trim().toLowerCase();
+    const idNorm = String(explicitButtonId || '').trim().toLowerCase();
+    const data = waitingNode.data || {};
+    const candidates: Array<{ id: string; title: string }> = [
+      ...(Array.isArray(data.buttons) ? data.buttons : []),
+      ...(Array.isArray(data.listSections)
+        ? data.listSections.flatMap((s: any) => (Array.isArray(s.rows) ? s.rows : []))
+        : []),
+    ];
+
+    const matchedOption = candidates.find((opt) => {
+      const oid = String(opt.id || '').trim().toLowerCase();
+      const otitle = String(opt.title || '').trim().toLowerCase();
+      return (idNorm && oid === idNorm) || (inputNorm && (otitle === inputNorm || oid === inputNorm));
+    });
+
+    if (matchedOption) {
+      const edgeByHandle = edges.find(
+        (e: any) =>
+          String(e.sourceHandle || '').toLowerCase() === String(matchedOption.id || '').toLowerCase() ||
+          String(e.label || '').trim().toLowerCase() === String(matchedOption.title || '').trim().toLowerCase(),
+      );
+      if (edgeByHandle) {
+        return (flow.nodes || []).find((n: any) => n.id === edgeByHandle.target) || null;
+      }
+    }
+
+    if (idNorm) {
+      const byExplicitHandle = edges.find(
+        (e: any) => String(e.sourceHandle || '').toLowerCase() === idNorm,
+      );
+      if (byExplicitHandle) {
+        return (flow.nodes || []).find((n: any) => n.id === byExplicitHandle.target) || null;
+      }
+    }
+
+    const fallbackId = this.getNextNodeId(flow, waitingNode.id, inboundText || 'default');
+    return fallbackId ? (flow.nodes || []).find((n: any) => n.id === fallbackId) || null : null;
+  }
+
+  /**
+   * Resolves the next node ID based on edge definitions, sourceHandle, and route label match
    */
   private getNextNodeId(flow: Flow, sourceNodeId: string, routeLabel: string | null): string | null {
     const edges = flow.edges.filter((e: any) => e.source === sourceNodeId);
@@ -1436,6 +1703,11 @@ export class FlowExecutionEngine {
 
     if (routeLabel) {
       const routeLower = routeLabel.toLowerCase().trim();
+      const byHandle = edges.find(
+        (e: any) => e.sourceHandle && String(e.sourceHandle).toLowerCase().trim() === routeLower,
+      );
+      if (byHandle) return byHandle.target;
+
       // Try exact or substring match
       const matchedEdge = edges.find((e: any) => {
         if (!e.label) return false;
@@ -1461,7 +1733,13 @@ export class FlowExecutionEngine {
     }
 
     // Default fallback to first outgoing edge or edge labeled 'default'
-    const defaultEdge = edges.find((e: any) => e.label?.toLowerCase() === 'default') || edges[0];
+    const defaultEdge =
+      edges.find(
+        (e: any) =>
+          e.sourceHandle === 'default' ||
+          e.sourceHandle === 'start' ||
+          e.label?.toLowerCase() === 'default',
+      ) || edges[0];
     return defaultEdge ? defaultEdge.target : null;
   }
 

@@ -28,9 +28,19 @@ interface CampaignStats {
 interface CampaignListItem {
   _id: string;
   name: string;
-  campaignMode: 'broadcast' | 'blast' | 'conversational_flow';
+  campaignMode: 'broadcast' | 'blast' | 'template' | 'conversational_flow' | 'whatsapp_flow';
   status: string;
   flowId?: string | null;
+  whatsappFlowId?: string | null;
+  whatsappFlowDispatchType?: 'interactive' | 'template';
+  flowSubmissionCount?: number;
+  flowSubmissionSummary?: {
+    dispatched: number;
+    sent: number;
+    submitted: number;
+    expired: number;
+    submissionsCount: number;
+  };
   triggeredBy?: 'dashboard' | 'api_key';
   totalTargeted?: number;
   sentCount?: number;
@@ -57,7 +67,7 @@ interface WebhookItem {
 
 export default function CampaignsPage() {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<'broadcast' | 'flows'>('broadcast');
+  const [activeTab, setActiveTab] = useState<'broadcast' | 'flows' | 'whatsapp_flows'>('broadcast');
   const [focusedCampaignId, setFocusedCampaignId] = useState<string | undefined>(undefined);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -82,6 +92,7 @@ export default function CampaignsPage() {
   const [dispatchType, setDispatchType] = useState<'instant' | 'scheduled'>('instant');
   const [scheduledAt, setScheduledAt] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
+  const [cancellingCampaignId, setCancellingCampaignId] = useState<string | null>(null);
 
   // Dynamic Template Values
   const [headerUrl, setHeaderUrl] = useState('');
@@ -205,6 +216,32 @@ export default function CampaignsPage() {
     }
   };
 
+  const handleCancelCampaign = async (cmp: CampaignListItem) => {
+    const confirmed = await swal.confirm(
+      'Cancel Campaign',
+      `Stop "${cmp.name}"? This cancels queued/scheduled sends and marks active recipient sessions as cancelled.`,
+      'Yes, Cancel Campaign',
+    );
+    if (!confirmed) return;
+
+    setCancellingCampaignId(cmp._id);
+    try {
+      const res = await apiClient.post<{
+        data?: { cancelledSessionsCount?: number; removedQueuedJobs?: number };
+      }>(`/api/messages/campaigns/${cmp._id}/cancel`, {});
+      const sessionsCleared = res?.data?.cancelledSessionsCount || 0;
+      const jobsRemoved = res?.data?.removedQueuedJobs || 0;
+      toast.success(
+        `Campaign "${cmp.name}" cancelled (${jobsRemoved} queued job(s) removed, ${sessionsCleared} active session(s) stopped).`,
+      );
+      await loadData();
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to cancel campaign');
+    } finally {
+      setCancellingCampaignId(null);
+    }
+  };
+
   return (
     <div className="page-container">
       <header className="page-header">
@@ -241,7 +278,7 @@ export default function CampaignsPage() {
       </header>
 
       {/* Campaign Mode Tabs */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '24px', borderBottom: '1px solid var(--color-border)', paddingBottom: '12px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '24px', borderBottom: '1px solid var(--color-border)', paddingBottom: '12px', flexWrap: 'wrap' }}>
         <button
           type="button"
           className={`btn ${activeTab === 'broadcast' ? 'btn-primary' : 'btn-ghost'}`}
@@ -264,11 +301,25 @@ export default function CampaignsPage() {
             INTERACTIVE
           </span>
         </button>
+
+        <button
+          type="button"
+          className={`btn ${activeTab === 'whatsapp_flows' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setActiveTab('whatsapp_flows')}
+          style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}
+        >
+          <Icon name="document" size={14} />
+          <span>WhatsApp Flow Submissions</span>
+          <span className="nav-badge" style={{ backgroundColor: 'var(--color-info-muted)', color: 'var(--color-info)', fontSize: '10px', padding: '1px 6px' }}>
+            NFM FORMS
+          </span>
+        </button>
       </div>
 
-      {activeTab === 'flows' ? (
+      {activeTab === 'flows' || activeTab === 'whatsapp_flows' ? (
         <CampaignFlowViewer
           initialCampaignId={focusedCampaignId}
+          initialViewMode={activeTab === 'whatsapp_flows' ? 'whatsapp_flows' : 'conversational'}
           onCampaignFilterChange={(id) => setFocusedCampaignId(id === 'all' ? undefined : id)}
         />
       ) : loading ? (
@@ -652,9 +703,23 @@ export default function CampaignsPage() {
                                 Flow: {String(cmp.flowId).slice(0, 10)}...
                               </div>
                             )}
+                            {cmp.whatsappFlowId && (
+                              <div style={{ fontSize: '11px', color: 'var(--color-primary)', fontFamily: 'monospace', marginTop: '2px' }}>
+                                WA Flow: {String(cmp.whatsappFlowId).slice(0, 10)}... ({cmp.whatsappFlowDispatchType || 'interactive'})
+                              </div>
+                            )}
                           </td>
                           <td style={{ padding: '12px' }}>
-                            <span className="badge badge-neutral" style={{ fontSize: '11px', marginRight: '6px' }}>
+                            <span
+                              className="badge badge-neutral"
+                              style={{
+                                fontSize: '11px',
+                                marginRight: '6px',
+                                ...(cmp.campaignMode === 'whatsapp_flow'
+                                  ? { backgroundColor: 'var(--color-info-muted)', color: 'var(--color-info)' }
+                                  : {}),
+                              }}
+                            >
                               {cmp.campaignMode}
                             </span>
                             {cmp.triggeredBy === 'api_key' && (
@@ -669,7 +734,12 @@ export default function CampaignsPage() {
                                 fontSize: '11px',
                                 fontWeight: 700,
                                 textTransform: 'uppercase',
-                                color: cmp.status === 'completed' ? 'var(--color-success)' : cmp.status === 'failed' ? 'var(--color-error)' : 'var(--color-primary)',
+                                color:
+                                  cmp.status === 'completed'
+                                    ? 'var(--color-success)'
+                                    : cmp.status === 'failed' || cmp.status === 'cancelled'
+                                    ? 'var(--color-error)'
+                                    : 'var(--color-primary)',
                               }}
                             >
                               {cmp.status}
@@ -679,6 +749,9 @@ export default function CampaignsPage() {
                             {cmp.sentCount || 0}/{cmp.totalTargeted || 0} sent
                             {cmp.campaignMode === 'conversational_flow' && (
                               <span> • {cmp.flowCompletedCount || 0} completed</span>
+                            )}
+                            {cmp.campaignMode === 'whatsapp_flow' && (
+                              <span> • {cmp.flowSubmissionCount ?? cmp.flowSubmissionSummary?.submissionsCount ?? 0} submitted</span>
                             )}
                           </td>
                           <td style={{ padding: '12px', fontSize: '12px' }}>
@@ -700,22 +773,60 @@ export default function CampaignsPage() {
                             )}
                           </td>
                           <td style={{ padding: '12px', textAlign: 'right' }}>
-                            {cmp.campaignMode === 'conversational_flow' || cmp.flowId ? (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => {
-                                  setFocusedCampaignId(cmp._id);
-                                  setActiveTab('flows');
-                                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                                }}
-                              >
-                                <Icon name="eye" size={13} />
-                                <span>Flow Sessions</span>
-                              </button>
-                            ) : (
-                              <span style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>Broadcast</span>
-                            )}
+                            <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                              {(['scheduled', 'processing', 'paused'].includes(cmp.status) ||
+                                (cmp.campaignMode === 'conversational_flow' && cmp.status === 'completed')) && (
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-sm"
+                                  disabled={cancellingCampaignId === cmp._id}
+                                  onClick={() => handleCancelCampaign(cmp)}
+                                  title="Cancel campaign & stop active sessions"
+                                >
+                                  <Icon name="close" size={12} />
+                                  <span>{cancellingCampaignId === cmp._id ? 'Cancelling...' : 'Cancel'}</span>
+                                </button>
+                              )}
+                              {cmp.campaignMode === 'whatsapp_flow' || cmp.whatsappFlowId ? (
+                                <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => {
+                                      setFocusedCampaignId(cmp._id);
+                                      setActiveTab('whatsapp_flows');
+                                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                                    }}
+                                  >
+                                    <Icon name="eye" size={13} />
+                                    <span>Form Submissions</span>
+                                  </button>
+                                  <Link
+                                    to="/flows/whatsapp"
+                                    className="btn btn-ghost btn-sm"
+                                    title="Open WhatsApp Flows Studio"
+                                    style={{ padding: '4px 8px' }}
+                                  >
+                                    <Icon name="external-link" size={13} />
+                                  </Link>
+                                </div>
+                              ) : cmp.campaignMode === 'conversational_flow' || cmp.flowId ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => {
+                                    setFocusedCampaignId(cmp._id);
+                                    setActiveTab('flows');
+                                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                                  }}
+                                >
+                                  <Icon name="eye" size={13} />
+                                  <span>Flow Sessions</span>
+                                </button>
+                              ) : (
+                                <span style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>Broadcast</span>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );

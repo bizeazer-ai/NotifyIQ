@@ -89,12 +89,18 @@ export const FlowNodeSchema = z.object({
 
 export type FlowNodeContract = z.infer<typeof FlowNodeSchema>;
 
-export const FlowEdgeSchema = z.object({
-  id: z.string(),
-  source: z.string(),
-  target: z.string(),
-  label: z.string().optional(),
-});
+export const FlowEdgeSchema = z
+  .object({
+    id: z.string(),
+    source: z.string(),
+    target: z.string(),
+    sourceHandle: z.string().optional(),
+    targetHandle: z.string().optional(),
+    label: z.string().optional(),
+    type: z.string().optional(),
+    data: z.record(z.string(), z.any()).optional(),
+  })
+  .passthrough();
 
 export type FlowEdgeContract = z.infer<typeof FlowEdgeSchema>;
 

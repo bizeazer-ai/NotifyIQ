@@ -1,5 +1,18 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, Schema as MongooseSchema } from 'mongoose';
+import type { WhatsappFlowWebhookTarget } from './whatsapp-flow.schema.js';
+
+export interface WhatsappFlowWebhookDeliveryRecord {
+  event?: string;
+  webhookId?: string;
+  name?: string;
+  url: string;
+  status: 'success' | 'failed';
+  statusCode?: number | null;
+  error?: string | null;
+  durationMs?: number;
+  at?: Date | string;
+}
 
 export type WhatsappFlowDispatchDocument = WhatsappFlowDispatch & Document;
 
@@ -45,6 +58,27 @@ export class WhatsappFlowDispatch {
 
   @Prop({ type: String, default: null })
   waMessageId: string | null;
+
+  @Prop({ type: String, default: null, index: true })
+  batchId: string | null;
+
+  @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
+  initialData: Record<string, any>;
+
+  @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
+  externalContext: Record<string, any>;
+
+  @Prop({ type: [String], default: [] })
+  targetWebhookIds: string[];
+
+  @Prop({ type: [String], default: [] })
+  externalWebhookUrls: string[];
+
+  @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
+  webhookTargets: WhatsappFlowWebhookTarget[];
+
+  @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
+  webhookDeliveries: WhatsappFlowWebhookDeliveryRecord[];
 
   @Prop({ type: Date, default: null })
   submittedAt: Date | null;
@@ -97,6 +131,15 @@ export class WhatsappFlowSubmission {
 
   @Prop({ type: String, default: '' })
   rawResponseJson: string;
+
+  @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
+  initialData: Record<string, any>;
+
+  @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
+  externalContext: Record<string, any>;
+
+  @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
+  webhookDeliveries: WhatsappFlowWebhookDeliveryRecord[];
 
   @Prop({ type: Date, default: Date.now })
   submittedAt: Date;

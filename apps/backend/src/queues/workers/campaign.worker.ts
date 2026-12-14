@@ -8,7 +8,7 @@ import { Workspace, WorkspaceDocument } from '../../database/schemas/workspace.s
 import { Contact, ContactDocument } from '../../database/schemas/contact.schema.js';
 import { Conversation, ConversationDocument } from '../../database/schemas/conversation.schema.js';
 import { Message, MessageDocument } from '../../database/schemas/message.schema.js';
-import { Campaign, CampaignDocument } from '../../database/schemas/campaign.schema.js';
+import { Campaign, CampaignDocument, ICampaignWhatsappFlowConfig } from '../../database/schemas/campaign.schema.js';
 import { decrypt } from '../../lib/utils/encryption.js';
 import { SocketGateway } from '../../socket/socket.gateway.js';
 import { SubscriptionLockService, PlatformFeature } from '../../common/services/subscription-lock.service.js';
@@ -28,9 +28,12 @@ interface CampaignJobData {
     bodyParams?: string[];
     buttonParams?: string[];
   };
-  campaignMode?: 'broadcast' | 'blast' | 'conversational_flow';
+  campaignMode?: 'broadcast' | 'blast' | 'template' | 'conversational_flow' | 'whatsapp_flow';
   flowId?: string | null;
   flow?: any;
+  whatsappFlowId?: string | null;
+  whatsappFlowDispatchType?: 'interactive' | 'template';
+  whatsappFlowConfig?: ICampaignWhatsappFlowConfig | null;
   externalContext?: Record<string, any>;
   recipientVariables?: Record<string, Record<string, any>>;
   targetWebhookIds?: string[];
@@ -100,53 +103,174 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         const businessAccountId = workspace.waba.businessAccountId;
         const isMock = process.env.MOCK_SERVICES === 'true';
 
-        // 1b. Resolve template's original registered language and components from Meta
-        let originalLanguageCode = languageCode && languageCode !== 'en' ? languageCode : 'en_US';
-        let templateBodyText = '';
-        let flowButtonMeta: { index: number; flowId?: string } | null = null;
-        if (!isMock && businessAccountId) {
-          try {
-            const tplLookupUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/message_templates?name=${templateName}`;
-            const tplRes = await fetch(tplLookupUrl, {
-              headers: { Authorization: `Bearer ${decryptedToken}` },
-            });
-            const tplData = (await tplRes.json()) as any;
-            if (tplRes.ok && tplData.data && tplData.data.length > 0) {
-              const matchedTpl = tplData.data.find((t: any) => t.name === templateName);
-              if (matchedTpl?.language) {
-                originalLanguageCode = matchedTpl.language;
-                console.log(`[CampaignWorker] Resolved template '${templateName}' original language: '${originalLanguageCode}'`);
-              }
-              const bodyComp = matchedTpl?.components?.find((c: any) => c.type === 'BODY');
-              if (bodyComp?.text) {
-                templateBodyText = bodyComp.text;
-              }
-              const buttonsComp = matchedTpl?.components?.find((c: any) => c.type === 'BUTTONS');
-              if (Array.isArray(buttonsComp?.buttons)) {
-                const idx = buttonsComp.buttons.findIndex((b: any) => b.type === 'FLOW');
-                if (idx >= 0) {
-                  flowButtonMeta = {
-                    index: idx,
-                    flowId: buttonsComp.buttons[idx]?.flow_id,
-                  };
-                }
-              }
-            }
-          } catch (err: any) {
-            console.warn(`[CampaignWorker] Unable to fetch template language details from Meta: ${err.message}`);
-          }
-        }
-
         let successCount = 0;
         let skipCount = 0;
 
-        // Check if campaign is configured for Conversational Multi-Step Flow (inline or attached flowId)
         const typedJobData = job.data as CampaignJobData;
         let campaignDoc: CampaignDocument | null = null;
         if (this.campaignModel && campaignId && /^[0-9a-fA-F]{24}$/.test(campaignId)) {
           campaignDoc = await this.campaignModel.findById(campaignId).exec();
+          if (campaignDoc?.status === 'cancelled') {
+            console.log(`[CampaignWorker] Campaign ${campaignId} was already cancelled. Aborting job.`);
+            return { campaignId, cancelled: true, successCount: 0, skipCount: 0 };
+          }
         }
 
+        const isCancelledNow = async (): Promise<boolean> => {
+          if (!this.campaignModel || !campaignId || !/^[0-9a-fA-F]{24}$/.test(campaignId)) {
+            return false;
+          }
+          const latest = await this.campaignModel.findById(campaignId).select('status').lean();
+          return latest?.status === 'cancelled';
+        };
+
+        const mergedTargetWebhookIds = Array.from(
+          new Set(
+            [
+              ...(campaignDoc?.targetWebhookIds || []),
+              ...(typedJobData.targetWebhookIds || []),
+            ].filter(Boolean),
+          ),
+        );
+        const mergedExternalWebhookUrls = Array.from(
+          new Set(
+            [
+              ...(campaignDoc?.externalWebhookUrls || []),
+              ...(typedJobData.externalWebhookUrls || []),
+            ].filter(Boolean),
+          ),
+        );
+        const mergedWebhookTargets =
+          (typedJobData.webhookTargets && typedJobData.webhookTargets.length > 0
+            ? typedJobData.webhookTargets
+            : campaignDoc?.webhookTargets) || [];
+
+        const baseExternalContext = {
+          ...(campaignDoc?.externalContext || {}),
+          ...(typedJobData.externalContext || {}),
+        };
+
+        // Check if campaign is configured for WhatsApp Flow Form dispatch
+        const resolvedWhatsappFlowId =
+          typedJobData.whatsappFlowId ||
+          (campaignDoc?.whatsappFlowId ? String(campaignDoc.whatsappFlowId) : null);
+
+        const isWhatsappFlow =
+          typedJobData.campaignMode === 'whatsapp_flow' ||
+          campaignDoc?.campaignMode === 'whatsapp_flow' ||
+          Boolean(resolvedWhatsappFlowId);
+
+        if (isWhatsappFlow) {
+          if (!this.whatsappFlowsService) {
+            throw new Error('WhatsappFlowsService is unavailable for whatsapp_flow campaign');
+          }
+          if (!resolvedWhatsappFlowId) {
+            throw new Error(`whatsappFlowId is missing for whatsapp_flow campaign ${campaignId}`);
+          }
+
+          const flowConfig: ICampaignWhatsappFlowConfig = {
+            ...(campaignDoc?.whatsappFlowConfig || {}),
+            ...(typedJobData.whatsappFlowConfig || {}),
+          };
+
+          const dispatchType: 'interactive' | 'template' =
+            typedJobData.whatsappFlowDispatchType ||
+            campaignDoc?.whatsappFlowDispatchType ||
+            (flowConfig.templateName || templateName ? 'template' : 'interactive');
+
+          let cancelledMidRun = false;
+          for (const contactId of contactIds) {
+            if (await isCancelledNow()) {
+              cancelledMidRun = true;
+              console.log(`[CampaignWorker] WhatsApp Flow Campaign ${campaignId} cancelled mid-batch after ${successCount} sent.`);
+              break;
+            }
+            const contact = await this.contactModel.findById(contactId);
+            if (!contact || contact.optedOut || contact.deletionRequestedAt) {
+              skipCount++;
+              continue;
+            }
+            await this.enforceRateLimit(phoneNumberId);
+
+            const cleanPhone = contact.phone.replace(/[\s+\-()]/g, '');
+            const perRecipientVars =
+              typedJobData.recipientVariables?.[contactId] ||
+              typedJobData.recipientVariables?.[cleanPhone] ||
+              {};
+            const mergedRecipientContext = {
+              ...baseExternalContext,
+              ...perRecipientVars,
+            };
+            const mergedInitialData = {
+              ...(flowConfig.initialData && typeof flowConfig.initialData === 'object'
+                ? flowConfig.initialData
+                : {}),
+              ...baseExternalContext,
+              ...perRecipientVars,
+            };
+
+            try {
+              await this.whatsappFlowsService.dispatchFlow(workspaceId, resolvedWhatsappFlowId, {
+                to: contact.phone,
+                dispatchType,
+                templateName: flowConfig.templateName || (dispatchType === 'template' ? templateName : undefined),
+                languageCode: flowConfig.languageCode || languageCode || 'en_US',
+                ctaText: flowConfig.ctaText,
+                headerText: flowConfig.headerText,
+                bodyText: flowConfig.bodyText,
+                footerText: flowConfig.footerText,
+                initialScreen: flowConfig.initialScreen,
+                initialData: mergedInitialData,
+                draftMode: flowConfig.draftMode,
+                campaignId,
+                externalContext: mergedRecipientContext,
+                targetWebhookIds: mergedTargetWebhookIds,
+                externalWebhookUrls: mergedExternalWebhookUrls,
+                webhookTargets: mergedWebhookTargets,
+              });
+              successCount++;
+            } catch (err: any) {
+              console.error(
+                `[CampaignWorker] WhatsApp Flow dispatch failed for contact ${contact.phone}:`,
+                err.message,
+              );
+              skipCount++;
+            }
+          }
+
+          if (this.campaignModel && campaignId && /^[0-9a-fA-F]{24}$/.test(campaignId)) {
+            const finalStatus = cancelledMidRun
+              ? 'cancelled'
+              : successCount === 0 && skipCount > 0
+                ? 'failed'
+                : 'completed';
+            await this.campaignModel.findByIdAndUpdate(campaignId, {
+              status: finalStatus,
+              sentCount: successCount,
+              failedCount: skipCount,
+              completedAt: new Date(),
+            });
+
+            this.socketGateway.emitToWorkspace(workspaceId, 'campaign:status', {
+              campaignId,
+              status: finalStatus,
+              sentCount: successCount,
+              failedCount: skipCount,
+            });
+          }
+
+          console.log(
+            `[CampaignWorker] WhatsApp Flow Campaign ${campaignId} dispatched: ${successCount} sent, ${skipCount} skipped.`,
+          );
+          return {
+            campaignId,
+            successCount,
+            skipCount,
+            mode: 'whatsapp_flow',
+          };
+        }
+
+        // Check if campaign is configured for Conversational Multi-Step Flow (inline or attached flowId)
         const isConversational =
           typedJobData.campaignMode === 'conversational_flow' ||
           campaignDoc?.campaignMode === 'conversational_flow' ||
@@ -168,12 +292,13 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
             webhookTargets: typedJobData.webhookTargets || [],
           };
 
-          const baseExternalContext = {
-            ...(campaignDoc?.externalContext || {}),
-            ...(typedJobData.externalContext || {}),
-          };
-
+          let cancelledMidRun = false;
           for (const contactId of contactIds) {
+            if (await isCancelledNow()) {
+              cancelledMidRun = true;
+              console.log(`[CampaignWorker] WhatsApp Flow Campaign ${campaignId} cancelled mid-batch after ${successCount} sent.`);
+              break;
+            }
             const contact = await this.contactModel.findById(contactId);
             if (!contact || contact.optedOut || contact.deletionRequestedAt) {
               skipCount++;
@@ -218,7 +343,11 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
             await this.campaignModel.findByIdAndUpdate(campaignId, {
               sentCount: successCount,
               failedCount: skipCount,
-              ...(successCount === 0 ? { status: 'failed', completedAt: new Date() } : {}),
+              ...(cancelledMidRun
+                ? { status: 'cancelled', completedAt: new Date() }
+                : successCount === 0
+                  ? { status: 'failed', completedAt: new Date() }
+                  : {}),
             });
           }
 
@@ -228,8 +357,51 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
           return { successCount, skipCount, mode: 'conversational_flow' };
         }
 
+        // 1b. Resolve template's original registered language and components from Meta
+        let originalLanguageCode = languageCode && languageCode !== 'en' ? languageCode : 'en_US';
+        let templateBodyText = '';
+        let flowButtonMeta: { index: number; flowId?: string } | null = null;
+        if (!isMock && businessAccountId) {
+          try {
+            const tplLookupUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/message_templates?name=${templateName}`;
+            const tplRes = await fetch(tplLookupUrl, {
+              headers: { Authorization: `Bearer ${decryptedToken}` },
+            });
+            const tplData = (await tplRes.json()) as any;
+            if (tplRes.ok && tplData.data && tplData.data.length > 0) {
+              const matchedTpl = tplData.data.find((t: any) => t.name === templateName);
+              if (matchedTpl?.language) {
+                originalLanguageCode = matchedTpl.language;
+                console.log(`[CampaignWorker] Resolved template '${templateName}' original language: '${originalLanguageCode}'`);
+              }
+              const bodyComp = matchedTpl?.components?.find((c: any) => c.type === 'BODY');
+              if (bodyComp?.text) {
+                templateBodyText = bodyComp.text;
+              }
+              const buttonsComp = matchedTpl?.components?.find((c: any) => c.type === 'BUTTONS');
+              if (Array.isArray(buttonsComp?.buttons)) {
+                const idx = buttonsComp.buttons.findIndex((b: any) => b.type === 'FLOW');
+                if (idx >= 0) {
+                  flowButtonMeta = {
+                    index: idx,
+                    flowId: buttonsComp.buttons[idx]?.flow_id,
+                  };
+                }
+              }
+            }
+          } catch (err: any) {
+            console.warn(`[CampaignWorker] Unable to fetch template language details from Meta: ${err.message}`);
+          }
+        }
+
         // 2. Loop through contact list sequentially to enforce rate-limiting
+        let broadcastCancelledMidRun = false;
         for (const contactId of contactIds) {
+          if (await isCancelledNow()) {
+            broadcastCancelledMidRun = true;
+            console.log(`[CampaignWorker] Broadcast Campaign ${campaignId} cancelled mid-batch after ${successCount} sent.`);
+            break;
+          }
           const contact = await this.contactModel.findById(contactId);
 
           // Skip if contact opted out or deletion is pending (DPDP Compliance check)
@@ -303,6 +475,15 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
           // Inject per-recipient flow_token button component when template contains a FLOW CTA
           if (flowButtonMeta && this.whatsappFlowsService) {
             try {
+              const cleanPhone = contact.phone.replace(/[\s+\-()]/g, '');
+              const perRecipientVars =
+                typedJobData.recipientVariables?.[contactId] ||
+                typedJobData.recipientVariables?.[cleanPhone] ||
+                {};
+              const mergedRecipientContext = {
+                ...baseExternalContext,
+                ...perRecipientVars,
+              };
               const dispatch = await this.whatsappFlowsService.createDispatchToken({
                 workspaceId,
                 metaFlowId: flowButtonMeta.flowId || 'template_flow',
@@ -311,6 +492,12 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
                 conversationId: conversation._id.toString(),
                 campaignId,
                 dispatchType: 'template',
+                ...(Object.keys(mergedRecipientContext).length > 0
+                  ? { externalContext: mergedRecipientContext, initialData: mergedRecipientContext }
+                  : {}),
+                ...(mergedTargetWebhookIds.length > 0 ? { targetWebhookIds: mergedTargetWebhookIds } : {}),
+                ...(mergedExternalWebhookUrls.length > 0 ? { externalWebhookUrls: mergedExternalWebhookUrls } : {}),
+                ...(mergedWebhookTargets.length > 0 ? { webhookTargets: mergedWebhookTargets } : {}),
               });
               metaComponents.push({
                 type: 'button',
@@ -396,8 +583,9 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         }
 
         if (this.campaignModel && campaignId && /^[0-9a-fA-F]{24}$/.test(campaignId)) {
+          const finalBroadcastStatus = broadcastCancelledMidRun ? 'cancelled' : 'completed';
           await this.campaignModel.findByIdAndUpdate(campaignId, {
-            status: 'completed',
+            status: finalBroadcastStatus,
             sentCount: successCount,
             failedCount: skipCount,
             completedAt: new Date(),
@@ -405,7 +593,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
 
           this.socketGateway.emitToWorkspace(workspaceId, 'campaign:status', {
             campaignId,
-            status: 'completed',
+            status: finalBroadcastStatus,
             sentCount: successCount,
             failedCount: skipCount,
           });

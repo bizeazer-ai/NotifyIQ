@@ -295,6 +295,13 @@ export class CampaignFlowService {
         return true; // Suppress generic AI reply since message belonged to an orphaned campaign flow
       }
 
+      if (campaign.status === 'cancelled') {
+        session.status = 'cancelled';
+        session.lastActivityAt = new Date();
+        await session.save();
+        return false; // Cancelled campaign no longer intercepts inbound replies
+      }
+
       if (campaign.status === 'paused' || campaign.status === 'failed') {
         return true; // Suppress generic AI reply while campaign is paused or failed
       }

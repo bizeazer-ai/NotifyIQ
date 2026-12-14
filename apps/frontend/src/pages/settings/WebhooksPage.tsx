@@ -71,6 +71,12 @@ const EVENT_METADATA: Record<string, { label: string; group: string; desc: strin
     desc: 'Triggered when a visual flow automation step completes its execution.',
     color: '#6366F1',
   },
+  'whatsapp_flow.dispatched': {
+    label: 'WhatsApp Flow Dispatched',
+    group: 'AI & Automation',
+    desc: 'Triggered when a Meta WhatsApp Flow form is dispatched via API or Campaign.',
+    color: '#6366F1',
+  },
   'whatsapp_flow.submitted': {
     label: 'WhatsApp Flow Submitted',
     group: 'AI & Automation',

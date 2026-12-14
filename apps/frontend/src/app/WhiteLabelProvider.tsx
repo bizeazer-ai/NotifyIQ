@@ -217,7 +217,15 @@ export const WhiteLabelProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       }
 
-      // Fallback: If logged in or standard domain, query current workspace branding
+      // Fallback: Only query workspace branding if a session token exists
+      const hasToken =
+        typeof window !== 'undefined' && Boolean(localStorage.getItem('notifyiq_token'));
+      if (!hasToken) {
+        applyThemeToDom(DEFAULT_BRANDING);
+        setBranding(DEFAULT_BRANDING);
+        return;
+      }
+
       const res = await apiClient
         .get<{ data: WhiteLabelBranding }>('/api/workspaces/whitelabel/settings')
         .catch(() => null);

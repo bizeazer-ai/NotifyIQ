@@ -1,6 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
-import { DOCS_NAVIGATION } from '@/lib/docs-nav';
+import { DOCS_NAVIGATION, ALL_DOC_PAGES } from '@/lib/docs-nav';
 
 export const metadata = {
   title: 'Documentation Hub | NotifyIQ Platform',
@@ -54,7 +54,7 @@ export default function DocsHomePage() {
       <div className="space-y-10">
         <div className="flex items-center justify-between">
           <h2 className="text-xl font-bold text-slate-950 dark:text-white">Explore by Module</h2>
-          <span className="text-xs text-slate-500 font-mono">13 Comprehensive Guides</span>
+          <span className="text-xs text-slate-500 font-mono">{ALL_DOC_PAGES.length} Comprehensive Guides</span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

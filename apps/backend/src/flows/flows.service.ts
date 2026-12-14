@@ -1,12 +1,16 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Flow, FlowDocument } from '../database/schemas/flow.schema.js';
+import { Conversation, ConversationDocument } from '../database/schemas/conversation.schema.js';
+import { SocketGateway } from '../socket/socket.gateway.js';
 
 @Injectable()
 export class FlowsService {
   constructor(
     @InjectModel(Flow.name) private readonly flowModel: Model<FlowDocument>,
+    @Optional() @InjectModel(Conversation.name) private readonly conversationModel?: Model<ConversationDocument>,
+    @Optional() private readonly socketGateway?: SocketGateway,
   ) {}
 
   async createFlow(
@@ -124,6 +128,40 @@ export class FlowsService {
     flow.active = active;
     await flow.save();
     return flow;
+  }
+
+  /**
+   * Cancels an active workflow: deactivates the flow and clears any active
+   * multi-turn interactive conversation sessions waiting on nodes in this flow.
+   */
+  async cancelFlow(
+    workspaceId: string,
+    flowId: string,
+  ): Promise<{ flow: FlowDocument; clearedConversationsCount: number }> {
+    const flow = await this.getFlowById(workspaceId, flowId);
+    flow.active = false;
+    await flow.save();
+
+    let clearedConversationsCount = 0;
+    if (this.conversationModel && typeof this.conversationModel.updateMany === 'function') {
+      const updateRes = await this.conversationModel.updateMany(
+        { workspaceId, 'activeFlowState.flowId': flowId },
+        { $set: { activeFlowState: null } },
+      );
+      clearedConversationsCount = Number(
+        (updateRes as any)?.modifiedCount ?? (updateRes as any)?.nModified ?? 0,
+      );
+    }
+
+    if (this.socketGateway) {
+      this.socketGateway.emitToWorkspace(workspaceId, 'flow:cancelled', {
+        flowId,
+        active: false,
+        clearedConversationsCount,
+      });
+    }
+
+    return { flow, clearedConversationsCount };
   }
 
   async duplicateFlow(workspaceId: string, flowId: string): Promise<FlowDocument> {

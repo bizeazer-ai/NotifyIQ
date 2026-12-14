@@ -1,10 +1,127 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { apiClient } from '../../lib/api/apiClient';
 import { Icon } from '../../components/ui/Icon';
 import { LoadingState } from '../../components/ui/LoadingState';
 import { ErrorAlert } from '../../components/ui/ErrorAlert';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { toast, swal } from '../../lib/alerts';
+
+type ExternalFlowAuthType = 'none' | 'bearer' | 'api_key' | 'basic' | 'login_token' | 'custom';
+
+interface KeyValueRow {
+  key: string;
+  value: string;
+}
+
+interface NamedWebhookTarget {
+  id?: string;
+  name: string;
+  url: string;
+  secret?: string;
+}
+
+interface RegisteredWebhookOption {
+  _id?: string;
+  id?: string;
+  description: string;
+  url: string;
+  events: string[];
+  isActive: boolean;
+}
+
+interface ExternalFlowAuthConfig {
+  authType?: ExternalFlowAuthType;
+  authToken?: string;
+  apiKeyHeader?: string;
+  apiKeyValue?: string;
+  basicUsername?: string;
+  basicPassword?: string;
+  loginUrl?: string;
+  loginMethod?: 'GET' | 'POST' | 'PUT' | 'PATCH';
+  loginHeaders?: Record<string, string>;
+  loginBody?: any;
+  loginTokenPath?: string;
+  loginHeaderName?: string;
+  loginTokenPrefix?: string;
+  headers?: Record<string, string>;
+}
+
+interface ExternalFlowOperationConfig extends ExternalFlowAuthConfig {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH';
+  url: string;
+  queryParams?: Record<string, string>;
+  body?: any;
+  timeoutMs?: number;
+  responseMapping?: Record<string, any>;
+  nextScreen?: string;
+  errorScreen?: string;
+}
+
+interface OperationDraft {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH';
+  url: string;
+  authOverride: 'inherit' | ExternalFlowAuthType;
+  authToken: string;
+  apiKeyHeader: string;
+  apiKeyValue: string;
+  basicUsername: string;
+  basicPassword: string;
+  loginUrl: string;
+  loginMethod: 'GET' | 'POST' | 'PUT' | 'PATCH';
+  loginHeaderRows: KeyValueRow[];
+  loginBodyText: string;
+  loginTokenPath: string;
+  loginHeaderName: string;
+  loginTokenPrefix: string;
+  headerRows: KeyValueRow[];
+  queryParamRows: KeyValueRow[];
+  bodyText: string;
+  timeoutMs: number;
+  nextScreen: string;
+  errorScreen: string;
+  responseMappingRows: KeyValueRow[];
+}
+
+interface ExtractedOperationPath {
+  path: string;
+  suggestedKey: string;
+  preview: string;
+  type: 'string' | 'number' | 'boolean' | 'null' | 'array' | 'object';
+}
+
+interface TestOperationResult {
+  ok: boolean;
+  statusCode: number | null;
+  latencyMs: number;
+  method: string;
+  url: string;
+  rawResponse: any;
+  rawBody?: string;
+  mappedScreenData: Record<string, any>;
+  extractedPaths: ExtractedOperationPath[];
+  nextScreen?: string;
+  authStep?: {
+    ok: boolean;
+    statusCode: number | null;
+    url: string;
+    tokenExtracted: boolean;
+    error?: string;
+  };
+  error?: string;
+}
+
+interface WhatsappFlowWebhookDelivery {
+  event?: string;
+  webhookId?: string;
+  name?: string;
+  url: string;
+  status: 'success' | 'failed';
+  statusCode?: number | null;
+  error?: string | null;
+  durationMs?: number;
+  at?: string;
+}
 
 interface WhatsappFlowItem {
   _id: string;
@@ -22,6 +139,8 @@ interface WhatsappFlowItem {
     externalDataUrl?: string | null;
     screenData?: Record<string, any>;
     nextScreenMap?: Record<string, string>;
+    authConfig?: ExternalFlowAuthConfig;
+    operations?: Record<string, ExternalFlowOperationConfig>;
   };
   followUpConfig?: {
     confirmationMessage?: string | null;
@@ -29,6 +148,9 @@ interface WhatsappFlowItem {
     leadCategory?: string | null;
     tagsToAdd?: string[];
     triggerAutomationFlowId?: string | null;
+    targetWebhookIds?: string[];
+    externalWebhookUrls?: string[];
+    webhookTargets?: NamedWebhookTarget[];
   };
   submissionCount?: number;
   createdAt?: string;
@@ -43,6 +165,9 @@ interface FlowSubmissionItem {
   contactPhone: string;
   campaignId?: string | null;
   responses: Record<string, any>;
+  initialData?: Record<string, any>;
+  externalContext?: Record<string, any>;
+  webhookDeliveries?: WhatsappFlowWebhookDelivery[];
   submittedAt: string;
 }
 
@@ -51,6 +176,114 @@ interface EncryptionStatus {
   publicKey: string | null;
   uploadedAt: string | null;
   endpointUrl: string;
+}
+
+function rowsToRecord(rows?: KeyValueRow[]): Record<string, string> | undefined {
+  if (!rows || rows.length === 0) return undefined;
+  const out: Record<string, string> = {};
+  for (const row of rows) {
+    const k = row.key.trim();
+    const v = row.value.trim();
+    if (k && v) out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function recordToRows(obj?: Record<string, any>): KeyValueRow[] {
+  if (!obj || typeof obj !== 'object') return [];
+  return Object.entries(obj).map(([key, val]) => {
+    if (val && typeof val === 'object' && !Array.isArray(val) && val.path) {
+      const mapEntries = val.map && typeof val.map === 'object'
+        ? Object.entries(val.map).map(([mk, mv]) => `${mk}:${mv}`).join(',')
+        : '';
+      return {
+        key,
+        value: mapEntries ? `${val.path}[].{${mapEntries}}` : String(val.path),
+      };
+    }
+    return {
+      key,
+      value: typeof val === 'string' ? val : JSON.stringify(val),
+    };
+  });
+}
+
+function createEmptyOperationDraft(nextScreen = ''): OperationDraft {
+  return {
+    method: 'GET',
+    url: '',
+    authOverride: 'inherit',
+    authToken: '',
+    apiKeyHeader: 'x-api-key',
+    apiKeyValue: '',
+    basicUsername: '',
+    basicPassword: '',
+    loginUrl: '',
+    loginMethod: 'POST',
+    loginHeaderRows: [{ key: 'Content-Type', value: 'application/json' }],
+    loginBodyText: '{\n  "clientId": "",\n  "clientSecret": ""\n}',
+    loginTokenPath: 'access_token',
+    loginHeaderName: 'Authorization',
+    loginTokenPrefix: 'Bearer',
+    headerRows: [{ key: 'Accept', value: 'application/json' }],
+    queryParamRows: [],
+    bodyText: '',
+    timeoutMs: 10000,
+    nextScreen,
+    errorScreen: '',
+    responseMappingRows: [],
+  };
+}
+
+function operationToDraft(op?: ExternalFlowOperationConfig): OperationDraft {
+  if (!op) return createEmptyOperationDraft();
+  return {
+    method: (String(op.method || 'GET').toUpperCase() as any) || 'GET',
+    url: op.url || '',
+    authOverride: op.authType ? op.authType : 'inherit',
+    authToken: op.authToken || '',
+    apiKeyHeader: op.apiKeyHeader || 'x-api-key',
+    apiKeyValue: op.apiKeyValue || '',
+    basicUsername: op.basicUsername || '',
+    basicPassword: op.basicPassword || '',
+    loginUrl: op.loginUrl || '',
+    loginMethod: (String(op.loginMethod || 'POST').toUpperCase() as any) || 'POST',
+    loginHeaderRows: recordToRows(op.loginHeaders),
+    loginBodyText:
+      op.loginBody !== undefined && op.loginBody !== null
+        ? typeof op.loginBody === 'string'
+          ? op.loginBody
+          : JSON.stringify(op.loginBody, null, 2)
+        : '',
+    loginTokenPath: op.loginTokenPath || 'access_token',
+    loginHeaderName: op.loginHeaderName || 'Authorization',
+    loginTokenPrefix: op.loginTokenPrefix !== undefined ? op.loginTokenPrefix : 'Bearer',
+    headerRows: recordToRows(op.headers),
+    queryParamRows: recordToRows(op.queryParams),
+    bodyText:
+      op.body !== undefined && op.body !== null
+        ? typeof op.body === 'string'
+          ? op.body
+          : JSON.stringify(op.body, null, 2)
+        : '',
+    timeoutMs: op.timeoutMs || 10000,
+    nextScreen: op.nextScreen || '',
+    errorScreen: op.errorScreen || '',
+    responseMappingRows: recordToRows(op.responseMapping),
+  };
+}
+
+function parseJsonOrString(raw?: string): any {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
 }
 
 const FLOW_CATEGORIES = [
@@ -366,21 +599,312 @@ const PRESET_FLOW_TEMPLATES: Record<
       ],
     },
   },
+  order_status_live: {
+    label: 'Order Status & Live Tracking Form (Dynamic 2-Step Auth)',
+    category: 'CUSTOMER_SUPPORT',
+    isDynamic: true,
+    flowJson: {
+      version: '6.0',
+      data_api_version: '3.0',
+      routing_model: {
+        ORDER_LOOKUP_SCREEN: ['ORDER_DETAILS_SCREEN'],
+        ORDER_DETAILS_SCREEN: [],
+      },
+      screens: [
+        {
+          id: 'ORDER_LOOKUP_SCREEN',
+          title: 'Track Your Order',
+          data: {},
+          layout: {
+            type: 'SingleColumnLayout',
+            children: [
+              {
+                type: 'TextHeading',
+                text: 'Check Live Order & Delivery Status',
+              },
+              {
+                type: 'TextInput',
+                name: 'order_id',
+                label: 'Order ID',
+                'input-type': 'text',
+                required: true,
+              },
+              {
+                type: 'TextInput',
+                name: 'email_or_phone',
+                label: 'Registered Email or Phone (Optional)',
+                'input-type': 'text',
+                required: false,
+              },
+              {
+                type: 'Footer',
+                label: 'Fetch Order Status',
+                'on-click-action': {
+                  name: 'data_exchange',
+                  payload: {
+                    order_id: '${form.order_id}',
+                    email_or_phone: '${form.email_or_phone}',
+                  },
+                },
+              },
+            ],
+          },
+        },
+        {
+          id: 'ORDER_DETAILS_SCREEN',
+          title: 'Order Tracking Details',
+          terminal: true,
+          data: {
+            order_number: { type: 'string', __example__: 'ORD-9042' },
+            order_status: { type: 'string', __example__: 'Out for Delivery' },
+            items_summary: { type: 'string', __example__: '2x Wireless Earbuds Pro' },
+            estimated_delivery: { type: 'string', __example__: 'Today by 6:00 PM' },
+          },
+          layout: {
+            type: 'SingleColumnLayout',
+            children: [
+              {
+                type: 'TextHeading',
+                text: 'Order #${data.order_number}',
+              },
+              {
+                type: 'TextBody',
+                text: 'Status: ${data.order_status}\nItems: ${data.items_summary}\nEstimated Delivery: ${data.estimated_delivery}',
+              },
+              {
+                type: 'RadioButtonsGroup',
+                name: 'customer_action',
+                label: 'Next Action',
+                required: true,
+                'data-source': [
+                  { id: 'confirm_received', title: 'Looks good — Keep me updated' },
+                  { id: 'request_support', title: 'Need support with this order' },
+                ],
+              },
+              {
+                type: 'Footer',
+                label: 'Confirm & Complete',
+                'on-click-action': {
+                  name: 'complete',
+                  payload: {
+                    order_id: '${data.order_number}',
+                    order_status: '${data.order_status}',
+                    customer_action: '${form.customer_action}',
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ],
+    },
+    dynamicConfig: {
+      externalDataUrl: '',
+      authConfig: {
+        authType: 'login_token',
+        loginUrl: 'https://api.yourstore.com/auth/login',
+        loginMethod: 'POST',
+        loginHeaders: { 'Content-Type': 'application/json' },
+        loginBody: { clientId: 'your_client_id', clientSecret: 'your_client_secret' },
+        loginTokenPath: 'access_token',
+        loginHeaderName: 'Authorization',
+        loginTokenPrefix: 'Bearer',
+      },
+      operations: {
+        ORDER_LOOKUP_SCREEN: {
+          method: 'GET',
+          url: 'https://api.yourstore.com/orders/{{data.order_id}}',
+          nextScreen: 'ORDER_DETAILS_SCREEN',
+          timeoutMs: 10000,
+          responseMapping: {
+            order_number: 'order.id',
+            order_status: 'order.status',
+            items_summary: 'order.items_summary',
+            estimated_delivery: 'order.eta',
+          },
+        },
+      },
+      nextScreenMap: {
+        ORDER_LOOKUP_SCREEN: 'ORDER_DETAILS_SCREEN',
+        ORDER_DETAILS_SCREEN: 'COMPLETE',
+      },
+      screenData: {
+        ORDER_DETAILS_SCREEN: {
+          order_number: 'ORD-9042',
+          order_status: 'Out for Delivery',
+          items_summary: '2x Wireless Earbuds Pro',
+          estimated_delivery: 'Today by 6:00 PM',
+        },
+      },
+    },
+  },
+  product_catalog_order: {
+    label: 'Product Catalog & Instant Order Form (Dynamic)',
+    category: 'OTHER',
+    isDynamic: true,
+    flowJson: {
+      version: '6.0',
+      data_api_version: '3.0',
+      routing_model: {
+        CATEGORY_SCREEN: ['PRODUCT_PICKER_SCREEN'],
+        PRODUCT_PICKER_SCREEN: [],
+      },
+      screens: [
+        {
+          id: 'CATEGORY_SCREEN',
+          title: 'Browse Products',
+          data: {},
+          layout: {
+            type: 'SingleColumnLayout',
+            children: [
+              {
+                type: 'TextHeading',
+                text: 'Explore Our Live Catalog',
+              },
+              {
+                type: 'RadioButtonsGroup',
+                name: 'category',
+                label: 'Select Category',
+                required: true,
+                'data-source': [
+                  { id: 'electronics', title: 'Electronics & Audio' },
+                  { id: 'accessories', title: 'Smart Accessories' },
+                  { id: 'bundles', title: 'Enterprise Bundles' },
+                ],
+              },
+              {
+                type: 'Footer',
+                label: 'Browse Live Inventory',
+                'on-click-action': {
+                  name: 'data_exchange',
+                  payload: {
+                    category: '${form.category}',
+                  },
+                },
+              },
+            ],
+          },
+        },
+        {
+          id: 'PRODUCT_PICKER_SCREEN',
+          title: 'Select Item & Order',
+          terminal: true,
+          data: {
+            category_label: { type: 'string', __example__: 'Electronics & Audio' },
+            product_options: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  title: { type: 'string' },
+                  description: { type: 'string' },
+                },
+              },
+              __example__: [
+                { id: 'SKU-101', title: 'Smart Watch Pro — $199', description: 'In stock (14 left)' },
+                { id: 'SKU-204', title: 'Wireless Earbuds — $129', description: 'Ships today' },
+              ],
+            },
+          },
+          layout: {
+            type: 'SingleColumnLayout',
+            children: [
+              {
+                type: 'TextHeading',
+                text: 'Category: ${data.category_label}',
+              },
+              {
+                type: 'Dropdown',
+                name: 'selected_product',
+                label: 'Available Products',
+                required: true,
+                'data-source': '${data.product_options}',
+              },
+              {
+                type: 'TextInput',
+                name: 'quantity',
+                label: 'Quantity',
+                'input-type': 'number',
+                required: true,
+              },
+              {
+                type: 'TextArea',
+                name: 'shipping_address',
+                label: 'Delivery Address',
+                required: true,
+              },
+              {
+                type: 'Footer',
+                label: 'Place Instant Order',
+                'on-click-action': {
+                  name: 'complete',
+                  payload: {
+                    category: '${data.category_label}',
+                    selected_product: '${form.selected_product}',
+                    quantity: '${form.quantity}',
+                    shipping_address: '${form.shipping_address}',
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ],
+    },
+    dynamicConfig: {
+      externalDataUrl: '',
+      authConfig: {
+        authType: 'bearer',
+        authToken: 'sk_live_your_store_api_token',
+      },
+      operations: {
+        CATEGORY_SCREEN: {
+          method: 'GET',
+          url: 'https://api.yourstore.com/catalog/products?category={{data.category}}',
+          nextScreen: 'PRODUCT_PICKER_SCREEN',
+          timeoutMs: 10000,
+          responseMapping: {
+            category_label: 'category',
+            product_options: 'items[].{id:sku,title:name,description:price_label}',
+          },
+        },
+      },
+      nextScreenMap: {
+        CATEGORY_SCREEN: 'PRODUCT_PICKER_SCREEN',
+        PRODUCT_PICKER_SCREEN: 'COMPLETE',
+      },
+      screenData: {
+        PRODUCT_PICKER_SCREEN: {
+          category_label: 'Featured Products',
+          product_options: [
+            { id: 'SKU-101', title: 'Smart Watch Pro — $199', description: 'In stock (14 left)' },
+            { id: 'SKU-204', title: 'Wireless Earbuds — $129', description: 'Ships today' },
+          ],
+        },
+      },
+    },
+  },
 };
 
 export default function WhatsappFlowsPage() {
   const [flows, setFlows] = useState<WhatsappFlowItem[]>([]);
   const [selectedFlow, setSelectedFlow] = useState<WhatsappFlowItem | null>(null);
   const [submissions, setSubmissions] = useState<FlowSubmissionItem[]>([]);
+  const [submissionsScope, setSubmissionsScope] = useState<'selected' | 'all'>('selected');
+  const [submissionsSearch, setSubmissionsSearch] = useState('');
   const [encryptionStatus, setEncryptionStatus] = useState<EncryptionStatus | null>(null);
   const [contacts, setContacts] = useState<Array<{ _id: string; name: string; phone: string }>>([]);
   const [templates, setTemplates] = useState<any[]>([]);
   const [automationFlows, setAutomationFlows] = useState<Array<{ _id: string; name: string }>>([]);
+  const [registeredWebhooks, setRegisteredWebhooks] = useState<RegisteredWebhookOption[]>([]);
+  const [apiKeys, setApiKeys] = useState<Array<{ id: string; keyPrefix: string; name: string }>>([]);
 
   const [activeSubTab, setActiveSubTab] = useState<'designer' | 'submissions' | 'encryption'>('designer');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [settingUpEncryption, setSettingUpEncryption] = useState(false);
 
@@ -389,6 +913,7 @@ export default function WhatsappFlowsPage() {
   const [createName, setCreateName] = useState('');
   const [createCategory, setCreateCategory] = useState<string>('LEAD_GENERATION');
   const [createPresetKey, setCreatePresetKey] = useState<string>('lead_generation');
+  const [createEndpointUri, setCreateEndpointUri] = useState<string>('');
   const [createIsDynamic, setCreateIsDynamic] = useState(false);
   const [creating, setCreating] = useState(false);
 
@@ -400,12 +925,46 @@ export default function WhatsappFlowsPage() {
   const [editExternalDataUrl, setEditExternalDataUrl] = useState('');
   const [editDynamicConfigText, setEditDynamicConfigText] = useState('{}');
 
-  // Post-Submission CRM & Automation Settings
+  // External API Auth & Operations Builder (Dynamic Flows)
+  const [flowAuthType, setFlowAuthType] = useState<ExternalFlowAuthType>('none');
+  const [flowAuthToken, setFlowAuthToken] = useState('');
+  const [flowApiKeyHeader, setFlowApiKeyHeader] = useState('x-api-key');
+  const [flowApiKeyValue, setFlowApiKeyValue] = useState('');
+  const [flowBasicUsername, setFlowBasicUsername] = useState('');
+  const [flowBasicPassword, setFlowBasicPassword] = useState('');
+  const [flowLoginUrl, setFlowLoginUrl] = useState('');
+  const [flowLoginMethod, setFlowLoginMethod] = useState<'GET' | 'POST' | 'PUT' | 'PATCH'>('POST');
+  const [flowLoginHeaderRows, setFlowLoginHeaderRows] = useState<KeyValueRow[]>([
+    { key: 'Content-Type', value: 'application/json' },
+  ]);
+  const [flowLoginBodyText, setFlowLoginBodyText] = useState('{\n  "clientId": "",\n  "clientSecret": ""\n}');
+  const [flowLoginTokenPath, setFlowLoginTokenPath] = useState('access_token');
+  const [flowLoginHeaderName, setFlowLoginHeaderName] = useState('Authorization');
+  const [flowLoginTokenPrefix, setFlowLoginTokenPrefix] = useState('Bearer');
+  const [flowAuthHeaderRows, setFlowAuthHeaderRows] = useState<KeyValueRow[]>([]);
+
+  const [operationsMap, setOperationsMap] = useState<Record<string, OperationDraft>>({});
+  const [activeOperationKey, setActiveOperationKey] = useState<string>('INIT');
+  const [newOperationKeyInput, setNewOperationKeyInput] = useState('');
+  const [sampleDataJson, setSampleDataJson] = useState('{\n  "order_id": "ORD-9042",\n  "category": "electronics"\n}');
+  const [sampleContextJson, setSampleContextJson] = useState('{\n  "source": "whatsapp_flow",\n  "storeId": "store_01"\n}');
+  const [testingOperation, setTestingOperation] = useState(false);
+  const [testOperationResult, setTestOperationResult] = useState<TestOperationResult | null>(null);
+  const [showRawOperationJson, setShowRawOperationJson] = useState(false);
+
+  // Post-Submission CRM, Automation & Multi-App Webhook Routing Settings
   const [confirmationMessage, setConfirmationMessage] = useState('');
   const [leadStatusOnSubmit, setLeadStatusOnSubmit] = useState('qualified');
   const [leadCategory, setLeadCategory] = useState('');
   const [tagsToAddText, setTagsToAddText] = useState('');
   const [triggerAutomationFlowId, setTriggerAutomationFlowId] = useState('');
+  const [targetWebhookIds, setTargetWebhookIds] = useState<string[]>([]);
+  const [namedWebhookTargets, setNamedWebhookTargets] = useState<NamedWebhookTarget[]>([]);
+  const [externalWebhookUrlsText, setExternalWebhookUrlsText] = useState('');
+  const [showAddWebhookTarget, setShowAddWebhookTarget] = useState(false);
+  const [newTargetAppName, setNewTargetAppName] = useState('');
+  const [newTargetAppUrl, setNewTargetAppUrl] = useState('');
+  const [newTargetAppSecret, setNewTargetAppSecret] = useState('');
 
   // Quick Field Builder Form State (adds field to Screen[0] without touching raw JSON)
   const [newFieldType, setNewFieldType] = useState<'TextInput' | 'TextArea' | 'Dropdown' | 'RadioButtonsGroup' | 'DatePicker' | 'OptIn'>('TextInput');
@@ -423,7 +982,13 @@ export default function WhatsappFlowsPage() {
   const [sendCtaText, setSendCtaText] = useState('Open Form');
   const [sendTemplateName, setSendTemplateName] = useState('');
   const [sendLanguageCode, setSendLanguageCode] = useState('en_US');
+  const [sendInitialDataRows, setSendInitialDataRows] = useState<KeyValueRow[]>([]);
   const [sendingFlow, setSendingFlow] = useState(false);
+
+  // Integrate & Batch Send via API Modal State
+  const [showApiModal, setShowApiModal] = useState(false);
+  const [apiSnippetTab, setApiSnippetTab] = useState<'curl' | 'node' | 'python'>('curl');
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
 
   const hydrateEditorFromFlow = (flow: WhatsappFlowItem | null) => {
     if (!flow) return;
@@ -442,23 +1007,74 @@ export default function WhatsappFlowsPage() {
         2,
       ),
     );
+
+    const auth = flow.dynamicConfig?.authConfig || {};
+    setFlowAuthType(auth.authType || 'none');
+    setFlowAuthToken(auth.authToken || '');
+    setFlowApiKeyHeader(auth.apiKeyHeader || 'x-api-key');
+    setFlowApiKeyValue(auth.apiKeyValue || '');
+    setFlowBasicUsername(auth.basicUsername || '');
+    setFlowBasicPassword(auth.basicPassword || '');
+    setFlowLoginUrl(auth.loginUrl || '');
+    setFlowLoginMethod((String(auth.loginMethod || 'POST').toUpperCase() as any) || 'POST');
+    setFlowLoginHeaderRows(
+      auth.loginHeaders ? recordToRows(auth.loginHeaders) : [{ key: 'Content-Type', value: 'application/json' }],
+    );
+    setFlowLoginBodyText(
+      auth.loginBody !== undefined && auth.loginBody !== null
+        ? typeof auth.loginBody === 'string'
+          ? auth.loginBody
+          : JSON.stringify(auth.loginBody, null, 2)
+        : '{\n  "clientId": "",\n  "clientSecret": ""\n}',
+    );
+    setFlowLoginTokenPath(auth.loginTokenPath || 'access_token');
+    setFlowLoginHeaderName(auth.loginHeaderName || 'Authorization');
+    setFlowLoginTokenPrefix(auth.loginTokenPrefix !== undefined ? auth.loginTokenPrefix : 'Bearer');
+    setFlowAuthHeaderRows(recordToRows(auth.headers));
+
+    const ops = flow.dynamicConfig?.operations || {};
+    const nextOpsMap: Record<string, OperationDraft> = {};
+    for (const [k, op] of Object.entries(ops)) {
+      nextOpsMap[k] = operationToDraft(op);
+    }
+    const opKeys = Object.keys(nextOpsMap);
+    const defaultKey = opKeys[0] || flow.flowJson?.screens?.[0]?.id || 'INIT';
+    if (opKeys.length === 0) {
+      nextOpsMap[defaultKey] = createEmptyOperationDraft(flow.flowJson?.screens?.[1]?.id || 'COMPLETE');
+    }
+    setOperationsMap(nextOpsMap);
+    setActiveOperationKey(defaultKey);
+    setTestOperationResult(null);
+
     setConfirmationMessage(flow.followUpConfig?.confirmationMessage || '');
     setLeadStatusOnSubmit(flow.followUpConfig?.leadStatusOnSubmit || 'qualified');
     setLeadCategory(flow.followUpConfig?.leadCategory || '');
     setTagsToAddText((flow.followUpConfig?.tagsToAdd || []).join(', '));
     setTriggerAutomationFlowId(flow.followUpConfig?.triggerAutomationFlowId || '');
+    setTargetWebhookIds(flow.followUpConfig?.targetWebhookIds || []);
+    setNamedWebhookTargets(
+      (flow.followUpConfig?.webhookTargets || []).map((wt) => ({
+        ...(wt.id ? { id: wt.id } : {}),
+        name: wt.name || 'Target App',
+        url: wt.url || '',
+        ...(wt.secret ? { secret: wt.secret } : {}),
+      })),
+    );
+    setExternalWebhookUrlsText((flow.followUpConfig?.externalWebhookUrls || []).join('\n'));
   };
 
   const loadAll = async () => {
     setLoading(true);
     setError(null);
     try {
-      const [flowsRes, encRes, contactsRes, tplRes, autoRes] = await Promise.all([
+      const [flowsRes, encRes, contactsRes, tplRes, autoRes, webhooksRes, keysRes] = await Promise.all([
         apiClient.get<{ data: WhatsappFlowItem[] }>('/api/whatsapp-flows'),
         apiClient.get<{ data: EncryptionStatus }>('/api/whatsapp-flows/encryption/status').catch(() => ({ data: null })),
         apiClient.get<{ data: any[] }>('/api/contacts').catch(() => ({ data: [] })),
         apiClient.get<{ data: any[] }>('/api/waba/templates').catch(() => ({ data: [] })),
         apiClient.get<{ data: any[] }>('/api/flows').catch(() => ({ data: [] })),
+        apiClient.get<{ data: RegisteredWebhookOption[] }>('/api/webhooks').catch(() => ({ data: [] })),
+        apiClient.get<{ data: Array<{ id: string; keyPrefix: string; name: string }> }>('/api/api-keys').catch(() => ({ data: [] })),
       ]);
 
       const flowList = flowsRes?.data || [];
@@ -467,6 +1083,8 @@ export default function WhatsappFlowsPage() {
       setContacts(contactsRes?.data || []);
       setTemplates(tplRes?.data || []);
       setAutomationFlows(autoRes?.data || []);
+      setRegisteredWebhooks(webhooksRes?.data || []);
+      setApiKeys(keysRes?.data || []);
 
       if (flowList.length > 0) {
         const nextSel = selectedFlow
@@ -486,9 +1104,10 @@ export default function WhatsappFlowsPage() {
 
   const loadSubmissions = async (flowId?: string) => {
     try {
-      const endpoint = flowId
-        ? `/api/whatsapp-flows/${flowId}/submissions`
-        : '/api/whatsapp-flows/submissions/all';
+      const endpoint =
+        submissionsScope === 'selected' && flowId
+          ? `/api/whatsapp-flows/${flowId}/submissions`
+          : '/api/whatsapp-flows/submissions/all';
       const res = await apiClient.get<{ data: FlowSubmissionItem[] }>(endpoint);
       setSubmissions(res?.data || []);
     } catch {
@@ -504,11 +1123,119 @@ export default function WhatsappFlowsPage() {
     if (activeSubTab === 'submissions') {
       void loadSubmissions(selectedFlow?._id);
     }
-  }, [activeSubTab, selectedFlow?._id]);
+  }, [activeSubTab, selectedFlow?._id, submissionsScope]);
 
   const handleSelectFlow = (flow: WhatsappFlowItem) => {
     setSelectedFlow(flow);
     hydrateEditorFromFlow(flow);
+  };
+
+  const openBlueprintCreator = (presetKey: string, defaultName: string) => {
+    const preset = PRESET_FLOW_TEMPLATES[presetKey];
+    setCreatePresetKey(presetKey);
+    setCreateName(defaultName);
+    if (preset) {
+      setCreateCategory(preset.category);
+      setCreateIsDynamic(preset.isDynamic);
+    }
+    setShowCreateModal(true);
+  };
+
+  const buildDynamicConfigPayload = (parsedDyn: Record<string, any>) => {
+    const authConfig: ExternalFlowAuthConfig = {
+      authType: flowAuthType,
+      ...(flowAuthType === 'bearer' && flowAuthToken.trim() ? { authToken: flowAuthToken.trim() } : {}),
+      ...(flowAuthType === 'api_key' || flowAuthType === 'custom'
+        ? {
+            apiKeyHeader: flowApiKeyHeader.trim() || 'x-api-key',
+            apiKeyValue: flowApiKeyValue.trim(),
+          }
+        : {}),
+      ...(flowAuthType === 'basic'
+        ? {
+            basicUsername: flowBasicUsername.trim(),
+            basicPassword: flowBasicPassword,
+          }
+        : {}),
+      ...(flowAuthType === 'login_token'
+        ? {
+            loginUrl: flowLoginUrl.trim(),
+            loginMethod: flowLoginMethod,
+            loginHeaders: rowsToRecord(flowLoginHeaderRows),
+            loginBody: parseJsonOrString(flowLoginBodyText),
+            loginTokenPath: flowLoginTokenPath.trim() || 'access_token',
+            loginHeaderName: flowLoginHeaderName.trim() || 'Authorization',
+            loginTokenPrefix: flowLoginTokenPrefix,
+          }
+        : {}),
+      ...(rowsToRecord(flowAuthHeaderRows) ? { headers: rowsToRecord(flowAuthHeaderRows) } : {}),
+    };
+
+    const operations: Record<string, ExternalFlowOperationConfig> = {};
+    for (const [opKey, draft] of Object.entries(operationsMap)) {
+      if (!draft.url.trim()) continue;
+      const opObj: ExternalFlowOperationConfig = {
+        method: draft.method,
+        url: draft.url.trim(),
+        ...(draft.authOverride !== 'inherit' ? { authType: draft.authOverride } : {}),
+        ...(draft.authOverride === 'bearer' && draft.authToken ? { authToken: draft.authToken } : {}),
+        ...(draft.authOverride === 'api_key' || draft.authOverride === 'custom'
+          ? { apiKeyHeader: draft.apiKeyHeader || 'x-api-key', apiKeyValue: draft.apiKeyValue }
+          : {}),
+        ...(draft.authOverride === 'basic'
+          ? { basicUsername: draft.basicUsername, basicPassword: draft.basicPassword }
+          : {}),
+        ...(draft.authOverride === 'login_token'
+          ? {
+              loginUrl: draft.loginUrl,
+              loginMethod: draft.loginMethod,
+              loginHeaders: rowsToRecord(draft.loginHeaderRows),
+              loginBody: parseJsonOrString(draft.loginBodyText),
+              loginTokenPath: draft.loginTokenPath || 'access_token',
+              loginHeaderName: draft.loginHeaderName || 'Authorization',
+              loginTokenPrefix: draft.loginTokenPrefix,
+            }
+          : {}),
+        ...(rowsToRecord(draft.headerRows) ? { headers: rowsToRecord(draft.headerRows) } : {}),
+        ...(rowsToRecord(draft.queryParamRows) ? { queryParams: rowsToRecord(draft.queryParamRows) } : {}),
+        ...(parseJsonOrString(draft.bodyText) !== undefined ? { body: parseJsonOrString(draft.bodyText) } : {}),
+        timeoutMs: Number(draft.timeoutMs) || 10000,
+        ...(rowsToRecord(draft.responseMappingRows)
+          ? { responseMapping: rowsToRecord(draft.responseMappingRows) }
+          : {}),
+        ...(draft.nextScreen.trim() ? { nextScreen: draft.nextScreen.trim() } : {}),
+        ...(draft.errorScreen.trim() ? { errorScreen: draft.errorScreen.trim() } : {}),
+      };
+      operations[opKey] = opObj;
+    }
+
+    return {
+      externalDataUrl: editExternalDataUrl.trim() || null,
+      screenData: parsedDyn.screenData || {},
+      nextScreenMap: parsedDyn.nextScreenMap || {},
+      authConfig,
+      operations,
+    };
+  };
+
+  const buildFollowUpConfigPayload = () => {
+    const manualUrls = externalWebhookUrlsText
+      .split(/[\n,]/)
+      .map((u) => u.trim())
+      .filter((u) => u.startsWith('http://') || u.startsWith('https://'));
+    return {
+      confirmationMessage: confirmationMessage.trim() || null,
+      leadStatusOnSubmit,
+      leadCategory: leadCategory.trim() || null,
+      tagsToAdd: tagsToAddText
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean),
+      triggerAutomationFlowId: triggerAutomationFlowId || null,
+      targetWebhookIds,
+      externalWebhookUrls: manualUrls,
+      webhookTargets: namedWebhookTargets.filter((t) => t.url.trim()),
+    };
   };
 
   const handleCreateFlow = async (e: FormEvent) => {
@@ -521,18 +1248,28 @@ export default function WhatsappFlowsPage() {
     setCreating(true);
     try {
       const preset = PRESET_FLOW_TEMPLATES[createPresetKey];
+      const isDyn = createIsDynamic || Boolean(preset?.isDynamic);
+      const resolvedEndpoint =
+        createEndpointUri.trim() ||
+        (encryptionStatus?.endpointUrl?.startsWith('https://') ? encryptionStatus.endpointUrl : '');
       const payload = {
         name: createName.trim(),
         categories: [createCategory],
-        isDynamic: createIsDynamic || Boolean(preset?.isDynamic),
+        isDynamic: isDyn,
+        ...(isDyn && resolvedEndpoint ? { endpointUri: resolvedEndpoint } : {}),
         flowJson: preset?.flowJson || PRESET_FLOW_TEMPLATES.lead_generation.flowJson,
         ...(preset?.dynamicConfig ? { dynamicConfig: preset.dynamicConfig } : {}),
       };
 
       const res = await apiClient.post<{ data: WhatsappFlowItem }>('/api/whatsapp-flows', payload);
-      toast.success(`WhatsApp Flow "${createName}" created on Meta Cloud API!`);
+      if (res?.data?.validationErrors?.length) {
+        toast.warning(`"${createName}" saved as Draft with Meta validation notes (see banner).`);
+      } else {
+        toast.success(`WhatsApp Flow "${createName}" created on Meta Cloud API!`);
+      }
       setShowCreateModal(false);
       setCreateName('');
+      setCreateEndpointUri('');
       await loadAll();
       if (res?.data) {
         setSelectedFlow(res.data);
@@ -573,21 +1310,8 @@ export default function WhatsappFlowsPage() {
           flowJson: parsedJson,
           isDynamic: editIsDynamic,
           endpointUri: editIsDynamic ? editEndpointUri.trim() || undefined : undefined,
-          dynamicConfig: {
-            externalDataUrl: editExternalDataUrl.trim() || null,
-            screenData: parsedDyn.screenData || {},
-            nextScreenMap: parsedDyn.nextScreenMap || {},
-          },
-          followUpConfig: {
-            confirmationMessage: confirmationMessage.trim() || null,
-            leadStatusOnSubmit,
-            leadCategory: leadCategory.trim() || null,
-            tagsToAdd: tagsToAddText
-              .split(',')
-              .map((t) => t.trim())
-              .filter(Boolean),
-            triggerAutomationFlowId: triggerAutomationFlowId || null,
-          },
+          dynamicConfig: buildDynamicConfigPayload(parsedDyn),
+          followUpConfig: buildFollowUpConfigPayload(),
         },
       );
 
@@ -598,7 +1322,7 @@ export default function WhatsappFlowsPage() {
         if (res.data.validationErrors && res.data.validationErrors.length > 0) {
           toast.warning(`Flow JSON uploaded with ${res.data.validationErrors.length} Meta validation warning(s).`);
         } else {
-          toast.success('Flow JSON uploaded to Meta (/assets) with zero validation errors!');
+          toast.success('Flow JSON, Operations & Routing uploaded to Meta (/assets)!');
         }
       }
     } catch (err: any) {
@@ -606,6 +1330,142 @@ export default function WhatsappFlowsPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveFlowConfig = async () => {
+    if (!selectedFlow) return;
+    let parsedDyn: Record<string, any> = {};
+    try {
+      parsedDyn = editDynamicConfigText.trim() ? JSON.parse(editDynamicConfigText) : {};
+    } catch {
+      toast.error('Invalid JSON in Dynamic Screen Config.');
+      return;
+    }
+
+    setSavingConfig(true);
+    try {
+      const res = await apiClient.put<{ data: WhatsappFlowItem }>(
+        `/api/whatsapp-flows/${selectedFlow._id}/config`,
+        {
+          isDynamic: editIsDynamic,
+          endpointUri: editIsDynamic ? editEndpointUri.trim() || undefined : undefined,
+          dynamicConfig: buildDynamicConfigPayload(parsedDyn),
+          followUpConfig: buildFollowUpConfigPayload(),
+        },
+      );
+      if (res?.data) {
+        setSelectedFlow(res.data);
+        setFlows((prev) => prev.map((f) => (f._id === res.data._id ? res.data : f)));
+        hydrateEditorFromFlow(res.data);
+        toast.success('Saved External API Operations, Auth & Multi-App Webhook Config!');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed saving Flow integration config');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const updateActiveOperation = (patch: Partial<OperationDraft>) => {
+    setOperationsMap((prev) => {
+      const current = prev[activeOperationKey] || createEmptyOperationDraft();
+      return {
+        ...prev,
+        [activeOperationKey]: { ...current, ...patch },
+      };
+    });
+  };
+
+  const handleTestOperationLive = async () => {
+    const activeOp = operationsMap[activeOperationKey];
+    if (!activeOp || !activeOp.url.trim()) {
+      toast.warning('Enter an Operation API URL before testing.');
+      return;
+    }
+
+    let sampleData: Record<string, any> = {};
+    let sampleContext: Record<string, any> = {};
+    try {
+      sampleData = sampleDataJson.trim() ? JSON.parse(sampleDataJson) : {};
+      sampleContext = sampleContextJson.trim() ? JSON.parse(sampleContextJson) : {};
+    } catch {
+      toast.warning('Sample Data and Sample Context must be valid JSON objects.');
+      return;
+    }
+
+    const dynCfg = buildDynamicConfigPayload({});
+    const opPayload = dynCfg.operations[activeOperationKey] || {
+      method: activeOp.method,
+      url: activeOp.url.trim(),
+    };
+
+    setTestingOperation(true);
+    setTestOperationResult(null);
+    try {
+      const endpoint = selectedFlow
+        ? `/api/whatsapp-flows/${selectedFlow._id}/test-operation`
+        : '/api/whatsapp-flows/test-operation';
+      const res = await apiClient.post<{ data: TestOperationResult }>(endpoint, {
+        screen: activeOperationKey,
+        action: activeOperationKey === 'INIT' ? 'INIT' : 'data_exchange',
+        operation: opPayload,
+        authConfig: dynCfg.authConfig,
+        sampleData,
+        sampleContext,
+        sampleContact: { phone: contacts[0]?.phone || '+15551622494', name: contacts[0]?.name || 'Alex Morgan' },
+      });
+
+      if (res?.data) {
+        setTestOperationResult(res.data);
+        if (res.data.ok) {
+          toast.success(`Live test succeeded (HTTP ${res.data.statusCode || 200} in ${res.data.latencyMs}ms)`);
+        } else {
+          toast.warning(res.data.error || `Test returned HTTP ${res.data.statusCode || 'Error'}`);
+        }
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed executing live operation test');
+    } finally {
+      setTestingOperation(false);
+    }
+  };
+
+  const handleMapOperationField = (extracted: ExtractedOperationPath) => {
+    const activeOp = operationsMap[activeOperationKey] || createEmptyOperationDraft();
+    const rows = activeOp.responseMappingRows || [];
+    if (rows.some((r) => r.value === extracted.path)) {
+      toast.info(`Path "${extracted.path}" is already mapped.`);
+      return;
+    }
+    let keyName = extracted.suggestedKey || 'field';
+    if (rows.some((r) => r.key === keyName)) {
+      keyName = `${keyName}_${rows.length + 1}`;
+    }
+    updateActiveOperation({
+      responseMappingRows: [...rows, { key: keyName, value: extracted.path }],
+    });
+    toast.success(`Mapped ${keyName} <- ${extracted.path}`);
+  };
+
+  const handleAddNamedWebhookTarget = () => {
+    const url = newTargetAppUrl.trim();
+    const name = newTargetAppName.trim() || 'External App';
+    if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+      toast.warning('Enter a valid http:// or https:// webhook URL.');
+      return;
+    }
+    if (namedWebhookTargets.some((t) => t.url === url)) {
+      toast.warning('This target webhook URL is already added.');
+      return;
+    }
+    setNamedWebhookTargets((prev) => [
+      ...prev,
+      { name, url, ...(newTargetAppSecret.trim() ? { secret: newTargetAppSecret.trim() } : {}) },
+    ]);
+    setNewTargetAppName('');
+    setNewTargetAppUrl('');
+    setNewTargetAppSecret('');
+    setShowAddWebhookTarget(false);
   };
 
   const handlePublishFlow = async () => {
@@ -775,6 +1635,7 @@ export default function WhatsappFlowsPage() {
 
     setSendingFlow(true);
     try {
+      const initialData = rowsToRecord(sendInitialDataRows);
       await apiClient.post(`/api/whatsapp-flows/${selectedFlow._id}/send`, {
         to: sendToPhone.trim(),
         dispatchType: sendDispatchType,
@@ -784,6 +1645,7 @@ export default function WhatsappFlowsPage() {
         ctaText: sendCtaText.trim() || 'Open Form',
         templateName: sendDispatchType === 'template' ? sendTemplateName.trim() : undefined,
         languageCode: sendDispatchType === 'template' ? sendLanguageCode : undefined,
+        ...(initialData ? { initialData } : {}),
         draftMode: selectedFlow.status === 'DRAFT',
       });
       toast.success('WhatsApp Flow dispatched with unique flow_token tracking!');
@@ -798,13 +1660,15 @@ export default function WhatsappFlowsPage() {
   const handleExportSubmissionsCsv = () => {
     if (submissions.length === 0) return;
     const rows = [
-      ['Submitted At', 'Phone', 'Flow Token', 'Campaign ID', 'Responses JSON'],
+      ['Submitted At', 'Phone', 'Flow Token', 'Campaign ID', 'Responses JSON', 'Initial Data JSON', 'Webhook Deliveries JSON'],
       ...submissions.map((s) => [
         new Date(s.submittedAt).toISOString(),
         s.contactPhone,
         s.flowToken,
         s.campaignId || '',
         JSON.stringify(s.responses || {}).replace(/"/g, '""'),
+        JSON.stringify(s.initialData || {}).replace(/"/g, '""'),
+        JSON.stringify(s.webhookDeliveries || []).replace(/"/g, '""'),
       ]),
     ];
     const csv = rows.map((r) => r.map((c) => `"${c}"`).join(',')).join('\n');
@@ -815,6 +1679,44 @@ export default function WhatsappFlowsPage() {
     a.download = `whatsapp-flow-submissions-${Date.now()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const parsedFlowScreens: Array<{ id: string; title?: string }> = (() => {
+    try {
+      const parsed = JSON.parse(flowJsonText || '{}');
+      return Array.isArray(parsed.screens) ? parsed.screens : [];
+    } catch {
+      return Array.isArray(selectedFlow?.flowJson?.screens) ? selectedFlow!.flowJson.screens : [];
+    }
+  })();
+
+  const availableOperationKeys = Array.from(
+    new Set([
+      'INIT',
+      ...parsedFlowScreens.map((s) => s.id).filter(Boolean),
+      ...Object.keys(operationsMap),
+    ]),
+  );
+
+  const activeOp = operationsMap[activeOperationKey] || createEmptyOperationDraft();
+
+  const filteredSubmissions = submissions.filter((s) => {
+    const q = submissionsSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      s.contactPhone.toLowerCase().includes(q) ||
+      s.flowToken.toLowerCase().includes(q) ||
+      (s.campaignId && s.campaignId.toLowerCase().includes(q)) ||
+      JSON.stringify(s.responses || {}).toLowerCase().includes(q)
+    );
+  });
+
+  const insertOpToken = (target: 'url' | 'body', token: string) => {
+    if (target === 'url') {
+      updateActiveOperation({ url: `${activeOp.url || ''}${token}` });
+    } else {
+      updateActiveOperation({ bodyText: `${activeOp.bodyText || ''}${token}` });
+    }
   };
 
   return (
@@ -828,6 +1730,16 @@ export default function WhatsappFlowsPage() {
         </div>
 
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          {selectedFlow && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowApiModal(true)}
+            >
+              <Icon name="code" size={14} />
+              <span>Integrate &amp; Batch Send API</span>
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -862,7 +1774,7 @@ export default function WhatsappFlowsPage() {
           className={`tab-item ${activeSubTab === 'submissions' ? 'active' : ''}`}
           onClick={() => setActiveSubTab('submissions')}
         >
-          Form Submissions (`nfm_reply`)
+          Form Submissions (<code>nfm_reply</code>)
         </button>
         <button
           type="button"
@@ -930,9 +1842,9 @@ export default function WhatsappFlowsPage() {
 
             <div>
               <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-foreground-muted)' }}>
-                Encrypted Data Exchange Endpoint URL (HTTPS)
+                Data Exchange Endpoint URL ({encryptionStatus?.endpointUrl?.startsWith('https://') ? 'HTTPS' : 'Local Dev — Set API_PUBLIC_URL (HTTPS) for Production'})
               </div>
-              <code style={{ display: 'block', marginTop: '4px', fontSize: '12px', color: 'var(--color-primary)' }}>
+              <code style={{ display: 'block', marginTop: '4px', fontSize: '12px', color: 'var(--color-primary)', wordBreak: 'break-all' }}>
                 {encryptionStatus?.endpointUrl || 'Configure API_PUBLIC_URL or CLIENT_URL'}
               </code>
             </div>
@@ -966,455 +1878,1591 @@ export default function WhatsappFlowsPage() {
             <div>
               <h3 className="section-title" style={{ margin: 0 }}>
                 <Icon name="document" className="section-title-icon" style={{ color: 'var(--color-primary)' }} />
-                <span>WhatsApp Flow Submissions ({submissions.length})</span>
+                <span>WhatsApp Flow Submissions ({filteredSubmissions.length})</span>
               </h3>
               <p className="text-secondary" style={{ fontSize: '12px', margin: '4px 0 0' }}>
-                Parsed inbound <code>nfm_reply</code> payloads correlated back to tenant &amp; campaign via <code>flow_token</code>.
+                Parsed inbound <code>nfm_reply</code> payloads correlated to tenant, campaign, initialData, and multi-app <code>webhookDeliveries</code>.
               </p>
             </div>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={handleExportSubmissionsCsv}
-              disabled={submissions.length === 0}
-            >
-              <Icon name="download" size={14} />
-              <span>Export CSV</span>
-            </button>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <select
+                className="form-select"
+                value={submissionsScope}
+                onChange={(e) => setSubmissionsScope(e.target.value as 'selected' | 'all')}
+                style={{ height: '34px', fontSize: '12px' }}
+              >
+                <option value="selected">Selected Flow ({selectedFlow?.name || 'None'})</option>
+                <option value="all">All Workspace Flows</option>
+              </select>
+              <input
+                type="text"
+                className="form-input-styled"
+                placeholder="Search phone, token, campaignId..."
+                value={submissionsSearch}
+                onChange={(e) => setSubmissionsSearch(e.target.value)}
+                style={{ height: '34px', fontSize: '12px', width: '210px' }}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void loadSubmissions(selectedFlow?._id)}
+              >
+                <Icon name="refresh" size={14} />
+                <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleExportSubmissionsCsv}
+                disabled={submissions.length === 0}
+              >
+                <Icon name="download" size={14} />
+                <span>Export CSV</span>
+              </button>
+            </div>
           </div>
 
-          {submissions.length === 0 ? (
+          {filteredSubmissions.length === 0 ? (
             <EmptyState
               title="No Flow Submissions Recorded Yet"
-              description="Dispatch a WhatsApp Flow inside the 24-hour window or via a FLOW template. Completed forms automatically populate here and in Contacts/Leads CRM."
+              description="Dispatch a WhatsApp Flow via API, batch send, or Campaign. Completed forms automatically populate here with initialData, externalContext, and per-app webhookDeliveries."
             />
           ) : (
             <div className="table-container">
               <table className="table-styled">
                 <thead>
                   <tr>
-                    <th>Submitted At</th>
-                    <th>Contact Phone</th>
-                    <th>Flow Token</th>
-                    <th>Parsed Form Answers (`response_json`)</th>
+                    <th>Submitted &amp; Source</th>
+                    <th>Contact &amp; Token</th>
+                    <th>Initial Data &amp; Context</th>
+                    <th>Parsed Form Answers</th>
+                    <th>Multi-App Webhook Deliveries</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {submissions.map((sub) => (
-                    <tr key={sub._id}>
-                      <td style={{ whiteSpace: 'nowrap', fontSize: '12px' }}>
-                        {new Date(sub.submittedAt).toLocaleString()}
-                      </td>
-                      <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>
-                        {sub.contactPhone}
-                      </td>
-                      <td style={{ fontFamily: 'monospace', fontSize: '11px', color: 'var(--color-primary)' }}>
-                        {sub.flowToken}
-                      </td>
-                      <td>
-                        <pre
-                          style={{
-                            margin: 0,
-                            padding: '8px',
-                            borderRadius: '6px',
-                            backgroundColor: 'var(--color-surface-secondary)',
-                            fontSize: '11px',
-                            maxWidth: '460px',
-                            overflowX: 'auto',
-                          }}
-                        >
-                          {JSON.stringify(sub.responses, null, 2)}
-                        </pre>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredSubmissions.map((sub) => {
+                    const deliveries = sub.webhookDeliveries || [];
+                    const initEntries = Object.entries(sub.initialData || {});
+                    const ctxEntries = Object.entries(sub.externalContext || {});
+                    return (
+                      <tr key={sub._id}>
+                        <td style={{ whiteSpace: 'nowrap', fontSize: '12px', verticalAlign: 'top' }}>
+                          <div>{new Date(sub.submittedAt).toLocaleString()}</div>
+                          <div style={{ marginTop: '6px' }}>
+                            {sub.campaignId ? (
+                              <span
+                                style={{
+                                  fontSize: '10px',
+                                  fontWeight: 700,
+                                  padding: '2px 7px',
+                                  borderRadius: '999px',
+                                  backgroundColor: 'var(--color-primary-muted)',
+                                  color: 'var(--color-primary)',
+                                  fontFamily: 'monospace',
+                                }}
+                              >
+                                Campaign: {String(sub.campaignId).slice(0, 10)}...
+                              </span>
+                            ) : (
+                              <span
+                                style={{
+                                  fontSize: '10px',
+                                  fontWeight: 700,
+                                  padding: '2px 7px',
+                                  borderRadius: '999px',
+                                  backgroundColor: 'var(--color-surface-secondary)',
+                                  color: 'var(--color-foreground-secondary)',
+                                  border: '1px solid var(--color-border)',
+                                }}
+                              >
+                                Direct / API Dispatch
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td style={{ verticalAlign: 'top' }}>
+                          <div style={{ fontFamily: 'monospace', fontWeight: 700 }}>{sub.contactPhone}</div>
+                          <div style={{ fontFamily: 'monospace', fontSize: '11px', color: 'var(--color-primary)', marginTop: '3px', wordBreak: 'break-all' }}>
+                            {sub.flowToken}
+                          </div>
+                        </td>
+                        <td style={{ verticalAlign: 'top', maxWidth: '220px' }}>
+                          {initEntries.length === 0 && ctxEntries.length === 0 ? (
+                            <span style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>—</span>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                              {initEntries.map(([k, v]) => (
+                                <span
+                                  key={`init-${k}`}
+                                  style={{
+                                    fontSize: '10.5px',
+                                    fontFamily: 'monospace',
+                                    padding: '2px 6px',
+                                    borderRadius: '4px',
+                                    backgroundColor: 'var(--color-info-muted)',
+                                    color: 'var(--color-info)',
+                                    wordBreak: 'break-all',
+                                  }}
+                                >
+                                  init.{k}={typeof v === 'string' ? v : JSON.stringify(v)}
+                                </span>
+                              ))}
+                              {ctxEntries.map(([k, v]) => (
+                                <span
+                                  key={`ctx-${k}`}
+                                  style={{
+                                    fontSize: '10.5px',
+                                    fontFamily: 'monospace',
+                                    padding: '2px 6px',
+                                    borderRadius: '4px',
+                                    backgroundColor: 'var(--color-surface-secondary)',
+                                    color: 'var(--color-foreground-secondary)',
+                                    border: '1px solid var(--color-border)',
+                                    wordBreak: 'break-all',
+                                  }}
+                                >
+                                  ctx.{k}={typeof v === 'string' ? v : JSON.stringify(v)}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ verticalAlign: 'top' }}>
+                          <pre
+                            style={{
+                              margin: 0,
+                              padding: '8px',
+                              borderRadius: '6px',
+                              backgroundColor: 'var(--color-surface-secondary)',
+                              fontSize: '11px',
+                              maxWidth: '340px',
+                              overflowX: 'auto',
+                            }}
+                          >
+                            {JSON.stringify(sub.responses, null, 2)}
+                          </pre>
+                        </td>
+                        <td style={{ verticalAlign: 'top', minWidth: '220px' }}>
+                          {deliveries.length === 0 ? (
+                            <span style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>No webhook targets</span>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                              {deliveries.map((del, dIdx) => (
+                                <div
+                                  key={`${del.url}-${dIdx}`}
+                                  style={{
+                                    padding: '6px 8px',
+                                    borderRadius: '6px',
+                                    backgroundColor: 'var(--color-surface-secondary)',
+                                    border: '1px solid var(--color-border)',
+                                    fontSize: '11px',
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                                    <span style={{ fontWeight: 700, color: 'var(--color-foreground)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                      {del.name || 'Webhook Target'}
+                                    </span>
+                                    <span
+                                      style={{
+                                        fontSize: '10px',
+                                        fontWeight: 800,
+                                        padding: '1px 6px',
+                                        borderRadius: '999px',
+                                        backgroundColor: del.status === 'success' ? 'var(--color-success-muted)' : 'var(--color-error-muted)',
+                                        color: del.status === 'success' ? 'var(--color-success)' : 'var(--color-error)',
+                                        flexShrink: 0,
+                                      }}
+                                    >
+                                      {del.status === 'success'
+                                        ? `${del.statusCode || 200} OK`
+                                        : `FAILED${del.statusCode ? ` (${del.statusCode})` : ''}`}
+                                      {del.durationMs !== undefined ? ` • ${del.durationMs}ms` : ''}
+                                    </span>
+                                  </div>
+                                  <div style={{ fontFamily: 'monospace', fontSize: '10px', color: 'var(--color-foreground-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}>
+                                    {del.url}
+                                  </div>
+                                  {del.error && (
+                                    <div style={{ fontSize: '10px', color: 'var(--color-error)', marginTop: '2px' }}>
+                                      {del.error}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
         </div>
       ) : (
-        /* Main Designer & Publisher Split Layout */
-        <div style={{ display: 'grid', gridTemplateColumns: '300px minmax(0, 1fr)', gap: '20px', alignItems: 'start' }}>
-          {/* Left Sidebar: Workspace Flows List */}
-          <div className="section-card" style={{ padding: '14px' }}>
-            <div style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-foreground-muted)', marginBottom: '10px' }}>
-              Your WABA Flows ({flows.length})
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          {/* 1-Click Production Form Blueprints Bar */}
+          <div
+            className="section-card"
+            style={{
+              padding: '14px 18px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div
+                style={{
+                  width: '34px',
+                  height: '34px',
+                  borderRadius: '10px',
+                  backgroundColor: 'var(--color-primary-muted)',
+                  color: 'var(--color-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Icon name="sparkles" size={18} />
+              </div>
+              <div>
+                <div style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--color-foreground)' }}>
+                  1-Click Production Form Blueprints
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)' }}>
+                  Launch dynamic Meta Forms pre-wired with <code>data_exchange</code>, 2-step external API auth, and Dropdown <code>data-source</code> mapping.
+                </div>
+              </div>
             </div>
-            {flows.length === 0 ? (
-              <div style={{ fontSize: '12px', color: 'var(--color-foreground-secondary)', padding: '16px 4px', textAlign: 'center' }}>
-                No Flows yet. Click &quot;Create WhatsApp Flow&quot; to build your first native Meta form.
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {flows.map((f) => {
-                  const isActive = selectedFlow?._id === f._id;
-                  return (
-                    <button
-                      key={f._id}
-                      type="button"
-                      onClick={() => handleSelectFlow(f)}
-                      style={{
-                        textAlign: 'left',
-                        padding: '12px',
-                        borderRadius: '8px',
-                        border: isActive ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
-                        backgroundColor: isActive ? 'var(--color-primary-muted)' : 'var(--color-surface)',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                        <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--color-foreground)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {f.name}
-                        </span>
-                        <span
-                          className={`badge ${
-                            f.status === 'PUBLISHED'
-                              ? 'badge-success'
-                              : f.status === 'BLOCKED' || f.status === 'THROTTLED'
-                              ? 'badge-error'
-                              : 'badge-warning'
-                          }`}
-                          style={{ fontSize: '9px' }}
-                        >
-                          {f.status}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '4px', fontFamily: 'monospace' }}>
-                        ID: {f.metaFlowId}
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '6px', fontSize: '10px', color: 'var(--color-foreground-secondary)' }}>
-                        <span>{f.isDynamic ? '⚡ Dynamic Flow' : '📄 Static Flow'}</span>
-                        <span>{f.submissionCount || 0} submissions</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => openBlueprintCreator('order_status_live', 'Order Status & Live Tracking')}
+              >
+                <Icon name="zap" size={13} />
+                <span>Order Status &amp; Live Tracking Form</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => openBlueprintCreator('product_catalog_order', 'Product Catalog & Instant Order')}
+              >
+                <Icon name="fork" size={13} />
+                <span>Product Catalog &amp; Instant Order Form</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => openBlueprintCreator('lead_generation', 'Lead Qualification Form')}
+              >
+                <Icon name="plus" size={13} />
+                <span>Lead Gen (Static)</span>
+              </button>
+            </div>
           </div>
 
-          {/* Right Workspace: Editor, Validation & Publish */}
-          {!selectedFlow ? (
-            <div className="section-card">
-              <EmptyState
-                title="Create or Select a WhatsApp Flow"
-                description="Create a Static form or Encrypted Dynamic Flow directly against Meta Graph API without opening Meta Business Manager."
-                actionLabel="Create WhatsApp Flow"
-                onAction={() => setShowCreateModal(true)}
-              />
-            </div>
-          ) : (
-            <div className="section-card" style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-              {/* Header Bar */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', paddingBottom: '12px', borderBottom: '1px solid var(--color-border)' }}>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800 }}>{selectedFlow.name}</h3>
-                    <span className={`badge ${selectedFlow.status === 'PUBLISHED' ? 'badge-success' : 'badge-warning'}`}>
-                      {selectedFlow.status}
-                    </span>
-                    <span className="badge badge-neutral">
-                      {selectedFlow.isDynamic ? 'Dynamic (Endpoint)' : 'Static Form'}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', marginTop: '4px', fontFamily: 'monospace' }}>
-                    Meta Flow ID: {selectedFlow.metaFlowId} • Categories: {(selectedFlow.categories || []).join(', ')}
-                  </div>
+          {/* Main Designer & Publisher Split Layout */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(230px, 260px) minmax(0, 1fr)', gap: '16px', alignItems: 'start', maxWidth: '100%' }}>
+            {/* Left Sidebar: Workspace Flows List */}
+            <div className="section-card" style={{ padding: '14px', minWidth: 0, overflow: 'hidden' }}>
+              <div style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-foreground-muted)', marginBottom: '10px' }}>
+                Your WABA Flows ({flows.length})
+              </div>
+              {flows.length === 0 ? (
+                <div style={{ fontSize: '12px', color: 'var(--color-foreground-secondary)', padding: '16px 4px', textAlign: 'center' }}>
+                  No Flows yet. Click a Blueprint above or &quot;Create WhatsApp Flow&quot;.
                 </div>
-
-                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  {selectedFlow.previewUrl && (
-                    <a
-                      href={selectedFlow.previewUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-secondary btn-sm"
-                    >
-                      <Icon name="external-link" size={13} />
-                      <span>Meta Preview</span>
-                    </a>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      setSendToPhone(contacts[0]?.phone || '');
-                      setShowSendModal(true);
-                    }}
-                  >
-                    <Icon name="send" size={13} />
-                    <span>Send Flow</span>
-                  </button>
-                  {selectedFlow.status === 'DRAFT' ? (
-                    <>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {flows.map((f) => {
+                    const isActive = selectedFlow?._id === f._id;
+                    return (
                       <button
+                        key={f._id}
                         type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={handleSaveAndUploadAssets}
-                        disabled={saving}
+                        onClick={() => handleSelectFlow(f)}
+                        style={{
+                          textAlign: 'left',
+                          padding: '12px',
+                          borderRadius: '8px',
+                          border: isActive ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
+                          backgroundColor: isActive ? 'var(--color-primary-muted)' : 'var(--color-surface)',
+                          cursor: 'pointer',
+                        }}
                       >
-                        <Icon name="check" size={13} />
-                        <span>{saving ? 'Uploading...' : 'Save & Upload flow.json'}</span>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                          <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--color-foreground)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {f.name}
+                          </span>
+                          <span
+                            className={`badge ${
+                              f.status === 'PUBLISHED'
+                                ? 'badge-success'
+                                : f.status === 'BLOCKED' || f.status === 'THROTTLED'
+                                ? 'badge-error'
+                                : 'badge-warning'
+                            }`}
+                            style={{ fontSize: '9px' }}
+                          >
+                            {f.status}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '4px', fontFamily: 'monospace' }}>
+                          Meta: {f.metaFlowId}
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '6px', fontSize: '10px', color: 'var(--color-foreground-secondary)' }}>
+                          <span>{f.isDynamic ? '⚡ Dynamic Flow' : '📄 Static Flow'}</span>
+                          <span>{f.submissionCount || 0} submissions</span>
+                        </div>
                       </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Right Workspace: Editor, Dynamic Auth/Ops, Multi-App Webhooks & Publish */}
+            {!selectedFlow ? (
+              <div className="section-card">
+                <EmptyState
+                  title="Create or Select a WhatsApp Flow"
+                  description="Create a Static form or Encrypted Dynamic Flow directly against Meta Graph API without opening Meta Business Manager."
+                  actionLabel="Create WhatsApp Flow"
+                  onAction={() => setShowCreateModal(true)}
+                />
+              </div>
+            ) : (
+              <div className="section-card" style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 0, overflow: 'hidden' }}>
+                {/* Header Bar */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', paddingBottom: '12px', borderBottom: '1px solid var(--color-border)' }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800 }}>{selectedFlow.name}</h3>
+                      <span className={`badge ${selectedFlow.status === 'PUBLISHED' ? 'badge-success' : 'badge-warning'}`}>
+                        {selectedFlow.status}
+                      </span>
+                      <span className="badge badge-neutral">
+                        {selectedFlow.isDynamic ? 'Dynamic (Endpoint)' : 'Static Form'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', marginTop: '4px', fontFamily: 'monospace' }}>
+                      Flow ID: {selectedFlow._id} • Meta ID: {selectedFlow.metaFlowId} • {(selectedFlow.categories || []).join(', ')}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    {selectedFlow.previewUrl && (
+                      <a
+                        href={selectedFlow.previewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-secondary btn-sm"
+                      >
+                        <Icon name="external-link" size={13} />
+                        <span>Meta Preview</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setShowApiModal(true)}
+                    >
+                      <Icon name="code" size={13} />
+                      <span>Integrate &amp; Batch Send</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setSendToPhone(contacts[0]?.phone || '');
+                        setShowSendModal(true);
+                      }}
+                    >
+                      <Icon name="send" size={13} />
+                      <span>Send Flow</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleSaveFlowConfig}
+                      disabled={savingConfig}
+                      title="Save External API Operations, Auth & Multi-App Webhooks (works even when PUBLISHED)"
+                    >
+                      <Icon name="sliders" size={13} />
+                      <span>{savingConfig ? 'Saving Config...' : 'Save Ops & Webhooks'}</span>
+                    </button>
+                    {selectedFlow.status === 'DRAFT' ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={handleSaveAndUploadAssets}
+                          disabled={saving}
+                        >
+                          <Icon name="check" size={13} />
+                          <span>{saving ? 'Uploading...' : 'Save & Upload flow.json'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={handlePublishFlow}
+                          disabled={saving}
+                        >
+                          <Icon name="plane" size={13} />
+                          <span>Publish Flow</span>
+                        </button>
+                      </>
+                    ) : (
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        onClick={handlePublishFlow}
+                        onClick={handleCloneFlow}
                         disabled={saving}
                       >
-                        <Icon name="plane" size={13} />
-                        <span>Publish Flow</span>
+                        <Icon name="copy" size={13} />
+                        <span>Clone to Draft</span>
                       </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={handleCloneFlow}
-                      disabled={saving}
-                    >
-                      <Icon name="copy" size={13} />
-                      <span>Clone to Editable Draft</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {selectedFlow.status === 'PUBLISHED' && (
-                <div style={{ padding: '10px 14px', borderRadius: '8px', backgroundColor: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', fontSize: '12px' }}>
-                  <strong>Published Flow:</strong> Once published, Flow JSON is immutable on Meta. Use <strong>Send Flow</strong>, attach it to a <code>FLOW</code> Message Template, or click <strong>Clone to Editable Draft</strong> to create a new version.
-                </div>
-              )}
-
-              {selectedFlow.validationErrors && selectedFlow.validationErrors.length > 0 && (
-                <div style={{ padding: '12px 14px', borderRadius: '8px', backgroundColor: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', fontSize: '12px', color: 'var(--color-error)' }}>
-                  <strong>Meta Flow JSON Validation Diagnostics:</strong>
-                  <pre style={{ margin: '6px 0 0', fontSize: '11px', whiteSpace: 'pre-wrap' }}>
-                    {JSON.stringify(selectedFlow.validationErrors, null, 2)}
-                  </pre>
-                </div>
-              )}
-
-              {/* Quick Field Builder (only for DRAFT flows) */}
-              {selectedFlow.status === 'DRAFT' && (
-                <div style={{ padding: '14px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 700, marginBottom: '10px' }}>
-                    Quick Add Form Field to First Screen
+                    )}
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr 1fr auto', gap: '8px', alignItems: 'center' }}>
-                    <select
-                      className="form-select"
-                      value={newFieldType}
-                      onChange={(e) => setNewFieldType(e.target.value as any)}
-                      style={{ height: '36px', fontSize: '12px' }}
-                    >
-                      <option value="TextInput">Text Input</option>
-                      <option value="TextArea">Multi-line Text</option>
-                      <option value="Dropdown">Dropdown</option>
-                      <option value="RadioButtonsGroup">Radio Buttons</option>
-                      <option value="DatePicker">Date Picker</option>
-                      <option value="OptIn">Consent Opt-In</option>
-                    </select>
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      placeholder="Field key (e.g. company_name)"
-                      value={newFieldName}
-                      onChange={(e) => setNewFieldName(e.target.value)}
-                      style={{ height: '36px', fontSize: '12px' }}
-                    />
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      placeholder="Label (e.g. Company Name)"
-                      value={newFieldLabel}
-                      onChange={(e) => setNewFieldLabel(e.target.value)}
-                      style={{ height: '36px', fontSize: '12px' }}
-                    />
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={handleAddVisualField}>
-                      + Add Field
-                    </button>
+                </div>
+
+                {selectedFlow.status === 'PUBLISHED' && (
+                  <div style={{ padding: '10px 14px', borderRadius: '8px', backgroundColor: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', fontSize: '12px' }}>
+                    <strong>Published Flow:</strong> Flow JSON is immutable on Meta, but you can live-update <strong>External API Auth, Per-Screen Operations, and Multi-App Webhook Targets</strong> below using <strong>Save Ops &amp; Webhooks</strong> (<code>PUT /api/whatsapp-flows/:id/config</code>).
                   </div>
-                  {(newFieldType === 'Dropdown' || newFieldType === 'RadioButtonsGroup') && (
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      placeholder="Comma-separated options (e.g. Basic, Pro, Enterprise)"
-                      value={newFieldOptions}
-                      onChange={(e) => setNewFieldOptions(e.target.value)}
-                      style={{ marginTop: '8px', height: '34px', fontSize: '12px', width: '100%' }}
-                    />
-                  )}
-                </div>
-              )}
+                )}
 
-              {/* Raw Flow JSON Editor */}
-              <div className="form-group">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                  <label className="form-label-styled" style={{ margin: 0 }}>
-                    Meta Flow JSON (`flow.json` • `asset_type: FLOW_JSON`)
-                  </label>
-                  {jsonSyntaxError && (
-                    <span style={{ fontSize: '11px', color: 'var(--color-error)' }}>
-                      Syntax Error: {jsonSyntaxError}
-                    </span>
-                  )}
-                </div>
-                <textarea
-                  rows={14}
-                  className="form-textarea"
-                  readOnly={selectedFlow.status !== 'DRAFT'}
-                  value={flowJsonText}
-                  onChange={(e) => {
-                    setFlowJsonText(e.target.value);
-                    try {
-                      JSON.parse(e.target.value);
-                      setJsonSyntaxError(null);
-                    } catch (err: any) {
-                      setJsonSyntaxError(err.message);
-                    }
-                  }}
-                  style={{ fontFamily: 'monospace', fontSize: '12px', lineHeight: 1.45 }}
-                />
-              </div>
+                {selectedFlow.validationErrors && selectedFlow.validationErrors.length > 0 && (
+                  <div style={{ padding: '12px 14px', borderRadius: '8px', backgroundColor: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', fontSize: '12px', color: 'var(--color-error)' }}>
+                    <strong>Meta Flow JSON Validation Diagnostics:</strong>
+                    <pre style={{ margin: '6px 0 0', fontSize: '11px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                      {JSON.stringify(selectedFlow.validationErrors, null, 2)}
+                    </pre>
+                  </div>
+                )}
 
-              {/* Dynamic Flow & Post-Submission CRM Config */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-                {/* Dynamic Flow Endpoint Settings */}
-                <div style={{ padding: '14px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '13px', fontWeight: 700 }}>⚡ Dynamic Flow Data Endpoint</span>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer' }}>
+                {selectedFlow.status === 'DRAFT' && (!selectedFlow.flowJson?.screens || selectedFlow.flowJson.screens.length === 0) && (
+                  <div style={{ padding: '12px 14px', borderRadius: '8px', backgroundColor: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.35)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', fontSize: '12px' }}>
+                    <div>
+                      <strong>Empty Draft Flow:</strong> Load a starter schema so Visual Field Builder and Per-Screen Operations work right away.
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {Object.entries(PRESET_FLOW_TEMPLATES).map(([k, p]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            setFlowJsonText(JSON.stringify(p.flowJson, null, 2));
+                            setJsonSyntaxError(null);
+                            if (p.isDynamic) {
+                              setEditIsDynamic(true);
+                            }
+                            const ops = p.dynamicConfig?.operations as Record<string, any> | undefined;
+                            if (ops) {
+                              setOperationsMap((prev) => {
+                                const merged = { ...prev };
+                                Object.entries(ops).forEach(([opKey, opCfg]) => {
+                                  merged[opKey] = operationToDraft(opCfg);
+                                });
+                                return merged;
+                              });
+                            }
+                            toast.info(`Loaded "${p.label}" into Draft editor. Click "Save & Upload flow.json" to persist.`);
+                          }}
+                          style={{ fontSize: '11px' }}
+                        >
+                          Load {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Quick Field Builder (only for DRAFT flows) */}
+                {selectedFlow.status === 'DRAFT' && (
+                  <div style={{ padding: '14px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)' }}>
+                    <div style={{ fontSize: '12px', fontWeight: 700, marginBottom: '10px' }}>
+                      Quick Add Form Field to First Screen
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr 1fr auto', gap: '8px', alignItems: 'center' }}>
+                      <select
+                        className="form-select"
+                        value={newFieldType}
+                        onChange={(e) => setNewFieldType(e.target.value as any)}
+                        style={{ height: '36px', fontSize: '12px' }}
+                      >
+                        <option value="TextInput">Text Input</option>
+                        <option value="TextArea">Multi-line Text</option>
+                        <option value="Dropdown">Dropdown</option>
+                        <option value="RadioButtonsGroup">Radio Buttons</option>
+                        <option value="DatePicker">Date Picker</option>
+                        <option value="OptIn">Consent Opt-In</option>
+                      </select>
+                      <input
+                        type="text"
+                        className="form-input-styled"
+                        placeholder="Field key (e.g. company_name)"
+                        value={newFieldName}
+                        onChange={(e) => setNewFieldName(e.target.value)}
+                        style={{ height: '36px', fontSize: '12px' }}
+                      />
+                      <input
+                        type="text"
+                        className="form-input-styled"
+                        placeholder="Label (e.g. Company Name)"
+                        value={newFieldLabel}
+                        onChange={(e) => setNewFieldLabel(e.target.value)}
+                        style={{ height: '36px', fontSize: '12px' }}
+                      />
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={handleAddVisualField}>
+                        + Add Field
+                      </button>
+                    </div>
+                    {(newFieldType === 'Dropdown' || newFieldType === 'RadioButtonsGroup') && (
+                      <input
+                        type="text"
+                        className="form-input-styled"
+                        placeholder="Comma-separated options (e.g. Basic, Pro, Enterprise)"
+                        value={newFieldOptions}
+                        onChange={(e) => setNewFieldOptions(e.target.value)}
+                        style={{ marginTop: '8px', height: '34px', fontSize: '12px', width: '100%' }}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {/* Raw Flow JSON Editor */}
+                <div className="form-group">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                    <label className="form-label-styled" style={{ margin: 0 }}>
+                      Meta Flow JSON (<code>flow.json</code> • <code>asset_type: FLOW_JSON</code>)
+                    </label>
+                    {jsonSyntaxError && (
+                      <span style={{ fontSize: '11px', color: 'var(--color-error)' }}>
+                        Syntax Error: {jsonSyntaxError}
+                      </span>
+                    )}
+                  </div>
+                  <textarea
+                    rows={12}
+                    className="form-textarea"
+                    readOnly={selectedFlow.status !== 'DRAFT'}
+                    value={flowJsonText}
+                    onChange={(e) => {
+                      setFlowJsonText(e.target.value);
+                      try {
+                        JSON.parse(e.target.value);
+                        setJsonSyntaxError(null);
+                      } catch (err: any) {
+                        setJsonSyntaxError(err.message);
+                      }
+                    }}
+                    style={{ fontFamily: 'monospace', fontSize: '12px', lineHeight: 1.45 }}
+                  />
+                </div>
+
+                {/* External API Operations & Auth Builder (Dynamic Flows) */}
+                <div style={{ padding: '16px', borderRadius: '10px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                    <div>
+                      <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--color-foreground)' }}>
+                        ⚡ Dynamic Flow External API Operations &amp; Auth Builder
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: 'var(--color-foreground-muted)' }}>
+                        Authenticate with external stores/ERPs (Bearer, API Key, Basic, or 2-Step Login Token Auth) to load live order details &amp; product catalogs during <code>INIT</code> / <code>data_exchange</code>.
+                      </div>
+                    </div>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}>
                       <input
                         type="checkbox"
                         checked={editIsDynamic}
-                        disabled={selectedFlow.status !== 'DRAFT'}
                         onChange={(e) => setEditIsDynamic(e.target.checked)}
                       />
-                      Enable Dynamic
+                      Enable Dynamic Endpoint
                     </label>
                   </div>
+
                   {editIsDynamic && (
-                    <>
-                      <div>
-                        <label style={{ fontSize: '11px', fontWeight: 600 }}>Meta `endpoint_uri`</label>
-                        <input
-                          type="text"
-                          className="form-input-styled"
-                          value={editEndpointUri}
-                          readOnly={selectedFlow.status !== 'DRAFT'}
-                          onChange={(e) => setEditEndpointUri(e.target.value)}
-                          placeholder="https://your-api.com/api/whatsapp-flows/data-exchange/..."
-                          style={{ fontSize: '11px', fontFamily: 'monospace' }}
-                        />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                        <div>
+                          <label style={{ fontSize: '11px', fontWeight: 700 }}>Meta <code>endpoint_uri</code></label>
+                          <input
+                            type="text"
+                            className="form-input-styled"
+                            value={editEndpointUri}
+                            onChange={(e) => setEditEndpointUri(e.target.value)}
+                            placeholder="https://your-api.com/api/whatsapp-flows/data-exchange/..."
+                            style={{ fontSize: '11px', fontFamily: 'monospace' }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ fontSize: '11px', fontWeight: 700 }}>Optional Fallback Bridge URL</label>
+                          <input
+                            type="url"
+                            className="form-input-styled"
+                            value={editExternalDataUrl}
+                            onChange={(e) => setEditExternalDataUrl(e.target.value)}
+                            placeholder="https://api.yourcrm.com/flow-bridge (Optional)"
+                            style={{ fontSize: '11px' }}
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label style={{ fontSize: '11px', fontWeight: 600 }}>Optional Client External Webhook Bridge URL</label>
-                        <input
-                          type="url"
-                          className="form-input-styled"
-                          value={editExternalDataUrl}
-                          readOnly={selectedFlow.status !== 'DRAFT'}
-                          onChange={(e) => setEditExternalDataUrl(e.target.value)}
-                          placeholder="https://api.yourcrm.com/flow-slots (Optional)"
-                          style={{ fontSize: '11px' }}
-                        />
+
+                      {/* Flow-Level External Auth Config */}
+                      <div style={{ padding: '12px', borderRadius: '8px', backgroundColor: 'var(--color-surface)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                          <span style={{ fontSize: '12.5px', fontWeight: 700 }}>🔐 External System Authentication (<code>dynamicConfig.authConfig</code>)</span>
+                          <select
+                            className="form-select"
+                            value={flowAuthType}
+                            onChange={(e) => setFlowAuthType(e.target.value as ExternalFlowAuthType)}
+                            style={{ height: '32px', fontSize: '12px', minWidth: '210px' }}
+                          >
+                            <option value="none">None (Public Endpoint)</option>
+                            <option value="bearer">Bearer Token</option>
+                            <option value="api_key">API Key Header</option>
+                            <option value="basic">Basic Auth (Username / Password)</option>
+                            <option value="login_token">2-Step Login Token Auth (Login → Token → Data API)</option>
+                            <option value="custom">Custom Auth Header</option>
+                          </select>
+                        </div>
+
+                        {flowAuthType === 'bearer' && (
+                          <input
+                            type="password"
+                            className="form-input-styled"
+                            placeholder="Bearer Token (e.g. sk_live_...)"
+                            value={flowAuthToken}
+                            onChange={(e) => setFlowAuthToken(e.target.value)}
+                            style={{ fontSize: '12px' }}
+                          />
+                        )}
+
+                        {(flowAuthType === 'api_key' || flowAuthType === 'custom') && (
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.5fr', gap: '8px' }}>
+                            <input
+                              type="text"
+                              className="form-input-styled"
+                              placeholder="Header Name (e.g. x-api-key)"
+                              value={flowApiKeyHeader}
+                              onChange={(e) => setFlowApiKeyHeader(e.target.value)}
+                              style={{ fontSize: '12px', fontFamily: 'monospace' }}
+                            />
+                            <input
+                              type="password"
+                              className="form-input-styled"
+                              placeholder="Header / API Key Value"
+                              value={flowApiKeyValue}
+                              onChange={(e) => setFlowApiKeyValue(e.target.value)}
+                              style={{ fontSize: '12px' }}
+                            />
+                          </div>
+                        )}
+
+                        {flowAuthType === 'basic' && (
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                            <input
+                              type="text"
+                              className="form-input-styled"
+                              placeholder="Basic Auth Username"
+                              value={flowBasicUsername}
+                              onChange={(e) => setFlowBasicUsername(e.target.value)}
+                              style={{ fontSize: '12px' }}
+                            />
+                            <input
+                              type="password"
+                              className="form-input-styled"
+                              placeholder="Basic Auth Password"
+                              value={flowBasicPassword}
+                              onChange={(e) => setFlowBasicPassword(e.target.value)}
+                              style={{ fontSize: '12px' }}
+                            />
+                          </div>
+                        )}
+
+                        {flowAuthType === 'login_token' && (
+                          <div style={{ padding: '10px', borderRadius: '6px', backgroundColor: 'var(--color-surface-secondary)', border: '1px dashed var(--color-border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <div style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--color-primary)' }}>
+                              Step 1: Login Request → Step 2: Extract Token &amp; Inject Into Operation Header
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr', gap: '8px' }}>
+                              <select
+                                className="form-select"
+                                value={flowLoginMethod}
+                                onChange={(e) => setFlowLoginMethod(e.target.value as any)}
+                                style={{ height: '34px', fontSize: '12px' }}
+                              >
+                                <option value="POST">POST</option>
+                                <option value="GET">GET</option>
+                                <option value="PUT">PUT</option>
+                                <option value="PATCH">PATCH</option>
+                              </select>
+                              <input
+                                type="text"
+                                className="form-input-styled"
+                                placeholder="Login Endpoint URL (https://api.yourstore.com/auth/login)"
+                                value={flowLoginUrl}
+                                onChange={(e) => setFlowLoginUrl(e.target.value)}
+                                style={{ fontSize: '12px', fontFamily: 'monospace' }}
+                              />
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 120px', gap: '8px' }}>
+                              <div>
+                                <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Token JSON Path</label>
+                                <input
+                                  type="text"
+                                  className="form-input-styled"
+                                  placeholder="access_token or data.token"
+                                  value={flowLoginTokenPath}
+                                  onChange={(e) => setFlowLoginTokenPath(e.target.value)}
+                                  style={{ fontSize: '11.5px', fontFamily: 'monospace' }}
+                                />
+                              </div>
+                              <div>
+                                <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Inject Header Name</label>
+                                <input
+                                  type="text"
+                                  className="form-input-styled"
+                                  placeholder="Authorization"
+                                  value={flowLoginHeaderName}
+                                  onChange={(e) => setFlowLoginHeaderName(e.target.value)}
+                                  style={{ fontSize: '11.5px', fontFamily: 'monospace' }}
+                                />
+                              </div>
+                              <div>
+                                <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Prefix</label>
+                                <input
+                                  type="text"
+                                  className="form-input-styled"
+                                  placeholder="Bearer"
+                                  value={flowLoginTokenPrefix}
+                                  onChange={(e) => setFlowLoginTokenPrefix(e.target.value)}
+                                  style={{ fontSize: '11.5px', fontFamily: 'monospace' }}
+                                />
+                              </div>
+                            </div>
+                            <div>
+                              <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Login Request Body (JSON)</label>
+                              <textarea
+                                rows={2}
+                                className="form-textarea"
+                                value={flowLoginBodyText}
+                                onChange={(e) => setFlowLoginBodyText(e.target.value)}
+                                placeholder='{"clientId": "...", "clientSecret": "..."}'
+                                style={{ fontSize: '11px', fontFamily: 'monospace' }}
+                              />
+                            </div>
+                            <div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                                <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Login Headers ({flowLoginHeaderRows.length})</label>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  onClick={() => setFlowLoginHeaderRows((prev) => [...prev, { key: '', value: '' }])}
+                                  style={{ fontSize: '10.5px', padding: '2px 6px' }}
+                                >
+                                  + Header
+                                </button>
+                              </div>
+                              {flowLoginHeaderRows.map((row, idx) => (
+                                <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr auto', gap: '6px', marginBottom: '4px' }}>
+                                  <input
+                                    type="text"
+                                    className="form-input-styled"
+                                    placeholder="Header"
+                                    value={row.key}
+                                    onChange={(e) => {
+                                      const next = [...flowLoginHeaderRows];
+                                      next[idx] = { ...next[idx], key: e.target.value };
+                                      setFlowLoginHeaderRows(next);
+                                    }}
+                                    style={{ height: '30px', fontSize: '11px', fontFamily: 'monospace' }}
+                                  />
+                                  <input
+                                    type="text"
+                                    className="form-input-styled"
+                                    placeholder="Value"
+                                    value={row.value}
+                                    onChange={(e) => {
+                                      const next = [...flowLoginHeaderRows];
+                                      next[idx] = { ...next[idx], value: e.target.value };
+                                      setFlowLoginHeaderRows(next);
+                                    }}
+                                    style={{ height: '30px', fontSize: '11px' }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={() => setFlowLoginHeaderRows((prev) => prev.filter((_, i) => i !== idx))}
+                                    style={{ color: 'var(--color-error)' }}
+                                  >
+                                    <Icon name="trash" size={12} />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
+
+                      {/* Per-Screen Operations Builder */}
+                      <div style={{ padding: '12px', borderRadius: '8px', backgroundColor: 'var(--color-surface)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                          <span style={{ fontSize: '12.5px', fontWeight: 700 }}>
+                            🔌 Per-Screen Operation (<code>INIT</code> / Screen IDs)
+                          </span>
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                            <select
+                              className="form-select"
+                              value={activeOperationKey}
+                              onChange={(e) => {
+                                const k = e.target.value;
+                                setActiveOperationKey(k);
+                                if (!operationsMap[k]) {
+                                  setOperationsMap((prev) => ({ ...prev, [k]: createEmptyOperationDraft() }));
+                                }
+                              }}
+                              style={{ height: '32px', fontSize: '12px', fontFamily: 'monospace' }}
+                            >
+                              {availableOperationKeys.map((k) => (
+                                <option key={k} value={k}>
+                                  {k === 'INIT' ? 'INIT (On Flow Open)' : `Screen: ${k}`}
+                                  {operationsMap[k]?.url ? ' ✓' : ''}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="text"
+                              className="form-input-styled"
+                              placeholder="Custom screen ID..."
+                              value={newOperationKeyInput}
+                              onChange={(e) => setNewOperationKeyInput(e.target.value)}
+                              style={{ height: '32px', fontSize: '11.5px', width: '130px', fontFamily: 'monospace' }}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => {
+                                const k = newOperationKeyInput.trim();
+                                if (!k) return;
+                                setOperationsMap((prev) => ({
+                                  ...prev,
+                                  [k]: prev[k] || createEmptyOperationDraft(),
+                                }));
+                                setActiveOperationKey(k);
+                                setNewOperationKeyInput('');
+                              }}
+                            >
+                              + Add Key
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Method + URL + Timeout */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr 90px', gap: '8px' }}>
+                          <select
+                            className="form-select"
+                            value={activeOp.method}
+                            onChange={(e) => updateActiveOperation({ method: e.target.value as any })}
+                            style={{ height: '34px', fontSize: '12px' }}
+                          >
+                            <option value="GET">GET</option>
+                            <option value="POST">POST</option>
+                            <option value="PUT">PUT</option>
+                            <option value="PATCH">PATCH</option>
+                          </select>
+                          <input
+                            type="text"
+                            className="form-input-styled"
+                            placeholder="https://api.yourstore.com/orders/{{data.order_id}}"
+                            value={activeOp.url}
+                            onChange={(e) => updateActiveOperation({ url: e.target.value })}
+                            style={{ fontSize: '12px', fontFamily: 'monospace' }}
+                          />
+                          <input
+                            type="number"
+                            className="form-input-styled"
+                            min={500}
+                            max={30000}
+                            value={activeOp.timeoutMs}
+                            onChange={(e) => updateActiveOperation({ timeoutMs: Number(e.target.value) || 10000 })}
+                            title="Timeout (ms)"
+                            style={{ fontSize: '12px' }}
+                          />
+                        </div>
+
+                        {/* Variable Chips for URL */}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
+                          <span style={{ fontSize: '10.5px', color: 'var(--color-foreground-muted)' }}>Insert into URL:</span>
+                          {['{{data.order_id}}', '{{data.category}}', '{{context.storeId}}', '{{contact.phone}}', '{{contact.name}}'].map((chip) => (
+                            <button
+                              key={chip}
+                              type="button"
+                              onClick={() => insertOpToken('url', chip)}
+                              style={{
+                                fontSize: '10.5px',
+                                fontFamily: 'monospace',
+                                padding: '2px 7px',
+                                borderRadius: '999px',
+                                backgroundColor: 'var(--color-surface-secondary)',
+                                color: 'var(--color-primary)',
+                                border: '1px solid var(--color-border)',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              + {chip}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* Next Screen & Error Screen & Per-Operation Auth Override */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                          <div>
+                            <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Next Screen on Success</label>
+                            <select
+                              className="form-select"
+                              value={activeOp.nextScreen}
+                              onChange={(e) => updateActiveOperation({ nextScreen: e.target.value })}
+                              style={{ height: '32px', fontSize: '11.5px', fontFamily: 'monospace' }}
+                            >
+                              <option value="">Auto / nextScreenMap</option>
+                              {parsedFlowScreens.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.id}
+                                </option>
+                              ))}
+                              <option value="COMPLETE">COMPLETE</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Error Screen (Optional)</label>
+                            <input
+                              type="text"
+                              className="form-input-styled"
+                              placeholder="Same screen if empty"
+                              value={activeOp.errorScreen}
+                              onChange={(e) => updateActiveOperation({ errorScreen: e.target.value })}
+                              style={{ height: '32px', fontSize: '11.5px', fontFamily: 'monospace' }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Auth Override</label>
+                            <select
+                              className="form-select"
+                              value={activeOp.authOverride}
+                              onChange={(e) => updateActiveOperation({ authOverride: e.target.value as any })}
+                              style={{ height: '32px', fontSize: '11.5px' }}
+                            >
+                              <option value="inherit">Inherit Flow Auth ({flowAuthType})</option>
+                              <option value="none">None</option>
+                              <option value="bearer">Bearer</option>
+                              <option value="api_key">API Key</option>
+                              <option value="basic">Basic Auth</option>
+                              <option value="login_token">2-Step Login Token</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Key-Value Headers & Query Params */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                          <div style={{ padding: '8px', borderRadius: '6px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                              <span style={{ fontSize: '11px', fontWeight: 700 }}>Headers ({activeOp.headerRows.length})</span>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => updateActiveOperation({ headerRows: [...activeOp.headerRows, { key: '', value: '' }] })}
+                                style={{ fontSize: '10.5px', padding: '1px 6px' }}
+                              >
+                                + Add
+                              </button>
+                            </div>
+                            {activeOp.headerRows.map((r, rIdx) => (
+                              <div key={rIdx} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '4px', marginBottom: '4px' }}>
+                                <input
+                                  type="text"
+                                  className="form-input-styled"
+                                  placeholder="Key"
+                                  value={r.key}
+                                  onChange={(e) => {
+                                    const next = [...activeOp.headerRows];
+                                    next[rIdx] = { ...next[rIdx], key: e.target.value };
+                                    updateActiveOperation({ headerRows: next });
+                                  }}
+                                  style={{ height: '28px', fontSize: '11px', fontFamily: 'monospace' }}
+                                />
+                                <input
+                                  type="text"
+                                  className="form-input-styled"
+                                  placeholder="Value"
+                                  value={r.value}
+                                  onChange={(e) => {
+                                    const next = [...activeOp.headerRows];
+                                    next[rIdx] = { ...next[rIdx], value: e.target.value };
+                                    updateActiveOperation({ headerRows: next });
+                                  }}
+                                  style={{ height: '28px', fontSize: '11px' }}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  onClick={() => updateActiveOperation({ headerRows: activeOp.headerRows.filter((_, i) => i !== rIdx) })}
+                                  style={{ color: 'var(--color-error)', padding: '2px' }}
+                                >
+                                  <Icon name="trash" size={12} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+
+                          <div style={{ padding: '8px', borderRadius: '6px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                              <span style={{ fontSize: '11px', fontWeight: 700 }}>Query Params ({activeOp.queryParamRows.length})</span>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => updateActiveOperation({ queryParamRows: [...activeOp.queryParamRows, { key: '', value: '' }] })}
+                                style={{ fontSize: '10.5px', padding: '1px 6px' }}
+                              >
+                                + Add
+                              </button>
+                            </div>
+                            {activeOp.queryParamRows.map((r, rIdx) => (
+                              <div key={rIdx} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '4px', marginBottom: '4px' }}>
+                                <input
+                                  type="text"
+                                  className="form-input-styled"
+                                  placeholder="Param"
+                                  value={r.key}
+                                  onChange={(e) => {
+                                    const next = [...activeOp.queryParamRows];
+                                    next[rIdx] = { ...next[rIdx], key: e.target.value };
+                                    updateActiveOperation({ queryParamRows: next });
+                                  }}
+                                  style={{ height: '28px', fontSize: '11px', fontFamily: 'monospace' }}
+                                />
+                                <input
+                                  type="text"
+                                  className="form-input-styled"
+                                  placeholder="{{data.category}}"
+                                  value={r.value}
+                                  onChange={(e) => {
+                                    const next = [...activeOp.queryParamRows];
+                                    next[rIdx] = { ...next[rIdx], value: e.target.value };
+                                    updateActiveOperation({ queryParamRows: next });
+                                  }}
+                                  style={{ height: '28px', fontSize: '11px' }}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  onClick={() => updateActiveOperation({ queryParamRows: activeOp.queryParamRows.filter((_, i) => i !== rIdx) })}
+                                  style={{ color: 'var(--color-error)', padding: '2px' }}
+                                >
+                                  <Icon name="trash" size={12} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {['POST', 'PUT', 'PATCH'].includes(activeOp.method) && (
+                          <div>
+                            <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Request Body (JSON, supports <code>&#123;&#123;data.*&#125;&#125;</code> &amp; <code>&#123;&#123;context.*&#125;&#125;</code>)</label>
+                            <textarea
+                              rows={2}
+                              className="form-textarea"
+                              value={activeOp.bodyText}
+                              onChange={(e) => updateActiveOperation({ bodyText: e.target.value })}
+                              placeholder='{"orderId": "{{data.order_id}}", "phone": "{{contact.phone}}"}'
+                              style={{ fontSize: '11.5px', fontFamily: 'monospace' }}
+                            />
+                          </div>
+                        )}
+
+                        {/* Response Field Mapping -> Screen Data */}
+                        <div style={{ padding: '10px', borderRadius: '6px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '6px' }}>
+                            <span style={{ fontSize: '11.5px', fontWeight: 700 }}>
+                              Response Field Mapping → Screen <code>data</code> (supports Dropdown <code>items[].&#123;id:sku,title:name&#125;</code>)
+                            </span>
+                            <div style={{ display: 'flex', gap: '6px' }}>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() =>
+                                  updateActiveOperation({
+                                    responseMappingRows: [
+                                      ...activeOp.responseMappingRows,
+                                      { key: 'product_options', value: 'items[].{id:sku,title:name,description:price_label}' },
+                                    ],
+                                  })
+                                }
+                                style={{ fontSize: '10.5px', padding: '2px 7px' }}
+                              >
+                                + Array Data-Source
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() =>
+                                  updateActiveOperation({
+                                    responseMappingRows: [...activeOp.responseMappingRows, { key: '', value: '' }],
+                                  })
+                                }
+                                style={{ fontSize: '10.5px', padding: '2px 7px' }}
+                              >
+                                + Add Mapping
+                              </button>
+                            </div>
+                          </div>
+                          {activeOp.responseMappingRows.length === 0 ? (
+                            <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>
+                              No field mappings yet. Click &quot;Test Auth &amp; Operation Live&quot; below to auto-discover clickable JSON paths!
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                              {activeOp.responseMappingRows.map((row, mIdx) => (
+                                <div key={mIdx} style={{ display: 'grid', gridTemplateColumns: '1fr 1.6fr auto', gap: '6px' }}>
+                                  <input
+                                    type="text"
+                                    className="form-input-styled"
+                                    placeholder="Screen data key (e.g. order_status)"
+                                    value={row.key}
+                                    onChange={(e) => {
+                                      const next = [...activeOp.responseMappingRows];
+                                      next[mIdx] = { ...next[mIdx], key: e.target.value };
+                                      updateActiveOperation({ responseMappingRows: next });
+                                    }}
+                                    style={{ height: '30px', fontSize: '11px', fontFamily: 'monospace' }}
+                                  />
+                                  <input
+                                    type="text"
+                                    className="form-input-styled"
+                                    placeholder="JSON path or items[].{id:sku,title:name}"
+                                    value={row.value}
+                                    onChange={(e) => {
+                                      const next = [...activeOp.responseMappingRows];
+                                      next[mIdx] = { ...next[mIdx], value: e.target.value };
+                                      updateActiveOperation({ responseMappingRows: next });
+                                    }}
+                                    style={{ height: '30px', fontSize: '11px', fontFamily: 'monospace' }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={() =>
+                                      updateActiveOperation({
+                                        responseMappingRows: activeOp.responseMappingRows.filter((_, i) => i !== mIdx),
+                                      })
+                                    }
+                                    style={{ color: 'var(--color-error)' }}
+                                  >
+                                    <Icon name="trash" size={12} />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Live Operation Tester */}
+                        <div style={{ padding: '10px', borderRadius: '6px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                            <div>
+                              <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Sample <code>&#123;&#123;data.*&#125;&#125;</code> JSON</label>
+                              <textarea
+                                rows={2}
+                                className="form-textarea"
+                                value={sampleDataJson}
+                                onChange={(e) => setSampleDataJson(e.target.value)}
+                                style={{ fontSize: '11px', fontFamily: 'monospace' }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Sample <code>&#123;&#123;context.*&#125;&#125;</code> JSON</label>
+                              <textarea
+                                rows={2}
+                                className="form-textarea"
+                                value={sampleContextJson}
+                                onChange={(e) => setSampleContextJson(e.target.value)}
+                                style={{ fontSize: '11px', fontFamily: 'monospace' }}
+                              />
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={handleTestOperationLive}
+                              disabled={testingOperation || !activeOp.url.trim()}
+                            >
+                              <Icon name="zap" size={13} />
+                              <span>{testingOperation ? 'Testing Auth & API...' : 'Test Auth & Operation Live'}</span>
+                            </button>
+                            <span style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>
+                              Calls <code>POST /api/whatsapp-flows/:id/test-operation</code> (SSRF-protected)
+                            </span>
+                          </div>
+
+                          {testOperationResult && (
+                            <div
+                              style={{
+                                padding: '10px',
+                                borderRadius: '6px',
+                                backgroundColor: 'var(--color-surface)',
+                                border: `1px solid ${testOperationResult.ok ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.4)'}`,
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '8px',
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                  <span
+                                    style={{
+                                      fontSize: '11px',
+                                      fontWeight: 800,
+                                      padding: '2px 8px',
+                                      borderRadius: '999px',
+                                      backgroundColor: testOperationResult.ok ? 'var(--color-success-muted)' : 'var(--color-error-muted)',
+                                      color: testOperationResult.ok ? 'var(--color-success)' : 'var(--color-error)',
+                                    }}
+                                  >
+                                    {testOperationResult.ok ? `${testOperationResult.statusCode || 200} OK` : `ERROR${testOperationResult.statusCode ? ` (${testOperationResult.statusCode})` : ''}`}
+                                  </span>
+                                  <span style={{ fontSize: '11px', fontFamily: 'monospace', color: 'var(--color-foreground-muted)' }}>
+                                    {testOperationResult.latencyMs}ms • {testOperationResult.method}
+                                  </span>
+                                  {testOperationResult.authStep && (
+                                    <span
+                                      style={{
+                                        fontSize: '10.5px',
+                                        fontWeight: 700,
+                                        padding: '2px 7px',
+                                        borderRadius: '6px',
+                                        backgroundColor: testOperationResult.authStep.ok ? 'var(--color-success-muted)' : 'var(--color-error-muted)',
+                                        color: testOperationResult.authStep.ok ? 'var(--color-success)' : 'var(--color-error)',
+                                      }}
+                                    >
+                                      Login Auth: {testOperationResult.authStep.tokenExtracted ? 'Token Extracted ✓' : 'Failed'}
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  onClick={() => setShowRawOperationJson((prev) => !prev)}
+                                  style={{ fontSize: '11px' }}
+                                >
+                                  {showRawOperationJson ? 'Hide Raw JSON' : 'Show Raw JSON'}
+                                </button>
+                              </div>
+
+                              {testOperationResult.error && (
+                                <div style={{ fontSize: '11.5px', color: 'var(--color-error)' }}>
+                                  {testOperationResult.error}
+                                </div>
+                              )}
+
+                              {testOperationResult.extractedPaths && testOperationResult.extractedPaths.length > 0 && (
+                                <div>
+                                  <div style={{ fontSize: '11px', fontWeight: 700, marginBottom: '4px' }}>
+                                    1-Click Map JSON Field into Screen <code>data</code>:
+                                  </div>
+                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', maxHeight: '130px', overflowY: 'auto' }}>
+                                    {testOperationResult.extractedPaths.map((item) => (
+                                      <button
+                                        key={item.path}
+                                        type="button"
+                                        onClick={() => handleMapOperationField(item)}
+                                        style={{
+                                          fontSize: '11px',
+                                          padding: '2px 8px',
+                                          borderRadius: '6px',
+                                          backgroundColor: 'var(--color-surface-secondary)',
+                                          border: '1px solid var(--color-border)',
+                                          color: 'var(--color-foreground)',
+                                          cursor: 'pointer',
+                                        }}
+                                      >
+                                        <span style={{ color: 'var(--color-primary)', fontWeight: 700 }}>+ </span>
+                                        <code>{item.path}</code>
+                                        <span style={{ color: 'var(--color-foreground-muted)', fontSize: '10px' }}> ({item.preview})</span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {Object.keys(testOperationResult.mappedScreenData || {}).length > 0 && (
+                                <div>
+                                  <div style={{ fontSize: '11px', fontWeight: 700, marginBottom: '4px' }}>Mapped Screen Data Preview:</div>
+                                  <pre style={{ margin: 0, padding: '8px', borderRadius: '6px', backgroundColor: '#090d16', color: '#f8fafc', fontSize: '11px', overflowX: 'auto' }}>
+                                    {JSON.stringify(testOperationResult.mappedScreenData, null, 2)}
+                                  </pre>
+                                </div>
+                              )}
+
+                              {showRawOperationJson && (
+                                <pre style={{ margin: 0, padding: '8px', borderRadius: '6px', backgroundColor: '#090d16', color: '#f8fafc', fontSize: '11px', maxHeight: '180px', overflow: 'auto' }}>
+                                  {typeof testOperationResult.rawResponse === 'string'
+                                    ? testOperationResult.rawResponse
+                                    : JSON.stringify(testOperationResult.rawResponse, null, 2)}
+                                </pre>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
                       <div>
-                        <label style={{ fontSize: '11px', fontWeight: 600 }}>Built-in Screen Data &amp; Routing JSON</label>
+                        <label style={{ fontSize: '11px', fontWeight: 600 }}>Fallback Static <code>screenData</code> &amp; <code>nextScreenMap</code> JSON</label>
                         <textarea
                           rows={4}
                           className="form-textarea"
                           value={editDynamicConfigText}
-                          readOnly={selectedFlow.status !== 'DRAFT'}
                           onChange={(e) => setEditDynamicConfigText(e.target.value)}
                           style={{ fontSize: '11px', fontFamily: 'monospace' }}
                         />
                       </div>
-                    </>
+                    </div>
                   )}
                 </div>
 
-                {/* CRM & Post-Submission Follow-up */}
-                <div style={{ padding: '14px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <span style={{ fontSize: '13px', fontWeight: 700 }}>🎯 On `nfm_reply` Submission Actions</span>
-                  <div>
-                    <label style={{ fontSize: '11px', fontWeight: 600 }}>Auto Confirmation WhatsApp Reply (supports `&#123;&#123;field&#125;&#125;`)</label>
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      value={confirmationMessage}
-                      onChange={(e) => setConfirmationMessage(e.target.value)}
-                      placeholder="Thanks {{full_name}}, we received your request!"
-                      style={{ fontSize: '12px' }}
-                    />
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                {/* CRM Post-Submission Actions + Multi-App Webhook Target Picker */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+                  <div style={{ padding: '14px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <span style={{ fontSize: '13px', fontWeight: 700 }}>🎯 On <code>nfm_reply</code> CRM &amp; Automation Actions</span>
                     <div>
-                      <label style={{ fontSize: '11px', fontWeight: 600 }}>CRM Lead Status</label>
-                      <select
-                        className="form-select"
-                        value={leadStatusOnSubmit}
-                        onChange={(e) => setLeadStatusOnSubmit(e.target.value)}
-                        style={{ fontSize: '12px' }}
-                      >
-                        <option value="new">New</option>
-                        <option value="contacted">Contacted</option>
-                        <option value="qualified">Qualified</option>
-                        <option value="converted">Converted</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '11px', fontWeight: 600 }}>Lead Category</label>
+                      <label style={{ fontSize: '11px', fontWeight: 600 }}>Auto Confirmation WhatsApp Reply (supports <code>&#123;&#123;field&#125;&#125;</code>)</label>
                       <input
                         type="text"
                         className="form-input-styled"
-                        value={leadCategory}
-                        onChange={(e) => setLeadCategory(e.target.value)}
-                        placeholder="e.g. Wholesale"
+                        value={confirmationMessage}
+                        onChange={(e) => setConfirmationMessage(e.target.value)}
+                        placeholder="Thanks {{full_name}}, we received your request!"
                         style={{ fontSize: '12px' }}
                       />
                     </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                      <div>
+                        <label style={{ fontSize: '11px', fontWeight: 600 }}>CRM Lead Status</label>
+                        <select
+                          className="form-select"
+                          value={leadStatusOnSubmit}
+                          onChange={(e) => setLeadStatusOnSubmit(e.target.value)}
+                          style={{ fontSize: '12px' }}
+                        >
+                          <option value="new">New</option>
+                          <option value="contacted">Contacted</option>
+                          <option value="qualified">Qualified</option>
+                          <option value="converted">Converted</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={{ fontSize: '11px', fontWeight: 600 }}>Lead Category</label>
+                        <input
+                          type="text"
+                          className="form-input-styled"
+                          value={leadCategory}
+                          onChange={(e) => setLeadCategory(e.target.value)}
+                          placeholder="e.g. Wholesale"
+                          style={{ fontSize: '12px' }}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '11px', fontWeight: 600 }}>Contact Tags (comma-separated)</label>
+                      <input
+                        type="text"
+                        className="form-input-styled"
+                        value={tagsToAddText}
+                        onChange={(e) => setTagsToAddText(e.target.value)}
+                        placeholder="flow_lead, vip"
+                        style={{ fontSize: '12px' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '11px', fontWeight: 600 }}>Trigger Visual Automation Flow</label>
+                      <select
+                        className="form-select"
+                        value={triggerAutomationFlowId}
+                        onChange={(e) => setTriggerAutomationFlowId(e.target.value)}
+                        style={{ fontSize: '12px' }}
+                      >
+                        <option value="">Auto-match active whatsapp_flow_submitted triggers</option>
+                        {automationFlows.map((af) => (
+                          <option key={af._id} value={af._id}>
+                            {af.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
-                  <div>
-                    <label style={{ fontSize: '11px', fontWeight: 600 }}>Contact Tags (comma-separated)</label>
-                    <input
-                      type="text"
-                      className="form-input-styled"
-                      value={tagsToAddText}
-                      onChange={(e) => setTagsToAddText(e.target.value)}
-                      placeholder="flow_lead, vip"
-                      style={{ fontSize: '12px' }}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '11px', fontWeight: 600 }}>Trigger Visual Automation Flow</label>
-                    <select
-                      className="form-select"
-                      value={triggerAutomationFlowId}
-                      onChange={(e) => setTriggerAutomationFlowId(e.target.value)}
-                      style={{ fontSize: '12px' }}
-                    >
-                      <option value="">Auto-match active `whatsapp_flow_submitted` triggers</option>
-                      {automationFlows.map((af) => (
-                        <option key={af._id} value={af._id}>
-                          {af.name}
-                        </option>
-                      ))}
-                    </select>
+
+                  {/* Multi-App Webhook Target Picker */}
+                  <div style={{ padding: '14px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 700 }}>
+                        📡 Multi-App Webhook Targets ({targetWebhookIds.length + namedWebhookTargets.length})
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setShowAddWebhookTarget((prev) => !prev)}
+                        style={{ fontSize: '11px' }}
+                      >
+                        + Add Custom App
+                      </button>
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>
+                      Select multiple Workspace Apps to receive HMAC-signed <code>whatsapp_flow.submitted</code> &amp; <code>whatsapp_flow.dispatched</code> events. Editable even when PUBLISHED.
+                    </div>
+
+                    {registeredWebhooks.length === 0 ? (
+                      <div style={{ fontSize: '11.5px', color: 'var(--color-foreground-muted)' }}>
+                        No registered webhooks yet. <Link to="/settings/webhooks" style={{ color: 'var(--color-primary)', fontWeight: 600 }}>Configure Webhooks →</Link>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', maxHeight: '150px', overflowY: 'auto' }}>
+                        {registeredWebhooks.map((wh) => {
+                          const whId = wh._id || wh.id || '';
+                          const checked = targetWebhookIds.includes(whId);
+                          return (
+                            <label
+                              key={whId}
+                              style={{
+                                padding: '8px',
+                                borderRadius: '6px',
+                                border: checked ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
+                                backgroundColor: checked ? 'var(--color-primary-muted)' : 'var(--color-surface)',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '3px',
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setTargetWebhookIds((prev) =>
+                                      prev.includes(whId) ? prev.filter((x) => x !== whId) : [...prev, whId],
+                                    )
+                                  }
+                                />
+                                <span style={{ fontSize: '11.5px', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {wh.description}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: '10px', fontFamily: 'monospace', color: 'var(--color-foreground-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {wh.url}
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {showAddWebhookTarget && (
+                      <div style={{ padding: '8px', borderRadius: '6px', backgroundColor: 'var(--color-surface)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.5fr', gap: '6px' }}>
+                          <input
+                            type="text"
+                            className="form-input-styled"
+                            placeholder="App Name (e.g. ERP)"
+                            value={newTargetAppName}
+                            onChange={(e) => setNewTargetAppName(e.target.value)}
+                            style={{ height: '30px', fontSize: '11px' }}
+                          />
+                          <input
+                            type="url"
+                            className="form-input-styled"
+                            placeholder="https://erp.example.com/webhooks"
+                            value={newTargetAppUrl}
+                            onChange={(e) => setNewTargetAppUrl(e.target.value)}
+                            style={{ height: '30px', fontSize: '11px', fontFamily: 'monospace' }}
+                          />
+                        </div>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <input
+                            type="password"
+                            className="form-input-styled"
+                            placeholder="Optional HMAC Secret"
+                            value={newTargetAppSecret}
+                            onChange={(e) => setNewTargetAppSecret(e.target.value)}
+                            style={{ height: '30px', fontSize: '11px', flex: 1 }}
+                          />
+                          <button type="button" className="btn btn-primary btn-sm" onClick={handleAddNamedWebhookTarget}>
+                            Attach
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {namedWebhookTargets.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        {namedWebhookTargets.map((nt) => (
+                          <span
+                            key={nt.url}
+                            style={{
+                              fontSize: '11px',
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              backgroundColor: 'var(--color-success-muted)',
+                              color: 'var(--color-success)',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              fontWeight: 700,
+                            }}
+                          >
+                            <span>{nt.name}</span>
+                            <button
+                              type="button"
+                              onClick={() => setNamedWebhookTargets((prev) => prev.filter((x) => x.url !== nt.url))}
+                              style={{ border: 'none', background: 'transparent', color: 'var(--color-error)', cursor: 'pointer', padding: 0 }}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div>
+                      <label style={{ fontSize: '11px', fontWeight: 600 }}>Extra External Webhook URLs (one per line)</label>
+                      <textarea
+                        rows={2}
+                        className="form-textarea"
+                        value={externalWebhookUrlsText}
+                        onChange={(e) => setExternalWebhookUrlsText(e.target.value)}
+                        placeholder="https://crm.example.com/notifyiq-flow"
+                        style={{ fontSize: '11px', fontFamily: 'monospace' }}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
       {/* Modal 1: Create Flow */}
       {showCreateModal && (
         <div className="modal-overlay">
-          <div className="modal-card" style={{ maxWidth: '500px' }}>
+          <div className="modal-card" style={{ maxWidth: '520px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <h3 className="modal-title" style={{ margin: 0 }}>Create Meta WhatsApp Flow</h3>
               <button className="btn-close" onClick={() => setShowCreateModal(false)}>
@@ -1428,7 +3476,7 @@ export default function WhatsappFlowsPage() {
                 <input
                   type="text"
                   className="form-input-styled"
-                  placeholder="e.g. Enterprise Lead Qualification"
+                  placeholder="e.g. Order Status & Live Tracking"
                   value={createName}
                   onChange={(e) => setCreateName(e.target.value)}
                   required
@@ -1436,7 +3484,7 @@ export default function WhatsappFlowsPage() {
               </div>
 
               <div className="form-group">
-                <label className="form-label-styled">Starter Flow Preset</label>
+                <label className="form-label-styled">Starter Flow Blueprint / Preset</label>
                 <select
                   className="form-select"
                   value={createPresetKey}
@@ -1479,8 +3527,31 @@ export default function WhatsappFlowsPage() {
                   checked={createIsDynamic}
                   onChange={(e) => setCreateIsDynamic(e.target.checked)}
                 />
-                <span>Dynamic Flow (uses RSA-2048 encrypted `data_exchange` endpoint)</span>
+                <span>Dynamic Flow (uses RSA-2048 encrypted <code>data_exchange</code> endpoint)</span>
               </label>
+
+              {createIsDynamic && (
+                <div className="form-group">
+                  <label className="form-label-styled">
+                    HTTPS Data Exchange Endpoint URL (Optional in Local Dev)
+                  </label>
+                  <input
+                    type="url"
+                    className="form-input-styled"
+                    placeholder={
+                      encryptionStatus?.endpointUrl?.startsWith('https://')
+                        ? encryptionStatus.endpointUrl
+                        : 'https://your-public-domain.com/api/whatsapp-flows/data-exchange/...'
+                    }
+                    value={createEndpointUri}
+                    onChange={(e) => setCreateEndpointUri(e.target.value)}
+                    style={{ fontSize: '12px', fontFamily: 'monospace' }}
+                  />
+                  <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '4px' }}>
+                    Meta Cloud API requires a public <code>https://</code> endpoint before live processing. Leave blank in localhost dev to save the Flow draft + operations locally.
+                  </div>
+                </div>
+              )}
 
               <div className="modal-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => setShowCreateModal(false)}>
@@ -1498,7 +3569,7 @@ export default function WhatsappFlowsPage() {
       {/* Modal 2: Dispatch Flow */}
       {showSendModal && selectedFlow && (
         <div className="modal-overlay">
-          <div className="modal-card" style={{ maxWidth: '500px' }}>
+          <div className="modal-card" style={{ maxWidth: '520px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <h3 className="modal-title" style={{ margin: 0 }}>Dispatch WhatsApp Flow</h3>
               <button className="btn-close" onClick={() => setShowSendModal(false)}>
@@ -1604,6 +3675,57 @@ export default function WhatsappFlowsPage() {
                 </>
               )}
 
+              {/* Optional Initial Data */}
+              <div style={{ padding: '8px', borderRadius: '6px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 700 }}>Optional Initial Screen Data (<code>initialData</code>)</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setSendInitialDataRows((prev) => [...prev, { key: '', value: '' }])}
+                    style={{ fontSize: '10.5px', padding: '1px 6px' }}
+                  >
+                    + Field
+                  </button>
+                </div>
+                {sendInitialDataRows.map((row, rIdx) => (
+                  <div key={rIdx} style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr auto', gap: '6px', marginBottom: '4px' }}>
+                    <input
+                      type="text"
+                      className="form-input-styled"
+                      placeholder="order_id"
+                      value={row.key}
+                      onChange={(e) => {
+                        const next = [...sendInitialDataRows];
+                        next[rIdx] = { ...next[rIdx], key: e.target.value };
+                        setSendInitialDataRows(next);
+                      }}
+                      style={{ height: '28px', fontSize: '11px', fontFamily: 'monospace' }}
+                    />
+                    <input
+                      type="text"
+                      className="form-input-styled"
+                      placeholder="ORD-9042"
+                      value={row.value}
+                      onChange={(e) => {
+                        const next = [...sendInitialDataRows];
+                        next[rIdx] = { ...next[rIdx], value: e.target.value };
+                        setSendInitialDataRows(next);
+                      }}
+                      style={{ height: '28px', fontSize: '11px' }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setSendInitialDataRows((prev) => prev.filter((_, i) => i !== rIdx))}
+                      style={{ color: 'var(--color-error)' }}
+                    >
+                      <Icon name="trash" size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
               <div className="modal-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => setShowSendModal(false)}>
                   Cancel
@@ -1616,6 +3738,202 @@ export default function WhatsappFlowsPage() {
           </div>
         </div>
       )}
+
+      {/* Modal 3: Integrate & Batch Send via API */}
+      {showApiModal && selectedFlow && (() => {
+        const hostUrl = window.location.origin.includes('localhost') ? 'http://localhost:3001' : window.location.origin;
+        const apiKeyPlaceholder = apiKeys[0]?.keyPrefix ? `${apiKeys[0].keyPrefix}...YOUR_SECRET` : 'nq_live_YOUR_API_KEY';
+        const webhookIdSample = targetWebhookIds[0] || registeredWebhooks[0]?._id || registeredWebhooks[0]?.id || 'YOUR_WEBHOOK_ID';
+
+        const curlCode = `# 1. Single WhatsApp Flow Form Dispatch (scope: flows or send)
+curl -X POST "${hostUrl}/api/whatsapp-flows/${selectedFlow._id}/send" \\
+  -H "Content-Type: application/json" \\
+  -H "x-api-key: ${apiKeyPlaceholder}" \\
+  -d '{
+    "to": "+15551622494",
+    "dispatchType": "interactive",
+    "ctaText": "Track Order",
+    "bodyText": "Tap below to view live order details",
+    "initialData": { "order_id": "ORD-9042" },
+    "externalContext": { "source": "shopify" },
+    "targetWebhookIds": ["${webhookIdSample}"]
+  }'
+
+# 2. Batch Send WhatsApp Flow Form to Multiple Recipients (scope: flows or send)
+curl -X POST "${hostUrl}/api/whatsapp-flows/${selectedFlow._id}/send-batch" \\
+  -H "Content-Type: application/json" \\
+  -H "x-api-key: ${apiKeyPlaceholder}" \\
+  -d '{
+    "dispatchType": "interactive",
+    "ctaText": "Open Form",
+    "bodyText": "Complete your quick update in WhatsApp",
+    "recipients": [
+      { "phone": "+15551622494", "name": "Priya", "initialData": { "order_id": "ORD-9042" } },
+      { "phone": "+15559876543", "name": "Alex", "initialData": { "order_id": "ORD-9043" } }
+    ],
+    "targetWebhookIds": ["${webhookIdSample}"]
+  }'
+
+# 3. Fetch Parsed Submissions & Multi-App Webhook Deliveries (scope: flows or read)
+curl -X GET "${hostUrl}/api/whatsapp-flows/${selectedFlow._id}/submissions" \\
+  -H "x-api-key: ${apiKeyPlaceholder}"`;
+
+        const nodeCode = `const BASE_URL = '${hostUrl}';
+const API_KEY = '${apiKeyPlaceholder}';
+
+// 1. Single Send
+await fetch(\`\${BASE_URL}/api/whatsapp-flows/${selectedFlow._id}/send\`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'x-api-key': API_KEY },
+  body: JSON.stringify({
+    to: '+15551622494',
+    dispatchType: 'interactive',
+    ctaText: 'Open Form',
+    bodyText: 'Tap below to complete your form',
+    initialData: { order_id: 'ORD-9042' },
+    targetWebhookIds: ['${webhookIdSample}'],
+  }),
+});
+
+// 2. Batch Send
+const batchRes = await fetch(\`\${BASE_URL}/api/whatsapp-flows/${selectedFlow._id}/send-batch\`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'x-api-key': API_KEY },
+  body: JSON.stringify({
+    dispatchType: 'interactive',
+    recipients: [
+      { phone: '+15551622494', name: 'Priya', initialData: { order_id: 'ORD-9042' } },
+      { phone: '+15559876543', name: 'Alex', initialData: { order_id: 'ORD-9043' } },
+    ],
+    targetWebhookIds: ['${webhookIdSample}'],
+  }),
+});
+console.log(await batchRes.json());
+
+// 3. List Submissions
+const subs = await fetch(\`\${BASE_URL}/api/whatsapp-flows/${selectedFlow._id}/submissions\`, {
+  headers: { 'x-api-key': API_KEY },
+}).then((r) => r.json());
+console.log(subs.data);`;
+
+        const pythonCode = `import requests
+
+BASE_URL = "${hostUrl}"
+HEADERS = {"Content-Type": "application/json", "x-api-key": "${apiKeyPlaceholder}"}
+
+# 1. Single Dispatch
+requests.post(
+    f"{BASE_URL}/api/whatsapp-flows/${selectedFlow._id}/send",
+    headers=HEADERS,
+    json={
+        "to": "+15551622494",
+        "dispatchType": "interactive",
+        "ctaText": "Open Form",
+        "bodyText": "Tap below to complete your form",
+        "initialData": {"order_id": "ORD-9042"},
+        "targetWebhookIds": ["${webhookIdSample}"],
+    },
+)
+
+# 2. Batch Dispatch
+batch = requests.post(
+    f"{BASE_URL}/api/whatsapp-flows/${selectedFlow._id}/send-batch",
+    headers=HEADERS,
+    json={
+        "dispatchType": "interactive",
+        "recipients": [
+            {"phone": "+15551622494", "name": "Priya", "initialData": {"order_id": "ORD-9042"}},
+            {"phone": "+15559876543", "name": "Alex", "initialData": {"order_id": "ORD-9043"}},
+        ],
+        "targetWebhookIds": ["${webhookIdSample}"],
+    },
+).json()
+print("Batch:", batch)
+
+# 3. Fetch Submissions
+subs = requests.get(f"{BASE_URL}/api/whatsapp-flows/${selectedFlow._id}/submissions", headers=HEADERS).json()
+print("Submissions:", subs)`;
+
+        const snippetText = apiSnippetTab === 'curl' ? curlCode : apiSnippetTab === 'node' ? nodeCode : pythonCode;
+
+        return (
+          <div className="modal-overlay" onClick={() => setShowApiModal(false)}>
+            <div className="modal-card" style={{ maxWidth: '720px', width: '100%' }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                <div>
+                  <h3 className="modal-title" style={{ margin: 0 }}>Integrate &amp; Batch Send via API</h3>
+                  <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', marginTop: '2px', fontFamily: 'monospace' }}>
+                    Flow: {selectedFlow.name} • ID: {selectedFlow._id}
+                  </div>
+                </div>
+                <button type="button" className="btn-close" onClick={() => setShowApiModal(false)}>
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', gap: '6px', borderBottom: '1px solid var(--color-border)', marginBottom: '12px' }}>
+                {(['curl', 'node', 'python'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setApiSnippetTab(tab)}
+                    style={{
+                      padding: '8px 14px',
+                      background: 'none',
+                      border: 'none',
+                      borderBottom: apiSnippetTab === tab ? '2px solid var(--color-primary)' : '2px solid transparent',
+                      color: apiSnippetTab === tab ? 'var(--color-primary)' : 'var(--color-foreground-muted)',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {tab === 'curl' ? 'cURL' : tab === 'node' ? 'Node.js' : 'Python'}
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ position: 'relative' }}>
+                <pre style={{ background: '#090d16', color: '#f8fafc', padding: '14px', borderRadius: '8px', fontSize: '12px', lineHeight: 1.5, maxHeight: '380px', overflow: 'auto', margin: 0 }}>
+                  {snippetText}
+                </pre>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(snippetText);
+                    setCopiedSnippet(true);
+                    toast.success('Copied API snippet');
+                    setTimeout(() => setCopiedSnippet(false), 2000);
+                  }}
+                  style={{
+                    position: 'absolute',
+                    top: '10px',
+                    right: '10px',
+                    background: 'rgba(255,255,255,0.14)',
+                    border: '1px solid rgba(255,255,255,0.25)',
+                    color: '#fff',
+                    padding: '4px 10px',
+                    borderRadius: '4px',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {copiedSnippet ? 'Copied!' : 'Copy'}
+                </button>
+              </div>
+
+              <div className="modal-actions" style={{ marginTop: '14px' }}>
+                <Link to="/settings" className="btn btn-secondary btn-sm">
+                  Manage API Keys (Settings)
+                </Link>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowApiModal(false)}>
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

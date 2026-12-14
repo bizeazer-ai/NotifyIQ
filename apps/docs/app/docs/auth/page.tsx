@@ -185,15 +185,28 @@ export default function AuthDocPage() {
             </div>
           </div>
 
-          <div className="font-semibold text-slate-900 dark:text-white pt-1">API Key Example Request (Triggering a Flow)</div>
+          <div className="font-semibold text-slate-900 dark:text-white pt-1">API Key Example Requests (Visual Flows &amp; WhatsApp Flow Forms)</div>
           <pre className="p-4 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-emerald-300 overflow-x-auto leading-normal">
-{`curl -X POST "https://api.notifyiq.app/api/flows/675a9f21c8e1d20012345678/trigger" \\
+{`# 1. Trigger a Visual Flow
+curl -X POST "https://api.notifyiq.app/api/flows/675a9f21c8e1d20012345678/trigger" \\
   -H "Content-Type: application/json" \\
   -H "Authorization: Bearer nq_live_7b31c90a48d2f0e91a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d" \\
   -d '{
     "recipientPhone": "+919876543210",
     "orderId": "ORD-88412",
     "variables": { "customerTier": "vip" }
+  }'
+
+# 2. Dispatch a WhatsApp Flow Form (requires 'flows' or 'send' scope)
+curl -X POST "https://api.notifyiq.app/api/whatsapp-flows/675b2c10a8e1d20012345679/send" \\
+  -H "Content-Type: application/json" \\
+  -H "x-api-key: nq_live_7b31c90a48d2f0e91a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d" \\
+  -d '{
+    "to": "+919876543210",
+    "dispatchType": "interactive",
+    "ctaText": "Track Order",
+    "initialData": { "order_id": "ORD-88412" },
+    "externalContext": { "source": "erp_checkout" }
   }'`}
           </pre>
         </div>
@@ -217,18 +230,18 @@ export default function AuthDocPage() {
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/80 text-slate-600 dark:text-slate-400">
               <tr>
                 <td className="p-3 font-semibold text-emerald-400 font-mono">send</td>
-                <td className="p-3 font-mono">POST /api/messages/send*, POST /api/messages/campaigns/launch (/campaign, /campaigns), POST /api/flows/:flowId/trigger</td>
-                <td className="p-3">Dispatches WhatsApp messages, launches broadcast/flow campaigns, and triggers flows externally.</td>
+                <td className="p-3 font-mono">POST /api/messages/send*, POST /api/messages/campaigns/launch (/campaign, /campaigns), POST /api/flows/:flowId/trigger, POST /api/whatsapp-flows/:id/send (/send-batch, /trigger), POST /api/whatsapp-flows/test-operation</td>
+                <td className="p-3">Dispatches WhatsApp messages and interactive Flow Forms, launches broadcast/flow campaigns, tests external Flow operations, and triggers Visual Flows externally.</td>
               </tr>
               <tr>
                 <td className="p-3 font-semibold text-cyan-400 font-mono">read</td>
-                <td className="p-3 font-mono">GET /api/messages/campaigns*, GET /api/flows*, GET /api/webhooks*</td>
-                <td className="p-3">Reads campaigns, flow definitions, execution logs, session transcripts, and registered webhooks.</td>
+                <td className="p-3 font-mono">GET /api/messages/campaigns*, GET /api/flows*, GET /api/whatsapp-flows* (/submissions/all, /dispatches, /:id/submissions, /:id/dispatches, /encryption/status), GET /api/webhooks*</td>
+                <td className="p-3">Reads campaigns, Visual Flows, WhatsApp Flow Forms, form submissions &amp; dispatch logs, execution logs, session transcripts, and registered webhooks.</td>
               </tr>
               <tr>
                 <td className="p-3 font-semibold text-purple-400 font-mono">flows</td>
-                <td className="p-3 font-mono">GET/POST/PUT/PATCH/DELETE /api/flows*, POST /api/flows/:flowId/trigger, POST /api/flows/test-simulation</td>
-                <td className="p-3">Full read, create, update, toggle, simulation, and trigger permissions for Visual Flows.</td>
+                <td className="p-3 font-mono">GET/POST/PUT/PATCH/DELETE /api/flows*, GET/POST/PUT/DELETE /api/whatsapp-flows* (/:id/config, /:id/assets, /:id/publish, /:id/clone, /:id/send, /:id/send-batch, /:id/trigger, /test-operation, /sync, /encryption/setup)</td>
+                <td className="p-3">Full read, create, config, asset upload, publish, clone, simulation/operation testing, and dispatch permissions for both Visual Flows and WhatsApp Flow Forms.</td>
               </tr>
               <tr>
                 <td className="p-3 font-semibold text-amber-400 font-mono">webhook</td>

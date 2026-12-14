@@ -463,6 +463,7 @@ export class MessagesController {
     @Query('status') status?: string,
     @Query('campaignMode') campaignMode?: string,
     @Query('flowId') flowId?: string,
+    @Query('whatsappFlowId') whatsappFlowId?: string,
     @Query('limit') limitStr?: string,
     @Query('page') pageStr?: string,
   ) {
@@ -475,6 +476,7 @@ export class MessagesController {
       status,
       campaignMode,
       flowId,
+      whatsappFlowId,
       limit: limitStr ? parseInt(limitStr, 10) : undefined,
       page: pageStr ? parseInt(pageStr, 10) : undefined,
     });
@@ -487,6 +489,21 @@ export class MessagesController {
         page: result.page,
         limit: result.limit,
       },
+    };
+  }
+
+  @Post('campaigns/:campaignId/cancel')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async cancelCampaign(
+    @Req() req: AuthenticatedRequest,
+    @Param('campaignId') campaignId: string,
+  ) {
+    this.assertApiKeyScope(req, 'send');
+    const workspaceId = req.workspaceId as string;
+    const data = await this.messagesService.cancelCampaign(workspaceId, campaignId);
+    return {
+      message: 'Campaign cancelled successfully',
+      data,
     };
   }
 
@@ -562,6 +579,30 @@ export class MessagesController {
     return {
       message: 'Campaign flow sessions retrieved successfully',
       data: sessions,
+    };
+  }
+
+  @Get('campaigns/:campaignId/flow-submissions')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async getCampaignFlowSubmissions(
+    @Req() req: AuthenticatedRequest,
+    @Param('campaignId') campaignId: string,
+    @Query('status') status?: string,
+    @Query('limit') limitStr?: string,
+  ) {
+    this.assertApiKeyScope(req, 'read');
+    const workspaceId = req.workspaceId as string;
+    if (req.apiKey && this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.API_KEYS);
+    }
+    const result = await this.messagesService.getCampaignFlowSubmissions(workspaceId, campaignId, {
+      status,
+      limit: limitStr ? parseInt(limitStr, 10) : undefined,
+    });
+
+    return {
+      message: 'Campaign WhatsApp Flow submissions retrieved successfully',
+      data: result,
     };
   }
 

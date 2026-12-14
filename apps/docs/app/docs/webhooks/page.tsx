@@ -6,7 +6,7 @@ import { DocsPagination } from '@/components/docs/DocsPagination';
 export const metadata = {
   title: 'Outbound Webhooks, Multi-App Fan-Out & Security | NotifyIQ Documentation',
   description:
-    'Stream real-time WhatsApp, Visual Flow, and Campaign Flow events across multiple subscribed applications with HMAC-SHA256 signature verification and SSRF protection.',
+    'Stream real-time WhatsApp, WhatsApp Flow Forms, Visual Flow, and Campaign Flow events across multiple subscribed applications with HMAC-SHA256 signature verification and SSRF protection.',
 };
 
 export default function WebhooksDocPage() {
@@ -25,7 +25,7 @@ export default function WebhooksDocPage() {
           Outbound Webhooks, Multi-App Fan-Out &amp; Security
         </h1>
         <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-          The event streaming pipeline. Bridge NotifyIQ with multiple external backends, CRMs, ERPs, and analytics services simultaneously. Subscribe to 15 granular WhatsApp, AI, Visual Flow, and Campaign Flow events with cryptographically verifiable HMAC-SHA256 signatures.
+          The event streaming pipeline. Bridge NotifyIQ with multiple external backends, CRMs, ERPs, and analytics services simultaneously. Subscribe to 18 granular WhatsApp, AI, Visual Flow, WhatsApp Flow Form, and Campaign Flow events with cryptographically verifiable HMAC-SHA256 signatures.
         </p>
       </div>
 
@@ -68,7 +68,7 @@ export default function WebhooksDocPage() {
           <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
           Interactive Visual Preview
         </h2>
-        <MockupCard title="WebhooksPage.tsx • /settings/webhooks" badge="HMAC-SHA256 Signed" subtitle="15 Event Types & Multi-App Fan-Out">
+        <MockupCard title="WebhooksPage.tsx • /settings/webhooks" badge="HMAC-SHA256 Signed" subtitle="18 Event Types & Multi-App Fan-Out">
           <div className="space-y-4">
             {/* Header Toolbar */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800/80 pb-3 text-xs">
@@ -99,7 +99,7 @@ export default function WebhooksDocPage() {
                   <span className="px-2 py-1 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">Test Ping</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[10px] font-mono border border-indigo-500/30">flow.executed</span>
+                  <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 text-[10px] font-mono border border-indigo-500/30">whatsapp_flow.submitted</span>
                   <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px] font-mono border border-sky-500/30">flow.api_completed</span>
                   <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-mono border border-emerald-500/30">campaign.flow_completed</span>
                 </div>
@@ -221,6 +221,24 @@ export default function WebhooksDocPage() {
                 <td className="p-3 font-mono">executionId, flowId, nodeId, method, url, statusCode, ok, mappedVariables</td>
               </tr>
               <tr>
+                <td className="p-3 font-semibold text-emerald-400 font-mono">whatsapp_flow.dispatched</td>
+                <td className="p-3">WhatsApp Flow Forms</td>
+                <td className="p-3">An interactive or template WhatsApp Flow Form is sent to a recipient.</td>
+                <td className="p-3 font-mono">dispatchId, whatsappFlowId, flowName, metaFlowId, flowToken, dispatchType, campaignId, initialData, externalContext</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-semibold text-indigo-300 font-mono">whatsapp_flow.submitted</td>
+                <td className="p-3">WhatsApp Flow Forms</td>
+                <td className="p-3">Recipient submits a WhatsApp Flow Form (<code className="font-mono">nfm_reply</code>).</td>
+                <td className="p-3 font-mono">submissionId, whatsappFlowId, flowName, metaFlowId, flowToken, campaignId, contact, initialData, externalContext, responses, submittedAt</td>
+              </tr>
+              <tr>
+                <td className="p-3 font-semibold text-violet-300 font-mono">whatsapp_flow.status_changed</td>
+                <td className="p-3">WhatsApp Flow Forms</td>
+                <td className="p-3">Meta updates Flow lifecycle status (DRAFT, PUBLISHED, THROTTLED, BLOCKED).</td>
+                <td className="p-3 font-mono">whatsappFlowId, metaFlowId, status</td>
+              </tr>
+              <tr>
                 <td className="p-3 font-semibold text-emerald-300 font-mono">campaign.flow_started</td>
                 <td className="p-3">Campaign Flows</td>
                 <td className="p-3">Conversational campaign session starts for a recipient.</td>
@@ -278,7 +296,28 @@ export default function WebhooksDocPage() {
             Every outbound webhook delivery includes the headers <code className="text-emerald-400 font-mono">X-NotifyIQ-Event</code>, <code className="text-emerald-400 font-mono">X-NotifyIQ-Signature-256</code> (formatted as <code className="font-mono text-slate-300">sha256=&lt;hex&gt;</code>), and <code className="font-mono text-slate-300">User-Agent: NotifyIQ-Webhooks/1.0</code>. Always compute the HMAC-SHA256 digest against the <strong>raw unparsed UTF-8 JSON body</strong> using <code className="font-mono text-slate-300">crypto.timingSafeEqual</code>.
           </p>
 
-          <div className="font-semibold text-slate-900 dark:text-white">Example Multi-App <code className="font-mono text-emerald-400">campaign.flow_completed</code> Envelope</div>
+          <div className="font-semibold text-slate-900 dark:text-white">Example Multi-App <code className="font-mono text-emerald-400">whatsapp_flow.submitted</code> &amp; <code className="font-mono text-cyan-400">campaign.flow_completed</code> Envelopes</div>
+          <pre className="p-4 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-emerald-300 overflow-x-auto leading-normal">
+{`{
+  "event": "whatsapp_flow.submitted",
+  "workspaceId": "675001aa9c2e4b0012ab34cd",
+  "timestamp": "2026-12-09T09:42:18.120Z",
+  "version": "1",
+  "data": {
+    "submissionId": "675c1100aa11223344559901",
+    "whatsappFlowId": "675b2c10a8e1d20012345679",
+    "flowName": "Product Catalog & Instant Order Form",
+    "metaFlowId": "981234567890123",
+    "flowToken": "niq_a1b2c3d4e5f60718293a4b5c",
+    "campaignId": "675c9f990011223344556677",
+    "contact": { "id": "675011...", "phone": "+919876543210", "name": "Aarav Mehta" },
+    "initialData": { "customer_tier": "vip", "default_category": "audio" },
+    "externalContext": { "source": "erp_campaign", "warehouse": "BLR-1" },
+    "responses": { "selected_sku": "SKU-EARBUDS-PRO", "quantity": "2", "delivery_slot": "evening" },
+    "submittedAt": "2026-12-09T09:42:17.980Z"
+  }
+}`}
+          </pre>
           <pre className="p-4 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-cyan-300 overflow-x-auto leading-normal">
 {`{
   "event": "campaign.flow_completed",
@@ -341,7 +380,11 @@ app.post(
     }
 
     const payload = JSON.parse(req.body.toString('utf8'));
-    if (event === 'flow.api_completed') {
+    if (event === 'whatsapp_flow.submitted') {
+      // Create order / reserve inventory from payload.data.responses & externalContext
+    } else if (event === 'whatsapp_flow.dispatched') {
+      // Log outbound form dispatch telemetry in analytics
+    } else if (event === 'flow.api_completed') {
       // Sync order lookup telemetry to ERP
     } else if (event === 'campaign.flow_step' || event === 'campaign.flow_completed') {
       // Update CRM deal stage & BI analytics
@@ -364,7 +407,7 @@ app.post(
           <div className="p-4 rounded-xl bg-white dark:bg-slate-900/40 shadow-xs border border-slate-200 dark:border-slate-800 space-y-1">
             <div className="font-semibold text-slate-900 dark:text-slate-200">How does NotifyIQ deliver events to multiple applications at once?</div>
             <p className="text-slate-600 dark:text-slate-400">
-              Register one webhook per external application (e.g., Order ERP, Zoho/HubSpot CRM, Analytics Warehouse) via <code className="font-mono">POST /api/webhooks</code>. Each endpoint receives parallel signed deliveries with its own independent secret, delivery metrics, and failure counter. Campaigns and Flows can also attach explicit <code className="font-mono">targetWebhookIds</code> and ad-hoc <code className="font-mono">externalWebhookUrls</code>.
+              Register one webhook per external application (e.g., Order ERP, Zoho/HubSpot CRM, Analytics Warehouse) via <code className="font-mono">POST /api/webhooks</code>. Each endpoint receives parallel signed deliveries with its own independent secret, delivery metrics, and failure counter. Visual Flows, WhatsApp Flow Forms (<code className="font-mono">followUpConfig</code> + dispatch targets), and Campaigns can also attach explicit <code className="font-mono">targetWebhookIds</code>, <code className="font-mono">externalWebhookUrls</code>, and named <code className="font-mono">webhookTargets</code>.
             </p>
           </div>
           <div className="p-4 rounded-xl bg-white dark:bg-slate-900/40 shadow-xs border border-slate-200 dark:border-slate-800 space-y-1">

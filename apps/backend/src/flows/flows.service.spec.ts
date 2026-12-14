@@ -1,3 +1,7 @@
+jest.mock('@notifyiq/config', () => ({
+  env: { JWT_SECRET: 'test-secret' },
+}));
+
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
 import { FlowsService } from './flows.service.js';
@@ -133,6 +137,19 @@ describe('FlowsService', () => {
 
       expect(res).toEqual({ deleted: true, id: mockFlowId });
       expect(mockFlowModel.deleteOne).toHaveBeenCalledWith({ _id: mockFlowId });
+    });
+  });
+
+  describe('cancelFlow', () => {
+    it('should deactivate flow and return cleared count cleanly', async () => {
+      const target = { ...mockFlowData, active: true, save: jest.fn().mockResolvedValue(true) };
+      mockFlowModel.findOne.mockResolvedValue(target);
+      const res = await service.cancelFlow(mockWorkspaceId, mockFlowId);
+
+      expect(target.active).toBe(false);
+      expect(target.save).toHaveBeenCalled();
+      expect(res.flow.active).toBe(false);
+      expect(res.clearedConversationsCount).toBe(0);
     });
   });
 });

@@ -57,6 +57,14 @@ interface WorkspaceWebhookSummary {
   isActive: boolean;
 }
 
+interface WorkspaceWhatsappFlowSummary {
+  _id: string;
+  metaFlowId: string;
+  name: string;
+  status: string;
+  isDynamic?: boolean;
+}
+
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<'branding' | 'autoReply' | 'apiKeys'>('autoReply');
   const { applyTheme, refreshBranding } = useWhiteLabel();
@@ -109,10 +117,12 @@ export default function SettingsPage() {
   const [creatingKey, setCreatingKey] = useState(false);
   const [developerSnippetTab, setDeveloperSnippetTab] = useState<'curl' | 'node' | 'python'>('curl');
   const [workspaceFlows, setWorkspaceFlows] = useState<WorkspaceFlowSummary[]>([]);
+  const [workspaceWhatsappFlows, setWorkspaceWhatsappFlows] = useState<WorkspaceWhatsappFlowSummary[]>([]);
   const [workspaceCampaigns, setWorkspaceCampaigns] = useState<WorkspaceCampaignSummary[]>([]);
   const [workspaceWebhooks, setWorkspaceWebhooks] = useState<WorkspaceWebhookSummary[]>([]);
   const [integrationResourcesLoading, setIntegrationResourcesLoading] = useState(false);
   const [selectedSnippetFlowId, setSelectedSnippetFlowId] = useState('');
+  const [selectedSnippetWhatsappFlowId, setSelectedSnippetWhatsappFlowId] = useState('');
   const [selectedSnippetCampaignId, setSelectedSnippetCampaignId] = useState('');
   const [selectedSnippetWebhookId, setSelectedSnippetWebhookId] = useState('');
 
@@ -216,8 +226,9 @@ export default function SettingsPage() {
   const loadIntegrationResources = async () => {
     setIntegrationResourcesLoading(true);
     try {
-      const [flowsRes, campaignsRes, webhooksRes] = await Promise.all([
+      const [flowsRes, waFlowsRes, campaignsRes, webhooksRes] = await Promise.all([
         apiClient.get<{ data: WorkspaceFlowSummary[] }>('/api/flows').catch(() => ({ data: [] })),
+        apiClient.get<{ data: WorkspaceWhatsappFlowSummary[] }>('/api/whatsapp-flows').catch(() => ({ data: [] })),
         apiClient.get<{ data: WorkspaceCampaignSummary[] }>('/api/messages/campaigns?limit=50').catch(() => ({ data: [] })),
         apiClient.get<{ data: WorkspaceWebhookSummary[] }>('/api/webhooks').catch(() => ({ data: [] })),
       ]);
@@ -226,6 +237,12 @@ export default function SettingsPage() {
       setWorkspaceFlows(flowsList);
       if (flowsList.length > 0 && !selectedSnippetFlowId) {
         setSelectedSnippetFlowId(flowsList[0]!._id);
+      }
+
+      const waFlowsList = waFlowsRes?.data || [];
+      setWorkspaceWhatsappFlows(waFlowsList);
+      if (waFlowsList.length > 0 && !selectedSnippetWhatsappFlowId) {
+        setSelectedSnippetWhatsappFlowId(waFlowsList[0]!._id);
       }
 
       const campaignsList = campaignsRes?.data || [];
@@ -1005,40 +1022,77 @@ export default function SettingsPage() {
 
             {(() => {
               const activeFlow = workspaceFlows.find((f) => f._id === selectedSnippetFlowId) || workspaceFlows[0];
+              const activeWhatsappFlow =
+                workspaceWhatsappFlows.find((wf) => wf._id === selectedSnippetWhatsappFlowId) || workspaceWhatsappFlows[0];
               const activeCampaign = workspaceCampaigns.find((c) => c._id === selectedSnippetCampaignId) || workspaceCampaigns[0];
               const activeWebhook = workspaceWebhooks.find((w) => (w._id || w.id) === selectedSnippetWebhookId) || workspaceWebhooks[0];
 
               const flowIdValue = activeFlow?._id || 'YOUR_FLOW_ID';
+              const waFlowIdValue = activeWhatsappFlow?._id || 'YOUR_WHATSAPP_FLOW_ID';
               const campaignIdValue = activeCampaign?._id || 'YOUR_CAMPAIGN_ID';
               const webhookIdValue = activeWebhook?._id || activeWebhook?.id || 'YOUR_WEBHOOK_ID';
               const apiKeyPlaceholder = apiKeys[0]?.keyPrefix ? `${apiKeys[0].keyPrefix}...YOUR_SECRET` : 'nq_live_YOUR_API_KEY';
 
-              const curlSnippet = `# 1. Trigger Real Visual Flow "${activeFlow?.name || 'Order Lookup Flow'}" (scope: flows or send)
+              const curlSnippet = `# 1. Dispatch WhatsApp Flow Form "${activeWhatsappFlow?.name || 'Order Status Form'}" (scope: flows or send)
+curl -X POST "${hostUrl}/api/whatsapp-flows/${waFlowIdValue}/send" \\
+  -H "Content-Type: application/json" \\
+  -H "x-api-key: ${apiKeyPlaceholder}" \\
+  -d '{
+    "to": "+15551622494",
+    "dispatchType": "interactive",
+    "ctaText": "Track Order",
+    "bodyText": "Tap below to view live order details inside WhatsApp",
+    "initialData": { "order_id": "ORD-9042" },
+    "externalContext": { "source": "shopify" },
+    "targetWebhookIds": ["${webhookIdValue}"]
+  }'
+
+# 2. Batch Send WhatsApp Flow Form to Multiple Recipients (scope: flows or send)
+curl -X POST "${hostUrl}/api/whatsapp-flows/${waFlowIdValue}/send-batch" \\
+  -H "Content-Type: application/json" \\
+  -H "x-api-key: ${apiKeyPlaceholder}" \\
+  -d '{
+    "dispatchType": "interactive",
+    "ctaText": "Open Form",
+    "bodyText": "Confirm your order details",
+    "recipients": [
+      { "phone": "+15551622494", "name": "Priya", "initialData": { "order_id": "ORD-9042" } },
+      { "phone": "+15559876543", "name": "Alex", "initialData": { "order_id": "ORD-9043" } }
+    ],
+    "targetWebhookIds": ["${webhookIdValue}"]
+  }'
+
+# 3. Launch WhatsApp Flow Form Campaign with Multi-App Webhooks (scope: send)
+curl -X POST "${hostUrl}/api/messages/campaigns/launch" \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${apiKeyPlaceholder}" \\
+  -d '{
+    "name": "Order Status & Catalog Campaign",
+    "campaignMode": "whatsapp_flow",
+    "whatsappFlowId": "${waFlowIdValue}",
+    "whatsappFlowDispatchType": "interactive",
+    "whatsappFlowConfig": {
+      "ctaText": "Open Store Form",
+      "bodyText": "Tap below to check live stock or order status",
+      "initialData": { "category": "electronics" }
+    },
+    "recipients": [{ "phone": "+15551622494", "name": "Priya Sharma" }],
+    "externalContext": { "source": "shopify", "storeId": "store_01" },
+    "targetWebhookIds": ["${webhookIdValue}"],
+    "externalWebhookUrls": ["https://erp.example.com/webhooks/notifyiq"]
+  }'
+
+# 4. Trigger Visual Automation Flow "${activeFlow?.name || 'Order Lookup Flow'}" (scope: flows or send)
 curl -X POST "${hostUrl}/api/flows/${flowIdValue}/trigger" \\
   -H "Content-Type: application/json" \\
   -H "x-api-key: ${apiKeyPlaceholder}" \\
   -d '{
     "recipientPhone": "+15551622494",
-    "recipientName": "Priya Sharma",
-    "orderId": "ORD-9042",
     "variables": { "orderId": "ORD-9042", "tier": "VIP" },
     "targetWebhookIds": ["${webhookIdValue}"]
   }'
 
-# 2. Launch Campaign Flow Externally & Transmit to Multiple Apps (scope: send)
-curl -X POST "${hostUrl}/api/messages/campaigns/launch" \\
-  -H "Content-Type: application/json" \\
-  -H "Authorization: Bearer ${apiKeyPlaceholder}" \\
-  -d '{
-    "name": "Order Status & Feedback Campaign",
-    "flowId": "${flowIdValue}",
-    "recipients": [{ "phone": "+15551622494", "name": "Priya Sharma" }],
-    "externalContext": { "source": "shopify", "orderId": "ORD-9042" },
-    "targetWebhookIds": ["${webhookIdValue}"],
-    "externalWebhookUrls": ["https://erp.example.com/webhooks/notifyiq"]
-  }'
-
-# 3. Inspect Campaign Sessions for "${activeCampaign?.name || 'Campaign'}" (scope: read)
+# 5. Inspect Campaign Sessions for "${activeCampaign?.name || 'Campaign'}" (scope: read)
 curl -X GET "${hostUrl}/api/messages/campaigns/${campaignIdValue}/sessions" \\
   -H "x-api-key: ${apiKeyPlaceholder}"`;
 
@@ -1046,85 +1100,119 @@ curl -X GET "${hostUrl}/api/messages/campaigns/${campaignIdValue}/sessions" \\
 const API_KEY = '${apiKeyPlaceholder}';
 const BASE_URL = '${hostUrl}';
 
-// 1. Trigger Visual Flow: ${activeFlow?.name || 'Select a flow above'}
-const flowRes = await fetch(\`\${BASE_URL}/api/flows/${flowIdValue}/trigger\`, {
+// 1. Single WhatsApp Flow Form Send: ${activeWhatsappFlow?.name || 'Select a WhatsApp Flow'}
+await fetch(\`\${BASE_URL}/api/whatsapp-flows/${waFlowIdValue}/send\`, {
   method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    'x-api-key': API_KEY,
-  },
+  headers: { 'Content-Type': 'application/json', 'x-api-key': API_KEY },
   body: JSON.stringify({
-    recipientPhone: '+15551622494',
-    orderId: 'ORD-9042',
-    variables: { customerTier: 'Gold' },
+    to: '+15551622494',
+    dispatchType: 'interactive',
+    ctaText: 'Track Order',
+    bodyText: 'Tap below to view live order details',
+    initialData: { order_id: 'ORD-9042' },
     targetWebhookIds: ['${webhookIdValue}'],
   }),
 });
-const flowData = await flowRes.json();
-console.log('Flow execution ID:', flowData.data?.executionId, flowData.data?.apiResponses);
 
-// 2. Launch Multi-App Campaign Flow
+// 2. Batch Send WhatsApp Flow Form
+const batchRes = await fetch(\`\${BASE_URL}/api/whatsapp-flows/${waFlowIdValue}/send-batch\`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'x-api-key': API_KEY },
+  body: JSON.stringify({
+    dispatchType: 'interactive',
+    recipients: [
+      { phone: '+15551622494', name: 'Priya', initialData: { order_id: 'ORD-9042' } },
+      { phone: '+15559876543', name: 'Alex', initialData: { order_id: 'ORD-9043' } },
+    ],
+    targetWebhookIds: ['${webhookIdValue}'],
+  }),
+});
+console.log('Batch result:', await batchRes.json());
+
+// 3. Launch WhatsApp Flow Campaign & Multi-App Webhook Fan-out
 const campaignRes = await fetch(\`\${BASE_URL}/api/messages/campaigns/launch\`, {
   method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    Authorization: \`Bearer \${API_KEY}\`,
-  },
+  headers: { 'Content-Type': 'application/json', Authorization: \`Bearer \${API_KEY}\` },
   body: JSON.stringify({
-    name: 'Post-Purchase Order Flow',
-    flowId: '${flowIdValue}',
+    name: 'Live Catalog & Order Flow Campaign',
+    campaignMode: 'whatsapp_flow',
+    whatsappFlowId: '${waFlowIdValue}',
+    whatsappFlowDispatchType: 'interactive',
+    whatsappFlowConfig: { ctaText: 'Open Form', bodyText: 'Tap to browse live inventory' },
     recipients: [{ phone: '+15551622494', name: 'Priya' }],
-    externalContext: { orderId: 'ORD-9042' },
+    externalContext: { source: 'shopify', orderId: 'ORD-9042' },
     targetWebhookIds: ['${webhookIdValue}'],
   }),
 });
 console.log('Campaign launched:', await campaignRes.json());
 
-// 3. Read Campaign Sessions for ${activeCampaign?.name || campaignIdValue}
-const sessionsRes = await fetch(\`\${BASE_URL}/api/messages/campaigns/${campaignIdValue}/sessions\`, {
-  headers: { 'x-api-key': API_KEY },
+// 4. Trigger Visual Flow: ${activeFlow?.name || 'Select a flow above'}
+const flowRes = await fetch(\`\${BASE_URL}/api/flows/${flowIdValue}/trigger\`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'x-api-key': API_KEY },
+  body: JSON.stringify({
+    recipientPhone: '+15551622494',
+    variables: { customerTier: 'Gold' },
+    targetWebhookIds: ['${webhookIdValue}'],
+  }),
 });
-console.log('Sessions:', await sessionsRes.json());`;
+console.log('Flow execution:', await flowRes.json());`;
 
               const pythonSnippet = `import requests
 
 API_KEY = "${apiKeyPlaceholder}"
 BASE_URL = "${hostUrl}"
+HEADERS = {"Content-Type": "application/json", "x-api-key": API_KEY}
 
-headers = {
-    "Content-Type": "application/json",
-    "x-api-key": API_KEY,
-}
-
-# 1. Trigger Visual Flow: ${activeFlow?.name || 'Select a flow above'}
-flow_res = requests.post(
-    f"{BASE_URL}/api/flows/${flowIdValue}/trigger",
-    headers=headers,
+# 1. Dispatch WhatsApp Flow Form: ${activeWhatsappFlow?.name || 'Select a WhatsApp Flow'}
+wf_res = requests.post(
+    f"{BASE_URL}/api/whatsapp-flows/${waFlowIdValue}/send",
+    headers=HEADERS,
     json={
-        "recipientPhone": "+15551622494",
-        "orderId": "ORD-9042",
-        "variables": {"source": "erp"},
+        "to": "+15551622494",
+        "dispatchType": "interactive",
+        "ctaText": "Track Order",
+        "bodyText": "Tap below to view live order details",
+        "initialData": {"order_id": "ORD-9042"},
         "targetWebhookIds": ["${webhookIdValue}"],
     },
 )
-print("Flow Execution:", flow_res.json())
+print("WhatsApp Flow Send:", wf_res.json())
 
-# 2. Launch Campaign Flow
+# 2. Batch Send WhatsApp Flow Form
+batch_res = requests.post(
+    f"{BASE_URL}/api/whatsapp-flows/${waFlowIdValue}/send-batch",
+    headers=HEADERS,
+    json={
+        "dispatchType": "interactive",
+        "recipients": [
+            {"phone": "+15551622494", "name": "Priya", "initialData": {"order_id": "ORD-9042"}},
+            {"phone": "+15559876543", "name": "Alex", "initialData": {"order_id": "ORD-9043"}},
+        ],
+        "targetWebhookIds": ["${webhookIdValue}"],
+    },
+)
+print("Batch Send:", batch_res.json())
+
+# 3. Launch WhatsApp Flow Form Campaign
 campaign_res = requests.post(
     f"{BASE_URL}/api/messages/campaigns/launch",
-    headers=headers,
+    headers=HEADERS,
     json={
-        "name": "Order Survey Campaign",
-        "flowId": "${flowIdValue}",
+        "name": "Dynamic Order Status Campaign",
+        "campaignMode": "whatsapp_flow",
+        "whatsappFlowId": "${waFlowIdValue}",
+        "whatsappFlowDispatchType": "interactive",
+        "whatsappFlowConfig": {"ctaText": "Track Order", "bodyText": "Check your live order"},
         "recipientPhones": ["+15551622494"],
-        "externalContext": {"orderId": "ORD-9042"},
+        "externalContext": {"source": "erp"},
         "targetWebhookIds": ["${webhookIdValue}"],
     },
 )
 print("Campaign:", campaign_res.json())
 
-# 3. Inspect Campaign Sessions (${activeCampaign?.name || campaignIdValue})
-sessions = requests.get(f"{BASE_URL}/api/messages/campaigns/${campaignIdValue}/sessions", headers=headers)
+# 4. Inspect Campaign Sessions (${activeCampaign?.name || campaignIdValue})
+sessions = requests.get(f"{BASE_URL}/api/messages/campaigns/${campaignIdValue}/sessions", headers=HEADERS)
 print("Sessions:", sessions.json())`;
 
               const activeSnippet =
@@ -1137,7 +1225,7 @@ print("Sessions:", sessions.json())`;
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
                   <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--color-foreground-muted)', lineHeight: 1.6 }}>
-                    Select a real Flow, Campaign, and Outbound Webhook from your workspace to generate ready-to-run snippets authenticated via <code>x-api-key</code> or <code>Authorization: Bearer</code>:
+                    Select a real WhatsApp Flow Form, Visual Flow, Campaign, and Outbound Webhook from your workspace to generate ready-to-run snippets authenticated via <code>x-api-key</code> or <code>Authorization: Bearer</code>:
                   </p>
 
                   {/* Real Workspace Resource Selectors */}
@@ -1152,6 +1240,30 @@ print("Sessions:", sessions.json())`;
                       border: '1px solid var(--color-border)',
                     }}
                   >
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, marginBottom: '4px', color: 'var(--color-foreground)' }}>
+                        WhatsApp Flow Form ({workspaceWhatsappFlows.length})
+                      </label>
+                      {workspaceWhatsappFlows.length === 0 ? (
+                        <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', padding: '6px 0' }}>
+                          No WhatsApp Flows yet. <Link to="/flows/whatsapp" style={{ color: 'var(--color-primary)', fontWeight: 600 }}>Create Form →</Link>
+                        </div>
+                      ) : (
+                        <select
+                          className="input"
+                          value={selectedSnippetWhatsappFlowId}
+                          onChange={(e) => setSelectedSnippetWhatsappFlowId(e.target.value)}
+                          style={{ width: '100%', height: '36px', fontSize: '12.5px' }}
+                        >
+                          {workspaceWhatsappFlows.map((wf) => (
+                            <option key={wf._id} value={wf._id}>
+                              {wf.name} ({wf.status}) — {wf._id.slice(0, 8)}...
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
                     <div>
                       <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, marginBottom: '4px', color: 'var(--color-foreground)' }}>
                         Target Visual Flow ({workspaceFlows.length})
@@ -1386,6 +1498,30 @@ print("Sessions:", sessions.json())`;
                     <span style={{ fontWeight: 700, color: '#3b82f6', marginRight: '8px' }}>GET</span>
                     <span style={{ fontFamily: 'monospace' }}>/api/messages/campaigns/sessions</span>
                     <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>Query campaign flow answers &amp; deliveries (scope: read)</div>
+                  </div>
+
+                  <div style={{ padding: '10px 14px', background: 'var(--color-surface)', borderRadius: '6px', border: '1px solid var(--color-border)', fontSize: '13px' }}>
+                    <span style={{ fontWeight: 700, color: '#10b981', marginRight: '8px' }}>POST</span>
+                    <span style={{ fontFamily: 'monospace' }}>/api/whatsapp-flows/:id/send</span>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>Dispatch WhatsApp Flow Form (scope: flows or send)</div>
+                  </div>
+
+                  <div style={{ padding: '10px 14px', background: 'var(--color-surface)', borderRadius: '6px', border: '1px solid var(--color-border)', fontSize: '13px' }}>
+                    <span style={{ fontWeight: 700, color: '#10b981', marginRight: '8px' }}>POST</span>
+                    <span style={{ fontFamily: 'monospace' }}>/api/whatsapp-flows/:id/send-batch</span>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>Batch send WhatsApp Flow Form (scope: flows or send)</div>
+                  </div>
+
+                  <div style={{ padding: '10px 14px', background: 'var(--color-surface)', borderRadius: '6px', border: '1px solid var(--color-border)', fontSize: '13px' }}>
+                    <span style={{ fontWeight: 700, color: '#3b82f6', marginRight: '8px' }}>GET</span>
+                    <span style={{ fontFamily: 'monospace' }}>/api/whatsapp-flows/:id/submissions</span>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>Fetch nfm_reply submissions &amp; webhook deliveries (scope: flows or read)</div>
+                  </div>
+
+                  <div style={{ padding: '10px 14px', background: 'var(--color-surface)', borderRadius: '6px', border: '1px solid var(--color-border)', fontSize: '13px' }}>
+                    <span style={{ fontWeight: 700, color: '#10b981', marginRight: '8px' }}>POST</span>
+                    <span style={{ fontFamily: 'monospace' }}>/api/whatsapp-flows/:id/test-operation</span>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>Live-test Dynamic Flow Auth &amp; API operation (scope: flows or send)</div>
                   </div>
                 </div>
               </div>

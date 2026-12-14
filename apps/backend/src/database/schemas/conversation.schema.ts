@@ -54,6 +54,15 @@ export class Conversation {
   /** WhatsApp 24-hour service window expiry (lastInboundAt + 24 hours) */
   @Prop({ type: Date, default: null })
   windowExpiresAt: Date | null;
+
+  /** Active visual chatbot flow state when waiting on interactive button/list reply */
+  @Prop({ type: Object, default: null })
+  activeFlowState?: {
+    flowId: string;
+    awaitingNodeId: string;
+    timeoutAt?: Date | null;
+    variables?: Record<string, any>;
+  } | null;
 }
 
 

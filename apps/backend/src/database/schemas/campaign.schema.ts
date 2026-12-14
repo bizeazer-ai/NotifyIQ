@@ -39,6 +39,18 @@ export interface ICampaignWebhookTarget {
   events?: string[];
 }
 
+export interface ICampaignWhatsappFlowConfig {
+  ctaText?: string;
+  headerText?: string;
+  bodyText?: string;
+  footerText?: string;
+  templateName?: string;
+  languageCode?: string;
+  initialScreen?: string;
+  initialData?: Record<string, any>;
+  draftMode?: boolean;
+}
+
 export interface IFlowStep {
   id: string;
   title: string;
@@ -153,11 +165,11 @@ export class Campaign {
 
   @Prop({
     type: String,
-    enum: ['broadcast', 'blast', 'conversational_flow'],
+    enum: ['broadcast', 'blast', 'template', 'conversational_flow', 'whatsapp_flow'],
     default: 'broadcast',
     index: true,
   })
-  campaignMode: 'broadcast' | 'blast' | 'conversational_flow';
+  campaignMode: 'broadcast' | 'blast' | 'template' | 'conversational_flow' | 'whatsapp_flow';
 
   @Prop({ type: String, trim: true, default: '' })
   templateName: string;
@@ -179,6 +191,15 @@ export class Campaign {
 
   @Prop({ type: CampaignFlowSchema, default: null })
   flow?: ICampaignFlow;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'WhatsappFlow', default: null, index: true })
+  whatsappFlowId?: MongooseSchema.Types.ObjectId | string | null;
+
+  @Prop({ type: String, enum: ['interactive', 'template'], default: 'interactive' })
+  whatsappFlowDispatchType?: 'interactive' | 'template';
+
+  @Prop({ type: MongooseSchema.Types.Mixed, default: null })
+  whatsappFlowConfig?: ICampaignWhatsappFlowConfig | null;
 
   @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
   externalContext?: Record<string, any>;
@@ -212,11 +233,11 @@ export class Campaign {
 
   @Prop({
     type: String,
-    enum: ['draft', 'scheduled', 'processing', 'completed', 'paused', 'failed'],
+    enum: ['draft', 'scheduled', 'processing', 'completed', 'paused', 'failed', 'cancelled'],
     default: 'draft',
     index: true,
   })
-  status: 'draft' | 'scheduled' | 'processing' | 'completed' | 'paused' | 'failed';
+  status: 'draft' | 'scheduled' | 'processing' | 'completed' | 'paused' | 'failed' | 'cancelled';
 
   @Prop({ type: Date, default: null })
   scheduledAt?: Date;

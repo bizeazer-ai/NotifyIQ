@@ -1,8 +1,53 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { apiClient } from '../../lib/api/apiClient';
 import { Icon } from '../../components/ui/Icon';
 import { LoadingState } from '../../components/ui/LoadingState';
 import { ErrorAlert } from '../../components/ui/ErrorAlert';
+import { toast, swal } from '../../lib/alerts';
+
+export interface WhatsappFlowSubmissionDelivery {
+  event?: string;
+  webhookId?: string;
+  name?: string;
+  url: string;
+  status: 'success' | 'failed';
+  statusCode?: number | null;
+  error?: string | null;
+  durationMs?: number;
+  at?: string;
+}
+
+export interface CampaignWhatsappFlowSubmissionItem {
+  _id: string;
+  whatsappFlowId?: string | null;
+  metaFlowId?: string | null;
+  flowToken: string;
+  contactPhone: string;
+  campaignId?: string | null;
+  responses: Record<string, any>;
+  initialData?: Record<string, any>;
+  externalContext?: Record<string, any>;
+  webhookDeliveries?: WhatsappFlowSubmissionDelivery[];
+  submittedAt: string;
+}
+
+export interface CampaignFlowSubmissionsResponse {
+  campaignId: string;
+  campaignName: string;
+  campaignMode: string;
+  whatsappFlowId: string | null;
+  summary: {
+    dispatched: number;
+    sent: number;
+    submitted: number;
+    expired: number;
+    submissionsCount: number;
+    responseRate: number;
+  };
+  dispatches: any[];
+  submissions: CampaignWhatsappFlowSubmissionItem[];
+}
 
 export interface SessionWebhookDelivery {
   event: string;
@@ -47,6 +92,9 @@ interface CampaignOption {
   name: string;
   campaignMode: string;
   flowId?: string | null;
+  whatsappFlowId?: string | null;
+  whatsappFlowDispatchType?: string;
+  flowSubmissionCount?: number;
 }
 
 const STATUS_COLORS: Record<string, { bg: string; color: string; border: string }> = {
@@ -70,13 +118,20 @@ function formatContextValue(val: unknown): string {
 
 export default function CampaignFlowViewer({
   initialCampaignId,
+  initialViewMode = 'conversational',
   onCampaignFilterChange,
 }: {
   initialCampaignId?: string;
+  initialViewMode?: 'conversational' | 'whatsapp_flows';
   onCampaignFilterChange?: (campaignId: string) => void;
 } = {}) {
+  const [viewMode, setViewMode] = useState<'conversational' | 'whatsapp_flows'>(initialViewMode);
   const [sessions, setSessions] = useState<CampaignFlowSessionItem[]>([]);
   const [campaigns, setCampaigns] = useState<CampaignOption[]>([]);
+  const [waFlowCampaigns, setWaFlowCampaigns] = useState<CampaignOption[]>([]);
+  const [waSubmissionsData, setWaSubmissionsData] = useState<CampaignFlowSubmissionsResponse | null>(null);
+  const [allWaSubmissions, setAllWaSubmissions] = useState<CampaignWhatsappFlowSubmissionItem[]>([]);
+  const [selectedWaSubmission, setSelectedWaSubmission] = useState<CampaignWhatsappFlowSubmissionItem | null>(null);
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>(initialCampaignId || 'all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -85,6 +140,11 @@ export default function CampaignFlowViewer({
   const [searchPhone, setSearchPhone] = useState('');
   const [showRawContextJson, setShowRawContextJson] = useState(false);
   const [deliveryFilter, setDeliveryFilter] = useState<'all' | 'success' | 'failed'>('all');
+  const [cancellingSessionId, setCancellingSessionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setViewMode(initialViewMode);
+  }, [initialViewMode]);
 
   useEffect(() => {
     if (initialCampaignId) {
@@ -97,25 +157,68 @@ export default function CampaignFlowViewer({
     onCampaignFilterChange?.(campaignId);
   };
 
-  const fetchSessions = async (campaignFilter = selectedCampaignId) => {
+  const handleCancelSession = async (session: CampaignFlowSessionItem) => {
+    const confirmed = await swal.confirm(
+      'Cancel Flow Session',
+      `Cancel active campaign flow session for ${session.contactPhone}?`,
+      'Yes, Cancel Session',
+    );
+    if (!confirmed) return;
+
+    setCancellingSessionId(session._id);
+    try {
+      await apiClient.post(`/api/flows/sessions/${session._id}/cancel`, {});
+      toast.success(`Cancelled session for ${session.contactPhone}`);
+      await fetchSessions(selectedCampaignId, viewMode);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to cancel flow session');
+    } finally {
+      setCancellingSessionId(null);
+    }
+  };
+
+  const fetchSessions = async (campaignFilter = selectedCampaignId, activeMode = viewMode) => {
     setLoading(true);
     setError(null);
     try {
-      const sessionUrl =
-        campaignFilter && campaignFilter !== 'all'
-          ? `/api/messages/campaigns/${campaignFilter}/sessions`
-          : '/api/messages/campaigns/sessions';
-      const [sessRes, cmpRes] = await Promise.all([
-        apiClient.get<{ data?: CampaignFlowSessionItem[]; sessions?: CampaignFlowSessionItem[] }>(sessionUrl),
-        apiClient.get<{ data?: CampaignOption[] }>('/api/messages/campaigns?limit=50').catch(() => ({ data: [] })),
-      ]);
-      const data = sessRes.data || sessRes.sessions || [];
-      setSessions(data);
-      if (cmpRes.data) {
-        setCampaigns(cmpRes.data.filter((c) => c.campaignMode === 'conversational_flow' || c.flowId));
+      const cmpRes = await apiClient
+        .get<{ data?: CampaignOption[] }>('/api/messages/campaigns?limit=50')
+        .catch(() => ({ data: [] as CampaignOption[] }));
+      const allCmps = cmpRes.data || [];
+      setCampaigns(allCmps.filter((c) => c.campaignMode === 'conversational_flow' || c.flowId));
+      const wfCmps = allCmps.filter((c) => c.campaignMode === 'whatsapp_flow' || c.whatsappFlowId);
+      setWaFlowCampaigns(wfCmps);
+
+      if (activeMode === 'whatsapp_flows') {
+        const targetId =
+          campaignFilter && campaignFilter !== 'all' && wfCmps.some((c) => c._id === campaignFilter)
+            ? campaignFilter
+            : wfCmps[0]?._id;
+        if (targetId) {
+          const subRes = await apiClient.get<{ data?: CampaignFlowSubmissionsResponse }>(
+            `/api/messages/campaigns/${targetId}/flow-submissions`,
+          );
+          setWaSubmissionsData(subRes.data || null);
+        } else {
+          setWaSubmissionsData(null);
+        }
+        const allRes = await apiClient
+          .get<{ data?: CampaignWhatsappFlowSubmissionItem[] }>('/api/whatsapp-flows/submissions/all')
+          .catch(() => ({ data: [] }));
+        setAllWaSubmissions(allRes.data || []);
+      } else {
+        const sessionUrl =
+          campaignFilter && campaignFilter !== 'all'
+            ? `/api/messages/campaigns/${campaignFilter}/sessions`
+            : '/api/messages/campaigns/sessions';
+        const sessRes = await apiClient.get<{ data?: CampaignFlowSessionItem[]; sessions?: CampaignFlowSessionItem[] }>(
+          sessionUrl,
+        );
+        const data = sessRes.data || sessRes.sessions || [];
+        setSessions(data);
       }
     } catch (err: any) {
-      setError(err?.message || 'Failed to load campaign flow sessions.');
+      setError(err?.message || 'Failed to load campaign flow data.');
       setSessions([]);
     } finally {
       setLoading(false);
@@ -123,8 +226,8 @@ export default function CampaignFlowViewer({
   };
 
   useEffect(() => {
-    fetchSessions(selectedCampaignId);
-  }, [selectedCampaignId]);
+    fetchSessions(selectedCampaignId, viewMode);
+  }, [selectedCampaignId, viewMode]);
 
   const filteredSessions = sessions.filter((s) => {
     const matchStatus = filterStatus === 'all' || s.status === filterStatus;
@@ -149,6 +252,352 @@ export default function CampaignFlowViewer({
   );
 
   const selectedCampaignMeta = campaigns.find((c) => c._id === selectedCampaignId);
+
+  if (viewMode === 'whatsapp_flows') {
+    const activeSubmissions =
+      selectedCampaignId !== 'all' && waSubmissionsData
+        ? waSubmissionsData.submissions
+        : waSubmissionsData?.submissions || allWaSubmissions;
+    const filteredWaSubs = activeSubmissions.filter((sub) => {
+      const q = searchPhone.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        sub.contactPhone.toLowerCase().includes(q) ||
+        sub.flowToken.toLowerCase().includes(q) ||
+        JSON.stringify(sub.responses || {}).toLowerCase().includes(q)
+      );
+    });
+    const waSummary = waSubmissionsData?.summary;
+    const waWhOk = filteredWaSubs.reduce(
+      (sum, s) => sum + (s.webhookDeliveries?.filter((d) => d.status === 'success').length || 0),
+      0,
+    );
+    const waWhFail = filteredWaSubs.reduce(
+      (sum, s) => sum + (s.webhookDeliveries?.filter((d) => d.status === 'failed').length || 0),
+      0,
+    );
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        {/* Metrics Row */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '14px' }}>
+          <div className="card" style={{ padding: '16px 18px', borderRadius: '12px', border: '1px solid var(--color-border)' }}>
+            <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', fontWeight: 700, textTransform: 'uppercase' }}>
+              Forms Dispatched
+            </div>
+            <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--color-foreground)', marginTop: '4px' }}>
+              {waSummary?.dispatched ?? filteredWaSubs.length}
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: '16px 18px', borderRadius: '12px', border: '1px solid var(--color-border)' }}>
+            <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', fontWeight: 700, textTransform: 'uppercase' }}>
+              Form Submissions (`nfm_reply`)
+            </div>
+            <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--color-success)', marginTop: '4px' }}>
+              {waSummary?.submissionsCount ?? filteredWaSubs.length}
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: '16px 18px', borderRadius: '12px', border: '1px solid var(--color-border)' }}>
+            <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', fontWeight: 700, textTransform: 'uppercase' }}>
+              Response Rate
+            </div>
+            <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--color-primary)', marginTop: '4px' }}>
+              {waSummary?.responseRate ?? 0}%
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: '16px 18px', borderRadius: '12px', border: '1px solid var(--color-border)' }}>
+            <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', fontWeight: 700, textTransform: 'uppercase' }}>
+              Multi-App Webhook Deliveries
+            </div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '4px' }}>
+              <span style={{ fontSize: '24px', fontWeight: 800, color: 'var(--color-info)' }}>{waWhOk}</span>
+              <span style={{ fontSize: '12px', color: waWhFail > 0 ? 'var(--color-error)' : 'var(--color-foreground-muted)', fontWeight: 600 }}>
+                ok {waWhFail > 0 ? `• ${waWhFail} failed` : ''}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Filter Bar */}
+        <div
+          className="card"
+          style={{
+            padding: '12px 16px',
+            borderRadius: '10px',
+            border: '1px solid var(--color-border)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: '220px' }}>
+            <Icon name="search" size={15} style={{ color: 'var(--color-foreground-muted)' }} />
+            <input
+              type="text"
+              className="input"
+              placeholder="Search submissions by phone, flow_token, or answer..."
+              value={searchPhone}
+              onChange={(e) => setSearchPhone(e.target.value)}
+              style={{ width: '100%', maxWidth: '340px', height: '34px' }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {waFlowCampaigns.length > 0 && (
+              <select
+                className="input"
+                value={selectedCampaignId !== 'all' ? selectedCampaignId : waFlowCampaigns[0]?._id || 'all'}
+                onChange={(e) => handleSelectCampaign(e.target.value)}
+                style={{ height: '34px', padding: '0 10px', fontSize: '12px', maxWidth: '240px' }}
+              >
+                {waFlowCampaigns.map((c) => (
+                  <option key={c._id} value={c._id}>
+                    {c.name} ({c.flowSubmissionCount || 0} subs)
+                  </option>
+                ))}
+              </select>
+            )}
+            <Link to="/flows/whatsapp" className="btn btn-secondary btn-sm" style={{ height: '34px' }}>
+              <Icon name="external-link" size={13} />
+              <span>WhatsApp Flows Studio</span>
+            </Link>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => fetchSessions(selectedCampaignId, 'whatsapp_flows')}
+              style={{ height: '34px' }}
+            >
+              <Icon name="refresh" size={13} />
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+
+        {error && <ErrorAlert message={error} onRetry={() => fetchSessions(selectedCampaignId, 'whatsapp_flows')} />}
+
+        {loading ? (
+          <LoadingState message="Loading WhatsApp Flow Form submissions..." />
+        ) : filteredWaSubs.length === 0 ? (
+          <div className="card" style={{ padding: '40px 20px', textAlign: 'center', color: 'var(--color-foreground-muted)', borderRadius: '12px' }}>
+            <Icon name="document" size={28} style={{ opacity: 0.4, marginBottom: '8px' }} />
+            <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-foreground)' }}>No WhatsApp Flow Form submissions yet</div>
+            <div style={{ fontSize: '12px', marginTop: '4px' }}>
+              Launch a campaign with <strong>WhatsApp Flow Form</strong> mode in Create Campaign to collect native Meta form responses and multi-app webhook deliveries.
+            </div>
+          </div>
+        ) : (
+          <div className="card" style={{ borderRadius: '12px', border: '1px solid var(--color-border)', overflow: 'hidden' }}>
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                <thead>
+                  <tr style={{ backgroundColor: 'var(--color-surface-secondary)', borderBottom: '1px solid var(--color-border)' }}>
+                    <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: 'var(--color-foreground-muted)', textTransform: 'uppercase' }}>Recipient &amp; Token</th>
+                    <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: 'var(--color-foreground-muted)', textTransform: 'uppercase' }}>Initial Data / Context</th>
+                    <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: 'var(--color-foreground-muted)', textTransform: 'uppercase' }}>Form Answers</th>
+                    <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: 'var(--color-foreground-muted)', textTransform: 'uppercase' }}>Multi-App Webhook Deliveries</th>
+                    <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: 'var(--color-foreground-muted)', textTransform: 'uppercase' }}>Submitted At</th>
+                    <th style={{ padding: '12px 16px', fontSize: '11px', fontWeight: 700, color: 'var(--color-foreground-muted)', textTransform: 'uppercase', textAlign: 'right' }}>Inspect</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredWaSubs.map((sub) => {
+                    const deliveries = sub.webhookDeliveries || [];
+                    return (
+                      <tr key={sub._id} style={{ borderBottom: '1px solid var(--color-border)' }}>
+                        <td style={{ padding: '12px 16px' }}>
+                          <div style={{ fontWeight: 700, fontSize: '13px', fontFamily: 'monospace' }}>{sub.contactPhone}</div>
+                          <div style={{ fontSize: '11px', color: 'var(--color-primary)', fontFamily: 'monospace', marginTop: '2px' }}>
+                            {sub.flowToken}
+                          </div>
+                        </td>
+                        <td style={{ padding: '12px 16px', maxWidth: '220px' }}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                            {Object.entries(sub.initialData || {}).map(([k, v]) => (
+                              <span key={`i-${k}`} style={{ fontSize: '10px', fontFamily: 'monospace', padding: '1px 5px', borderRadius: '4px', backgroundColor: 'var(--color-info-muted)', color: 'var(--color-info)' }}>
+                                {k}={formatContextValue(v)}
+                              </span>
+                            ))}
+                            {Object.entries(sub.externalContext || {}).map(([k, v]) => (
+                              <span key={`c-${k}`} style={{ fontSize: '10px', fontFamily: 'monospace', padding: '1px 5px', borderRadius: '4px', backgroundColor: 'var(--color-primary-muted)', color: 'var(--color-primary)' }}>
+                                ctx.{k}={formatContextValue(v)}
+                              </span>
+                            ))}
+                            {Object.keys(sub.initialData || {}).length === 0 && Object.keys(sub.externalContext || {}).length === 0 && (
+                              <span style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>—</span>
+                            )}
+                          </div>
+                        </td>
+                        <td style={{ padding: '12px 16px', fontSize: '12px', maxWidth: '280px' }}>
+                          <code style={{ fontSize: '11px', color: 'var(--color-foreground)' }}>
+                            {JSON.stringify(sub.responses || {})}
+                          </code>
+                        </td>
+                        <td style={{ padding: '12px 16px' }}>
+                          {deliveries.length === 0 ? (
+                            <span style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>—</span>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                              {deliveries.map((del, dIdx) => (
+                                <span
+                                  key={`${del.url}-${dIdx}`}
+                                  style={{
+                                    fontSize: '10.5px',
+                                    fontWeight: 700,
+                                    padding: '2px 7px',
+                                    borderRadius: '6px',
+                                    backgroundColor: del.status === 'success' ? 'var(--color-success-muted)' : 'var(--color-error-muted)',
+                                    color: del.status === 'success' ? 'var(--color-success)' : 'var(--color-error)',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                  }}
+                                  title={del.url}
+                                >
+                                  <span>{del.name || 'Webhook'}:</span>
+                                  <span>{del.status === 'success' ? `${del.statusCode || 200} OK` : 'FAILED'}</span>
+                                  {del.durationMs !== undefined && <span>({del.durationMs}ms)</span>}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ padding: '12px 16px', fontSize: '12px', color: 'var(--color-foreground-secondary)', whiteSpace: 'nowrap' }}>
+                          {new Date(sub.submittedAt).toLocaleString()}
+                        </td>
+                        <td style={{ padding: '12px 16px', textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setSelectedWaSubmission(sub)}
+                          >
+                            <Icon name="eye" size={13} />
+                            <span>Inspect</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* WhatsApp Flow Submission Inspector Modal */}
+        {selectedWaSubmission && (
+          <div className="modal-overlay" onClick={() => setSelectedWaSubmission(null)}>
+            <div
+              className="modal-content"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                maxWidth: '720px',
+                maxHeight: '90vh',
+                overflowY: 'auto',
+                width: '100%',
+                borderRadius: '16px',
+                padding: '24px',
+                backgroundColor: 'var(--color-surface)',
+                color: 'var(--color-foreground)',
+                border: '1px solid var(--color-border)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800 }}>WhatsApp Flow Form Submission</h3>
+                  <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', marginTop: '2px', fontFamily: 'monospace' }}>
+                    {selectedWaSubmission.contactPhone} • {selectedWaSubmission.flowToken}
+                  </div>
+                </div>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelectedWaSubmission(null)}>
+                  <Icon name="close" size={16} />
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-foreground-muted)', marginBottom: '6px' }}>
+                    Submitted Form Answers (`nfm_reply`)
+                  </div>
+                  <pre style={{ margin: 0, padding: '12px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', fontSize: '12px', overflowX: 'auto' }}>
+                    {JSON.stringify(selectedWaSubmission.responses || {}, null, 2)}
+                  </pre>
+                </div>
+
+                {(Object.keys(selectedWaSubmission.initialData || {}).length > 0 || Object.keys(selectedWaSubmission.externalContext || {}).length > 0) && (
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                    <div>
+                      <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-foreground-muted)', marginBottom: '6px' }}>
+                        Initial Screen Data
+                      </div>
+                      <pre style={{ margin: 0, padding: '10px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', fontSize: '11px', overflowX: 'auto' }}>
+                        {JSON.stringify(selectedWaSubmission.initialData || {}, null, 2)}
+                      </pre>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-foreground-muted)', marginBottom: '6px' }}>
+                        External Context
+                      </div>
+                      <pre style={{ margin: 0, padding: '10px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', fontSize: '11px', overflowX: 'auto' }}>
+                        {JSON.stringify(selectedWaSubmission.externalContext || {}, null, 2)}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-foreground-muted)', marginBottom: '6px' }}>
+                    Per-App Webhook Deliveries ({selectedWaSubmission.webhookDeliveries?.length || 0})
+                  </div>
+                  {!selectedWaSubmission.webhookDeliveries || selectedWaSubmission.webhookDeliveries.length === 0 ? (
+                    <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)' }}>No outbound deliveries recorded.</div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {selectedWaSubmission.webhookDeliveries.map((del, idx) => (
+                        <div key={idx} style={{ padding: '10px 12px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ fontWeight: 700, fontSize: '12.5px' }}>{del.name || 'Webhook App'}</div>
+                            <div style={{ fontFamily: 'monospace', fontSize: '11px', color: 'var(--color-foreground-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {del.url}
+                            </div>
+                            {del.error && <div style={{ fontSize: '11px', color: 'var(--color-error)', marginTop: '2px' }}>{del.error}</div>}
+                          </div>
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              padding: '3px 9px',
+                              borderRadius: '999px',
+                              backgroundColor: del.status === 'success' ? 'var(--color-success-muted)' : 'var(--color-error-muted)',
+                              color: del.status === 'success' ? 'var(--color-success)' : 'var(--color-error)',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {del.status === 'success' ? `${del.statusCode || 200} OK` : `FAILED${del.statusCode ? ` (${del.statusCode})` : ''}`}
+                            {del.durationMs !== undefined ? ` • ${del.durationMs}ms` : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '16px' }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setSelectedWaSubmission(null)}>
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -457,19 +906,33 @@ export default function CampaignFlowViewer({
                       </td>
 
                       <td style={{ padding: '14px 18px', textAlign: 'right' }}>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => {
-                            setShowRawContextJson(false);
-                            setDeliveryFilter('all');
-                            setSelectedSession(session);
-                          }}
-                          style={{ fontSize: '12px', padding: '4px 10px' }}
-                        >
-                          <Icon name="eye" size={13} />
-                          <span>Inspect</span>
-                        </button>
+                        <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center', justifyContent: 'flex-end' }}>
+                          {session.status === 'active' && (
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              disabled={cancellingSessionId === session._id}
+                              onClick={() => handleCancelSession(session)}
+                              style={{ fontSize: '11.5px', padding: '4px 9px' }}
+                            >
+                              <Icon name="close" size={12} />
+                              <span>{cancellingSessionId === session._id ? 'Stopping...' : 'Cancel'}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => {
+                              setShowRawContextJson(false);
+                              setDeliveryFilter('all');
+                              setSelectedSession(session);
+                            }}
+                            style={{ fontSize: '12px', padding: '4px 10px' }}
+                          >
+                            <Icon name="eye" size={13} />
+                            <span>Inspect</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

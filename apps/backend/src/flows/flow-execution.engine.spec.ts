@@ -61,6 +61,8 @@ describe('FlowExecutionEngine', () => {
 
     mockMessagesService = {
       sendTextMessage: jest.fn().mockResolvedValue({}),
+      sendInteractiveButtonsMessage: jest.fn().mockResolvedValue({}),
+      sendInteractiveListMessage: jest.fn().mockResolvedValue({}),
     };
 
     mockDispatcher = {
@@ -577,6 +579,133 @@ describe('FlowExecutionEngine', () => {
           apiResponses: [],
           webhookDeliveries: [],
           executionLog: [],
+        }),
+      );
+    });
+
+    it('should match regex triggers, send interactive buttons, save activeFlowState, and resume chosen branch', async () => {
+      const flowDoc: any = {
+        _id: 'flow_it_services',
+        workspaceId: mockWorkspaceId,
+        name: 'IT Services Interactive Bot',
+        active: true,
+        nodes: [
+          {
+            id: 'start_1',
+            type: 'trigger',
+            position: { x: 40, y: 100 },
+            data: {
+              label: 'Flow Start',
+              triggerType: 'keyword',
+              keywords: ['services'],
+              regex: '^help\\s+me',
+              caseSensitiveRegex: false,
+            },
+          },
+          {
+            id: 'msg_welcome',
+            type: 'send_message',
+            position: { x: 360, y: 100 },
+            data: {
+              label: 'Welcome Interactive',
+              messageText: 'How can we assist you today?',
+              buttons: [
+                { id: 'btn_choose', title: 'Choose Service' },
+                { id: 'btn_team', title: 'Talk to Team' },
+              ],
+            },
+          },
+          {
+            id: 'msg_list',
+            type: 'send_message',
+            position: { x: 720, y: 40 },
+            data: {
+              label: 'Service Menu',
+              headerText: 'Our IT Services',
+              messageText: 'Select a service to view more details.',
+              footerText: 'Powered by NotifyIQ',
+              listButtonText: 'Browse Services',
+              listSections: [
+                {
+                  title: 'IT Service Options',
+                  rows: [
+                    { id: 'list_support', title: 'IT Support', description: 'Technical help' },
+                  ],
+                },
+              ],
+            },
+          },
+          {
+            id: 'handoff_1',
+            type: 'human_handoff',
+            position: { x: 720, y: 260 },
+            data: { label: 'Escalate to Team', reason: 'Requested team call' },
+          },
+        ],
+        edges: [
+          { id: 'e1', source: 'start_1', sourceHandle: 'start', target: 'msg_welcome' },
+          { id: 'e2', source: 'msg_welcome', sourceHandle: 'btn_choose', target: 'msg_list', label: 'Choose Service' },
+          { id: 'e3', source: 'msg_welcome', sourceHandle: 'btn_team', target: 'handoff_1', label: 'Talk to Team' },
+        ],
+      };
+
+      mockFlowModel.find.mockReturnValue({
+        sort: jest.fn().mockResolvedValue([flowDoc]),
+      });
+
+      const conv: any = {
+        _id: 'conv_it_1',
+        sentiment: 'neutral',
+        activeFlowState: null,
+        save: jest.fn().mockResolvedValue(true),
+      };
+      const contact: any = { _id: 'c_1', phone: '+919999888877', name: 'Aarav' };
+
+      // Turn 1: Inbound regex match -> sends buttons and awaits button tap
+      const turn1 = await engine.executeFlowForInboundMessage(
+        mockWorkspaceId,
+        conv,
+        contact,
+        'Help me please',
+        'neutral',
+      );
+      expect(turn1.executed).toBe(true);
+      expect(turn1.awaitingResponse).toBe(true);
+      expect(turn1.awaitingNodeId).toBe('msg_welcome');
+      expect(mockMessagesService.sendInteractiveButtonsMessage).toHaveBeenCalledWith(
+        mockWorkspaceId,
+        expect.objectContaining({
+          to: '+919999888877',
+          bodyText: 'How can we assist you today?',
+          buttons: [
+            { id: 'btn_choose', title: 'Choose Service' },
+            { id: 'btn_team', title: 'Talk to Team' },
+          ],
+        }),
+      );
+      expect(conv.activeFlowState).toEqual(
+        expect.objectContaining({
+          flowId: 'flow_it_services',
+          awaitingNodeId: 'msg_welcome',
+        }),
+      );
+
+      // Turn 2: User taps "Choose Service" -> resumes at msg_list and sends Interactive List
+      const turn2 = await engine.executeFlowForInboundMessage(
+        mockWorkspaceId,
+        conv,
+        contact,
+        'Choose Service',
+        'neutral',
+      );
+      expect(turn2.executed).toBe(true);
+      expect(turn2.nodesExecuted).toEqual(['msg_list']);
+      expect(mockMessagesService.sendInteractiveListMessage).toHaveBeenCalledWith(
+        mockWorkspaceId,
+        expect.objectContaining({
+          to: '+919999888877',
+          headerText: 'Our IT Services',
+          footerText: 'Powered by NotifyIQ',
         }),
       );
     });

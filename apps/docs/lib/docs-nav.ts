@@ -68,6 +68,12 @@ export const DOCS_NAVIGATION: DocSection[] = [
         description: 'Drag-and-drop conversational canvas, condition triggers, Gemini AI nodes, and dry-run simulator.',
       },
       {
+        title: 'WhatsApp Flow Forms',
+        href: '/docs/whatsapp-flows',
+        description: 'Interactive Meta Flow forms, 2-step external API auth, live order/product data exchange, and webhook fan-out.',
+        badge: 'Meta Flows',
+      },
+      {
         title: 'RAG Knowledge Base',
         href: '/docs/knowledge-base',
         description: 'Enterprise document indexing, 768-dimension embeddings, MongoDB vector search, and playground.',

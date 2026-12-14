@@ -116,6 +116,8 @@ export class FlowsController {
         triggerPayload: mergedVars,
         isSimulation: true,
         triggeredBy: 'simulation',
+        ...(dto.awaitingNodeId ? { awaitingNodeId: dto.awaitingNodeId } : {}),
+        ...(dto.buttonId ? { buttonId: dto.buttonId } : {}),
       });
       return {
         message: 'Flow simulation completed',
@@ -288,6 +290,34 @@ export class FlowsController {
     return {
       message: `Automation workflow ${dto.active ? 'activated' : 'deactivated'} successfully`,
       data: flow,
+    };
+  }
+
+  @Post(':flowId/cancel')
+  @RequireScopes('flows')
+  async cancelFlow(
+    @Req() req: AuthenticatedRequest,
+    @Param('flowId') flowId: string,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const result = await this.flowsService.cancelFlow(workspaceId, flowId);
+    return {
+      message: 'Automation workflow cancelled and active chat sessions cleared',
+      data: result,
+    };
+  }
+
+  @Post('sessions/:sessionId/cancel')
+  @RequireScopes('flows')
+  async cancelCampaignFlowSession(
+    @Req() req: AuthenticatedRequest,
+    @Param('sessionId') sessionId: string,
+  ) {
+    const workspaceId = req.workspaceId as string;
+    const cancelled = await this.campaignFlowService.cancelSession(sessionId, workspaceId);
+    return {
+      message: cancelled ? 'Campaign flow session cancelled' : 'No active session found to cancel',
+      data: { sessionId, cancelled },
     };
   }
 

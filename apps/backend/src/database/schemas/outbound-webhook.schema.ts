@@ -11,6 +11,7 @@ export const VALID_EVENT_TYPES = [
   'human.handover',
   'lead.status_changed',
   'flow.executed',
+  'whatsapp_flow.dispatched',
   'whatsapp_flow.submitted',
   'whatsapp_flow.status_changed',
   'flow.api_completed',

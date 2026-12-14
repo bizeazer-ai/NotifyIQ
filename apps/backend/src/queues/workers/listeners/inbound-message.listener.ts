@@ -5,6 +5,7 @@ import { WorkspaceDocument } from '../../../database/schemas/workspace.schema.js
 import { Contact, ContactDocument } from '../../../database/schemas/contact.schema.js';
 import { Conversation, ConversationDocument } from '../../../database/schemas/conversation.schema.js';
 import { Message, MessageDocument } from '../../../database/schemas/message.schema.js';
+import { Campaign, CampaignDocument } from '../../../database/schemas/campaign.schema.js';
 import { SocketGateway } from '../../../socket/socket.gateway.js';
 import { QueueService, QueueName } from '../../queue.service.js';
 import { OutboundWebhookDispatcher } from '../../../outbound-webhooks/outbound-webhook.dispatcher.js';
@@ -65,6 +66,7 @@ export class InboundMessageListener {
     @Optional() private readonly redisService?: RedisService,
     @Optional() private readonly campaignFlowService?: CampaignFlowService,
     @Optional() private readonly whatsappFlowsService?: WhatsappFlowsService,
+    @Optional() @InjectModel(Campaign.name) private readonly campaignModel?: Model<CampaignDocument>,
   ) {}
 
   /**
@@ -150,7 +152,7 @@ export class InboundMessageListener {
 
     let messageBody: string | null = null;
     let mediaUrl: string | null = null;
-
+    console.log("MEssage TYPe : ", msg.type);
     if (msg.type === 'text') {
       messageBody = msg.text?.body || '';
     } else if (msg.type === 'interactive') {
@@ -329,18 +331,81 @@ export class InboundMessageListener {
           rawResponseJson,
         });
 
-        await this.flowExecutionEngine
-          .executeFlowForWhatsappFlowSubmission(workspaceId, conversation, contact, {
-            whatsappFlowId: nfmResult.whatsappFlowId,
-            metaFlowId: nfmResult.metaFlowId,
-            triggerAutomationFlowId: nfmResult.triggerAutomationFlowId,
-            parsedResponses: nfmResult.parsedResponses,
-          })
-          .catch((err) =>
-            this.logger.warn(
-              `[InboundMessage] Follow-up automation error after nfm_reply: ${err.message}`,
-            ),
-          );
+        const nfmCampaignId = nfmResult?.campaignId;
+        if (nfmCampaignId) {
+          if (this.campaignModel && /^[0-9a-fA-F]{24}$/.test(String(nfmCampaignId))) {
+            const deliveries = Array.isArray(nfmResult?.webhookDeliveries)
+              ? nfmResult.webhookDeliveries
+              : [];
+            const deliveredOk = deliveries.filter((d) => d?.status === 'success').length;
+            const deliveredFail = deliveries.filter((d) => d?.status === 'failed').length;
+            const incFields: Record<string, number> = {
+              repliedCount: 1,
+              flowCompletedCount: 1,
+            };
+            if (deliveries.length > 0) {
+              incFields['webhookDeliverySummary.totalDispatched'] = deliveries.length;
+              incFields['webhookDeliverySummary.totalSuccess'] = deliveredOk;
+              incFields['webhookDeliverySummary.totalFailed'] = deliveredFail;
+            }
+            await this.campaignModel
+              .findByIdAndUpdate(nfmCampaignId, {
+                $inc: incFields,
+                ...(deliveries.length > 0
+                  ? {
+                      $set: {
+                        'webhookDeliverySummary.lastEvent': 'whatsapp_flow.submitted',
+                        'webhookDeliverySummary.lastDispatchedAt': new Date(),
+                      },
+                    }
+                  : {}),
+              })
+              .catch((err) =>
+                this.logger.warn(
+                  `[InboundMessage] Failed updating campaign metrics for ${nfmCampaignId}: ${err.message}`,
+                ),
+              );
+          }
+
+          this.socketGateway.emitToWorkspace(workspaceId, 'campaign:progress', {
+            campaignId: String(nfmCampaignId),
+            contactPhone: phone,
+            whatsappFlowId: nfmResult.whatsappFlowId || null,
+            submissionId: nfmResult.submissionId || null,
+          });
+        }
+
+        if (typeof (this.flowExecutionEngine as any).executeFlowForWhatsappFlowSubmission === 'function') {
+          await (this.flowExecutionEngine as any)
+            .executeFlowForWhatsappFlowSubmission(workspaceId, conversation, contact, {
+              whatsappFlowId: nfmResult.whatsappFlowId,
+              metaFlowId: nfmResult.metaFlowId,
+              triggerAutomationFlowId: nfmResult.triggerAutomationFlowId,
+              parsedResponses: nfmResult.parsedResponses,
+            })
+            .catch((err: any) =>
+              this.logger.warn(
+                `[InboundMessage] Follow-up automation error after nfm_reply: ${err.message}`,
+              ),
+            );
+        } else if (nfmResult.triggerAutomationFlowId) {
+          await this.flowExecutionEngine
+            .executeFlowById(workspaceId, nfmResult.triggerAutomationFlowId, {
+              recipientPhone: contact.phone,
+              recipientName: contact.name || undefined,
+              variables: nfmResult.parsedResponses,
+              triggerPayload: {
+                whatsappFlowId: nfmResult.whatsappFlowId,
+                metaFlowId: nfmResult.metaFlowId,
+                ...nfmResult.parsedResponses,
+              },
+            })
+            .catch((err: any) =>
+              this.logger.warn(
+                `[InboundMessage] Follow-up automation error after nfm_reply: ${err.message}`,
+              ),
+            );
+        }
 
         if (nfmResult.suppressAiAutoReply) {
           this.logger.log(

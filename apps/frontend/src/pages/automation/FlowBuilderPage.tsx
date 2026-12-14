@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useMemo, type MouseEvent } from 'react';
+import { useEffect, useState, useRef, useMemo } from 'react';
 import type { FlowNodeContract as FlowNode, FlowLayoutPayload as Flow } from '@notifyiq/schemas';
 import { apiClient } from '../../lib/api/apiClient';
 import { Icon } from '../../components/ui/Icon';
@@ -6,19 +6,13 @@ import { LoadingState } from '../../components/ui/LoadingState';
 import { ErrorAlert } from '../../components/ui/ErrorAlert';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { toast, swal } from '../../lib/alerts';
-
-const NODE_TYPES = [
-  { type: 'trigger', label: 'Trigger', color: 'var(--sentiment-positive)', description: 'Inbound Webhook / Keyword / API Event' },
-  { type: 'condition', label: 'Condition', color: 'var(--accent-light)', description: 'Router & Variable / Status / Sentiment' },
-  { type: 'api_call', label: 'API Call', color: '#0ea5e9', description: 'Fetch Order / Product Data via HTTP' },
-  { type: 'http_request', label: 'HTTP Request', color: '#0284c7', description: 'External REST Call with Auth & Mapping' },
-  { type: 'send_message', label: 'Send Message', color: '#00a4bd', description: 'WhatsApp Outbound Message' },
-  { type: 'send_whatsapp_flow', label: 'Send WA Flow', color: '#10b981', description: 'Interactive WhatsApp Form' },
-  { type: 'ai_respond', label: 'AI Respond', color: '#8b5cf6', description: 'Google Gemini Auto-Reply & RAG' },
-  { type: 'webhook_dispatch', label: 'Webhook Dispatch', color: '#ec4899', description: 'Transmit Data to Subscribed Apps' },
-  { type: 'action', label: 'Action', color: '#f59e0b', description: 'Tag Contact / Set Variable / CRM' },
-  { type: 'human_handoff', label: 'Human Handoff', color: 'var(--sentiment-urgent)', description: 'Escalate to Live Inbox Agent' },
-];
+import { FlowGraphCanvas } from '../../components/flows/FlowGraphCanvas';
+import {
+  FLOW_BLUEPRINTS,
+  NODE_TYPES,
+  getNodeColor,
+  type FlowBlueprint,
+} from '../../components/flows/FlowCanvasTypes';
 
 interface WebhookOption {
   _id?: string;
@@ -94,295 +88,6 @@ interface FlowExecutionRecord {
   startedAt?: string;
   completedAt?: string;
 }
-
-interface FlowBlueprint {
-  id: string;
-  title: string;
-  category: string;
-  accentColor: string;
-  description: string;
-  steps: string[];
-  flowName: string;
-  flowDescription: string;
-  nodes: FlowNode[];
-  edges: Array<{ id: string; source: string; target: string; label?: string }>;
-}
-
-const FLOW_BLUEPRINTS: FlowBlueprint[] = [
-  {
-    id: 'order-lookup-tracking',
-    title: 'Order Lookup & Live Tracking Reply',
-    category: 'E-Commerce · API + Routing',
-    accentColor: '#0ea5e9',
-    description:
-      'Accepts an orderId via external API trigger, fetches live order status from your store API, routes by HTTP 200 status, replies on WhatsApp with {{api.order_status}}, and syncs to your CRM webhook.',
-    steps: ['API Trigger', 'GET Order Details', 'HTTP 200 Check', 'WhatsApp Reply', 'CRM Webhook'],
-    flowName: 'Order Lookup & Live Tracking Reply',
-    flowDescription: 'API-triggered order status lookup, conditional routing, WhatsApp tracking reply, and CRM webhook sync.',
-    nodes: [
-      {
-        id: '101',
-        type: 'trigger',
-        data: { label: 'External Order API Trigger', triggerType: 'api_trigger' },
-        position: { x: 280, y: 30 },
-      },
-      {
-        id: '102',
-        type: 'api_call',
-        data: {
-          label: 'GET Order Details',
-          method: 'GET',
-          url: 'https://api.example.com/v1/orders/{{trigger.orderId}}',
-          authType: 'bearer',
-          authToken: '',
-          headers: { Accept: 'application/json' },
-          queryParams: { include: 'tracking' },
-          body: '',
-          timeoutMs: 6000,
-          responseMapping: {
-            order_id: 'data.id',
-            order_status: 'data.status',
-            tracking_url: 'data.trackingUrl',
-            eta: 'data.eta',
-          },
-          saveResponseAs: 'api',
-          continueOnError: true,
-        },
-        position: { x: 280, y: 155 },
-      },
-      {
-        id: '103',
-        type: 'condition',
-        data: {
-          label: 'Order Found (HTTP 200)?',
-          conditionType: 'api_status',
-          operator: 'equals',
-          value: '200',
-        },
-        position: { x: 280, y: 285 },
-      },
-      {
-        id: '104',
-        type: 'send_message',
-        data: {
-          label: 'Send Live Tracking Reply',
-          messageText:
-            'Hi {{contact.name}}, your order *{{api.order_id}}* is currently *{{api.order_status}}*.\nTrack live: {{api.tracking_url}}\nEstimated delivery: {{api.eta}}',
-        },
-        position: { x: 90, y: 430 },
-      },
-      {
-        id: '105',
-        type: 'webhook_dispatch',
-        data: {
-          label: 'CRM Order Sync',
-          webhookEvent: 'flow.api_completed',
-          targetWebhookIds: [],
-          externalWebhookUrls: [],
-          webhookPayload: JSON.stringify(
-            {
-              phone: '{{contact.phone}}',
-              orderId: '{{api.order_id}}',
-              orderStatus: '{{api.order_status}}',
-              trackingUrl: '{{api.tracking_url}}',
-            },
-            null,
-            2,
-          ),
-        },
-        position: { x: 90, y: 575 },
-      },
-      {
-        id: '106',
-        type: 'send_message',
-        data: {
-          label: 'Order Not Found Reply',
-          messageText:
-            'Hi {{contact.name}}, we could not locate order {{trigger.orderId}} automatically. Connecting you to support now.',
-        },
-        position: { x: 470, y: 430 },
-      },
-      {
-        id: '107',
-        type: 'human_handoff',
-        data: {
-          label: 'Escalate Missing Order',
-          reason: 'Order lookup returned non-200 status',
-        },
-        position: { x: 470, y: 575 },
-      },
-    ],
-    edges: [
-      { id: 'e101-102', source: '101', target: '102' },
-      { id: 'e102-103', source: '102', target: '103' },
-      { id: 'e103-104', source: '103', target: '104', label: 'true' },
-      { id: 'e104-105', source: '104', target: '105' },
-      { id: 'e103-106', source: '103', target: '106', label: 'false' },
-      { id: 'e106-107', source: '106', target: '107' },
-    ],
-  },
-  {
-    id: 'product-catalog-availability',
-    title: 'Product Catalog & Availability Flow',
-    category: 'Retail · Keyword + Catalog API',
-    accentColor: '#10b981',
-    description:
-      'Triggers when a customer asks about price or stock, queries your product catalog API, formats price & inventory into a WhatsApp reply, and notifies your analytics/CRM app.',
-    steps: ['Keyword Trigger', 'GET Product Listings', 'Send Price & Stock', 'Webhook Sync'],
-    flowName: 'Product Catalog & Availability Flow',
-    flowDescription: 'Keyword-triggered live catalog query with automated WhatsApp availability reply and webhook logging.',
-    nodes: [
-      {
-        id: '201',
-        type: 'trigger',
-        data: {
-          label: 'Catalog / Price Keyword',
-          triggerType: 'keyword',
-          keywords: ['catalog', 'product', 'price', 'stock', 'availability'],
-        },
-        position: { x: 280, y: 35 },
-      },
-      {
-        id: '202',
-        type: 'api_call',
-        data: {
-          label: 'GET Product Listings',
-          method: 'GET',
-          url: 'https://api.example.com/v1/products',
-          authType: 'api_key',
-          apiKeyHeader: 'x-api-key',
-          apiKeyValue: '',
-          headers: { Accept: 'application/json' },
-          queryParams: { query: '{{message.body}}', in_stock: 'true' },
-          body: '',
-          timeoutMs: 6000,
-          responseMapping: {
-            product_name: 'data.items[0].name',
-            product_price: 'data.items[0].price',
-            stock_count: 'data.items[0].stock',
-            product_url: 'data.items[0].url',
-          },
-          saveResponseAs: 'api',
-          continueOnError: true,
-        },
-        position: { x: 280, y: 175 },
-      },
-      {
-        id: '203',
-        type: 'send_message',
-        data: {
-          label: 'Send Product & Stock Details',
-          messageText:
-            'Hi {{contact.name}}! Here is our top match:\n*{{api.product_name}}*\nPrice: ${{api.product_price}} ({{api.stock_count}} in stock)\nView item: {{api.product_url}}',
-        },
-        position: { x: 280, y: 325 },
-      },
-      {
-        id: '204',
-        type: 'webhook_dispatch',
-        data: {
-          label: 'Log Product Inquiry',
-          webhookEvent: 'flow.executed',
-          targetWebhookIds: [],
-          externalWebhookUrls: [],
-          webhookPayload: JSON.stringify(
-            {
-              phone: '{{contact.phone}}',
-              customerName: '{{contact.name}}',
-              query: '{{message.body}}',
-              matchedProduct: '{{api.product_name}}',
-              price: '{{api.product_price}}',
-            },
-            null,
-            2,
-          ),
-        },
-        position: { x: 280, y: 475 },
-      },
-    ],
-    edges: [
-      { id: 'e201-202', source: '201', target: '202' },
-      { id: 'e202-203', source: '202', target: '203' },
-      { id: 'e203-204', source: '203', target: '204' },
-    ],
-  },
-  {
-    id: 'authenticated-webhook-fanout',
-    title: 'Authenticated Webhook -> Multi-App Fan-Out',
-    category: 'CRM / ERP · POST + Multi-App',
-    accentColor: '#ec4899',
-    description:
-      'Receives an API trigger, calls an authenticated POST enrichment endpoint, maps customer tier & record ID, and fans out signed HMAC payloads to multiple subscribed applications.',
-    steps: ['API Trigger', 'POST Enrichment API', 'Multi-App Webhook Dispatch'],
-    flowName: 'Authenticated Webhook -> Multi-App Fan-Out',
-    flowDescription: 'Authenticated REST enrichment followed by multi-application signed outbound webhook fan-out.',
-    nodes: [
-      {
-        id: '301',
-        type: 'trigger',
-        data: { label: 'Authenticated API Trigger', triggerType: 'api_trigger' },
-        position: { x: 280, y: 40 },
-      },
-      {
-        id: '302',
-        type: 'api_call',
-        data: {
-          label: 'POST Customer Enrichment',
-          method: 'POST',
-          url: 'https://api.example.com/v1/customers/enrich',
-          authType: 'bearer',
-          authToken: '',
-          headers: { 'Content-Type': 'application/json' },
-          queryParams: {},
-          body: JSON.stringify(
-            {
-              phone: '{{contact.phone}}',
-              customerId: '{{vars.customerId}}',
-              orderId: '{{vars.orderId}}',
-            },
-            null,
-            2,
-          ),
-          timeoutMs: 7000,
-          responseMapping: {
-            crm_record_id: 'data.recordId',
-            customer_tier: 'data.tier',
-            lifetime_value: 'data.ltv',
-          },
-          saveResponseAs: 'api',
-          continueOnError: true,
-        },
-        position: { x: 280, y: 190 },
-      },
-      {
-        id: '303',
-        type: 'webhook_dispatch',
-        data: {
-          label: 'Multi-App Fan-Out Dispatch',
-          webhookEvent: 'flow.api_completed',
-          targetWebhookIds: [],
-          externalWebhookUrls: ['https://crm.example.com/webhooks/notifyiq', 'https://analytics.example.com/events'],
-          webhookPayload: JSON.stringify(
-            {
-              phone: '{{contact.phone}}',
-              orderId: '{{vars.orderId}}',
-              crmRecordId: '{{api.crm_record_id}}',
-              tier: '{{api.customer_tier}}',
-              ltv: '{{api.lifetime_value}}',
-            },
-            null,
-            2,
-          ),
-        },
-        position: { x: 280, y: 345 },
-      },
-    ],
-    edges: [
-      { id: 'e301-302', source: '301', target: '302' },
-      { id: 'e302-303', source: '302', target: '303' },
-    ],
-  },
-];
 
 function extractJsonPathsClient(data: any, maxItems = 40): ExtractedPathItem[] {
   const results: ExtractedPathItem[] = [];
@@ -875,10 +580,10 @@ export default function FlowBuilderPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Drag & Canvas states
-  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
-  const dragOffsetRef = useRef({ x: 0, y: 0 });
-  const canvasRef = useRef<HTMLDivElement | null>(null);
+  // Canvas & Drawer UI states
+  const [showInspectorDrawer, setShowInspectorDrawer] = useState(false);
+  const [templatePickerNodeId, setTemplatePickerNodeId] = useState<string | null>(null);
+  const [templatesList, setTemplatesList] = useState<Array<{ _id?: string; id?: string; name: string; status?: string; language?: string; category?: string }>>([]);
 
   // Selected node & edge states
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -886,7 +591,6 @@ export default function FlowBuilderPage() {
   const [targetNodeId, setTargetNodeId] = useState<string>('');
   const [edgeLabelInput, setEdgeLabelInput] = useState<string>('');
   const [statusMessage, setStatusMessage] = useState('');
-  const [connectingSourceId, setConnectingSourceId] = useState<string | null>(null);
 
   // Input refs for cursor-aware {{variable}} chip insertion
   const inputRefs = useRef<Record<string, HTMLInputElement | HTMLTextAreaElement | null>>({});
@@ -1010,6 +714,12 @@ export default function FlowBuilderPage() {
         if (res.data) setWhatsappFlows(res.data);
       })
       .catch(() => setWhatsappFlows([]));
+    apiClient
+      .get<{ data: Array<any> }>('/api/waba/templates')
+      .then((res) => {
+        if (Array.isArray(res.data)) setTemplatesList(res.data);
+      })
+      .catch(() => setTemplatesList([]));
   }, []);
 
   // Reset API test result when switching selected node
@@ -1115,6 +825,37 @@ export default function FlowBuilderPage() {
     }
   };
 
+  const handleCancelActiveFlow = async () => {
+    if (!activeFlow || !activeFlow._id) return;
+    const confirmed = await swal.confirm(
+      'Cancel & Stop Flow',
+      `Deactivate "${activeFlow.name}" and reset any active multi-turn chat sessions currently waiting in this flow?`,
+      'Yes, Cancel Flow',
+    );
+    if (!confirmed) return;
+
+    try {
+      setStatusMessage('Cancelling flow & clearing live sessions...');
+      const res = await apiClient.post<{
+        data?: { flow: Flow; clearedConversationsCount: number };
+      }>(`/api/flows/${activeFlow._id}/cancel`, {});
+      if (res?.data?.flow) {
+        const cancelledFlow = res.data.flow;
+        const cleared = res.data.clearedConversationsCount || 0;
+        setActiveFlow(cancelledFlow);
+        setFlows((prev) => prev.map((f) => (f._id === cancelledFlow._id ? cancelledFlow : f)));
+        setSimResult(null);
+        setHighlightedNodeIds([]);
+        toast.success(`Flow cancelled & paused (${cleared} active chat session(s) cleared).`);
+        setStatusMessage('Flow cancelled');
+        setTimeout(() => setStatusMessage(''), 2500);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to cancel flow');
+      setStatusMessage('');
+    }
+  };
+
   const handleDuplicateFlow = async () => {
     if (!activeFlow || !activeFlow._id) return;
     try {
@@ -1162,71 +903,50 @@ export default function FlowBuilderPage() {
     }
   };
 
-  const handleMouseDown = (e: MouseEvent<HTMLDivElement>, nodeId: string) => {
-    e.stopPropagation();
-    setSelectedNodeId(nodeId);
-    setSelectedEdgeId(null);
-    setDraggingNodeId(nodeId);
-
-    const node = activeFlow?.nodes.find((n) => n.id === nodeId);
-    if (!node) return;
-
-    dragOffsetRef.current = {
-      x: e.clientX - node.position.x,
-      y: e.clientY - node.position.y,
-    };
+  const handleMoveNode = (nodeId: string, position: { x: number; y: number }) => {
+    setActiveFlow((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        nodes: prev.nodes.map((n) => (n.id === nodeId ? { ...n, position } : n)),
+      };
+    });
   };
 
-  useEffect(() => {
-    if (!draggingNodeId) return;
+  const handleUpdateNodeData = (nodeId: string, patch: Record<string, any>) => {
+    setActiveFlow((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        nodes: prev.nodes.map((n) =>
+          n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n,
+        ),
+      };
+    });
+  };
 
-    const onMouseMove = (e: globalThis.MouseEvent) => {
-      const newX = e.clientX - dragOffsetRef.current.x;
-      const newY = e.clientY - dragOffsetRef.current.y;
-
-      setActiveFlow((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          nodes: prev.nodes.map((n) =>
-            n.id === draggingNodeId
-              ? {
-                  ...n,
-                  position: {
-                    x: Math.max(10, Math.min(1800, newX)),
-                    y: Math.max(10, Math.min(1200, newY)),
-                  },
-                }
-              : n,
-          ),
-        };
-      });
-    };
-
-    const onMouseUp = () => {
-      setDraggingNodeId(null);
-    };
-
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-
-    return () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-    };
-  }, [draggingNodeId]);
-
-  const connectNodes = (sourceId: string, targetId: string, label?: string) => {
+  const handleConnectFromHandle = (
+    sourceId: string,
+    sourceHandle: string,
+    targetId: string,
+    label?: string,
+  ) => {
     if (!activeFlow || sourceId === targetId) return;
-    const edgeExists = activeFlow.edges.some((e) => e.source === sourceId && e.target === targetId);
+    const edgeExists = activeFlow.edges.some(
+      (e: any) =>
+        e.source === sourceId &&
+        e.target === targetId &&
+        (e.sourceHandle || '') === (sourceHandle || ''),
+    );
     if (edgeExists) {
       setStatusMessage('Connection already exists!');
       setTimeout(() => setStatusMessage(''), 2500);
       return;
     }
-    const newEdge = {
-      id: `e${sourceId}-${targetId}`,
+    const newEdge: any = {
+      id: `e${sourceId}-${sourceHandle}-${targetId}-${Date.now().toString(36).slice(-3)}`,
       source: sourceId,
+      sourceHandle: sourceHandle || undefined,
       target: targetId,
       label: label || undefined,
     };
@@ -1234,9 +954,40 @@ export default function FlowBuilderPage() {
       ...activeFlow,
       edges: [...activeFlow.edges, newEdge],
     });
-    setConnectingSourceId(null);
-    setStatusMessage('Connected successfully!');
-    setTimeout(() => setStatusMessage(''), 2500);
+    setStatusMessage('Connected!');
+    setTimeout(() => setStatusMessage(''), 2000);
+  };
+
+  const handleSpawnChildNode = (
+    sourceNodeId: string,
+    sourceHandle: string,
+    nodeType: FlowNode['type'],
+    label?: string,
+  ) => {
+    if (!activeFlow) return;
+    const src = activeFlow.nodes.find((n) => n.id === sourceNodeId);
+    const pos = src
+      ? { x: src.position.x + 380, y: src.position.y + 40 }
+      : { x: 420, y: 120 };
+    const childNode = buildDefaultNode(nodeType, pos);
+    if (label) {
+      childNode.data.label = label;
+    }
+    const edgeId = `e${sourceNodeId}-${sourceHandle}-${childNode.id}`;
+    setActiveFlow({
+      ...activeFlow,
+      nodes: [...activeFlow.nodes, childNode],
+      edges: [
+        ...activeFlow.edges,
+        {
+          id: edgeId,
+          source: sourceNodeId,
+          sourceHandle,
+          target: childNode.id,
+        } as any,
+      ],
+    });
+    setSelectedNodeId(childNode.id);
   };
 
   const buildDefaultNode = (type: string, position: { x: number; y: number }): FlowNode => {
@@ -1247,9 +998,26 @@ export default function FlowBuilderPage() {
       type: type as any,
       data: {
         label: `${typeObj?.label || 'Node'} ${newId}`,
-        ...(type === 'trigger' ? { triggerType: 'keyword', keywords: ['hello', 'help'] } : {}),
+        ...(type === 'trigger'
+          ? {
+              label: 'Flow Start',
+              triggerType: 'keyword',
+              keywords: ['hello', 'help'],
+              regex: '',
+              caseSensitiveRegex: false,
+            }
+          : {}),
         ...(type === 'condition' ? { conditionType: 'variable', variablePath: 'api.order_status', operator: 'equals', value: 'shipped' } : {}),
-        ...(type === 'send_message' ? { messageText: 'Hello {{contact.name}}, your order {{api.order_id}} is {{api.order_status}}!' } : {}),
+        ...(type === 'send_message'
+          ? {
+              label: 'Message',
+              aiKeywords: [],
+              messageText: 'Hello {{contact.name}}, how can we assist you today?',
+              buttons: [],
+              delaySeconds: '',
+              timeoutEnabled: false,
+            }
+          : {}),
         ...(type === 'ai_respond' ? { useKnowledgeBase: true, systemPrompt: 'Be a polite support agent.' } : {}),
         ...(type === 'action' ? { actionType: 'add_tag', tagName: 'lead' } : {}),
         ...(type === 'human_handoff' ? { reason: 'Requires manual assistance' } : {}),
@@ -1293,13 +1061,13 @@ export default function FlowBuilderPage() {
 
   const handleCanvasDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    if (!activeFlow || !canvasRef.current) return;
+    if (!activeFlow) return;
     const type = e.dataTransfer.getData('text/plain');
     if (!type) return;
 
-    const rect = canvasRef.current.getBoundingClientRect();
-    const dropX = Math.max(10, Math.min(1400, e.clientX - rect.left - 80));
-    const dropY = Math.max(10, Math.min(900, e.clientY - rect.top - 30));
+    const rect = e.currentTarget.getBoundingClientRect();
+    const dropX = Math.max(20, Math.round(e.clientX - rect.left - 120));
+    const dropY = Math.max(20, Math.round(e.clientY - rect.top - 30));
     const newNode = buildDefaultNode(type, { x: dropX, y: dropY });
 
     setActiveFlow({
@@ -1542,23 +1310,37 @@ export default function FlowBuilderPage() {
     toast.success(`Mapped {{api.${keyToUse}}} ← ${jsonPath}`);
   };
 
-  const handleRunSimulation = async () => {
+  const handleRunSimulation = async (branchOverride?: {
+    awaitingNodeId: string;
+    buttonId: string;
+    inputMessage: string;
+  }) => {
     setSimRunning(true);
-    setSimResult(null);
-    setHighlightedNodeIds([]);
+    if (!branchOverride) {
+      setSimResult(null);
+      setHighlightedNodeIds([]);
+    }
     try {
       const res = await apiClient.post<{ data: any }>('/api/flows/test-simulation', {
         flowId: activeFlow?._id,
-        inputMessage: simInputMessage.trim() || undefined,
+        inputMessage: branchOverride?.inputMessage || simInputMessage.trim() || undefined,
         sentiment: simSentiment,
         recipientPhone: simRecipientPhone.trim() || undefined,
         recipientName: simRecipientName.trim() || undefined,
         variables: simVariablesRecord,
+        ...(branchOverride
+          ? {
+              awaitingNodeId: branchOverride.awaitingNodeId,
+              buttonId: branchOverride.buttonId,
+            }
+          : {}),
       });
       if (res.data) {
         setSimResult(res.data);
         if (res.data.nodesExecuted) {
-          setHighlightedNodeIds(res.data.nodesExecuted);
+          setHighlightedNodeIds((prev) =>
+            branchOverride ? Array.from(new Set([...prev, ...res.data.nodesExecuted])) : res.data.nodesExecuted,
+          );
         }
       }
     } catch (err: any) {
@@ -1624,29 +1406,14 @@ export default function FlowBuilderPage() {
     });
   };
 
-  const getBezierPath = (sourceNode: FlowNode, targetNode: FlowNode) => {
-    const startX = sourceNode.position.x + 100;
-    const startY = sourceNode.position.y + 72;
-    const endX = targetNode.position.x + 100;
-    const endY = targetNode.position.y;
-
-    const controlPointY = startY + (endY - startY) / 2;
-    return `M ${startX} ${startY} C ${startX} ${controlPointY}, ${endX} ${controlPointY}, ${endX} ${endY}`;
-  };
-
   const selectedNode = activeFlow?.nodes.find((n) => n.id === selectedNodeId);
   const outgoingEdges = activeFlow?.edges.filter((e) => e.source === selectedNodeId) || [];
-
-  const getNodeColor = (type: string) => {
-    const found = NODE_TYPES.find((t) => t.type === type);
-    return found ? found.color : 'var(--accent-light)';
-  };
 
   const selectedExecution =
     executionsList.find((ex, idx) => (ex.executionId || String(idx)) === selectedExecutionId) || executionsList[0] || null;
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', backgroundColor: 'var(--bg-primary)' }}>
+    <div style={{ flex: 1, minWidth: 0, maxWidth: '100%', display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', backgroundColor: 'var(--bg-primary)' }}>
       {/* Executive Studio Header & Flow Orchestration Toolbar */}
       <header
         className="flow-studio-header"
@@ -1658,8 +1425,9 @@ export default function FlowBuilderPage() {
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          gap: '12px',
+          gap: '10px 12px',
           flexWrap: 'wrap',
+          maxWidth: '100%',
           boxShadow: 'var(--shadow-xs)',
           minHeight: '62px',
         }}
@@ -1688,10 +1456,11 @@ export default function FlowBuilderPage() {
             onChange={(e) => handleSelectFlow(e.target.value)}
             className="form-input-styled"
             style={{
-              height: '34px',
-              padding: '4px 10px',
+              minHeight: '34px',
+              padding: '5px 10px',
               fontSize: '12.5px',
               fontWeight: 600,
+              lineHeight: '22px',
               maxWidth: '210px',
               cursor: 'pointer',
             }}
@@ -1770,7 +1539,7 @@ export default function FlowBuilderPage() {
         </div>
 
         {/* Right Side: Studio Action Toolbar */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', flex: '1 1 auto', minWidth: 0, maxWidth: '100%' }}>
           {statusMessage && (
             <span className="badge badge-primary" style={{ fontSize: '11px', padding: '4px 10px' }}>
               {statusMessage}
@@ -1821,6 +1590,16 @@ export default function FlowBuilderPage() {
 
           <button
             type="button"
+            className={`btn btn-sm ${showInspectorDrawer ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setShowInspectorDrawer((v) => !v)}
+            title="Toggle Node & Flow Properties Drawer"
+          >
+            <Icon name="sliders" size={12} />
+            <span>Properties</span>
+          </button>
+
+          <button
+            type="button"
             className={`btn btn-sm ${activeFlow?.active ? 'btn-secondary' : 'btn-primary'}`}
             onClick={handleToggleActive}
             title={activeFlow?.active ? 'Pause this workflow' : 'Activate this workflow for live messages'}
@@ -1828,6 +1607,18 @@ export default function FlowBuilderPage() {
             <Icon name={activeFlow?.active ? 'pause' : 'play'} size={12} />
             <span>{activeFlow?.active ? 'Pause' : 'Activate'}</span>
           </button>
+
+          {activeFlow?._id && (
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              onClick={handleCancelActiveFlow}
+              title="Stop workflow & clear active interactive conversation sessions"
+            >
+              <Icon name="close" size={12} />
+              <span>Cancel Flow</span>
+            </button>
+          )}
 
           <button type="button" className="btn btn-secondary btn-sm" onClick={handleCreateNewFlow} title="Create new workflow">
             <Icon name="plus" size={12} />
@@ -1934,16 +1725,16 @@ export default function FlowBuilderPage() {
           </div>
         </aside>
 
-        {/* Central Scrollable Canvas Editor */}
+        {/* Central Dotted Interactive Graph Canvas */}
         <div
+          onDragOver={handleCanvasDragOver}
+          onDrop={handleCanvasDrop}
           style={{
             flex: 1,
             position: 'relative',
-            background: 'var(--bg-primary)',
-            backgroundImage: 'radial-gradient(var(--border-color) 1px, transparent 1px)',
-            backgroundSize: '24px 24px',
-            overflow: 'auto',
-            userSelect: 'none',
+            display: 'flex',
+            overflow: 'hidden',
+            minWidth: 0,
           }}
         >
           {loading ? (
@@ -1951,23 +1742,7 @@ export default function FlowBuilderPage() {
           ) : error ? (
             <ErrorAlert message={error} onRetry={loadFlows} title="Automation Flow Error" />
           ) : activeFlow ? (
-            <div
-              ref={canvasRef}
-              onDragOver={handleCanvasDragOver}
-              onDrop={handleCanvasDrop}
-              onClick={() => {
-                setSelectedNodeId(null);
-                setSelectedEdgeId(null);
-                setConnectingSourceId(null);
-              }}
-              style={{
-                position: 'relative',
-                minWidth: '100%',
-                minHeight: '100%',
-                width: '1200px',
-                height: '860px',
-              }}
-            >
+            <div style={{ flex: 1, position: 'relative', display: 'flex', overflow: 'hidden' }}>
               {/* Empty-canvas Blueprint Quick Start */}
               {activeFlow.nodes.length === 0 && (
                 <div
@@ -1983,7 +1758,7 @@ export default function FlowBuilderPage() {
                     borderRadius: '16px',
                     padding: '24px',
                     boxShadow: 'var(--shadow-lg)',
-                    zIndex: 30,
+                    zIndex: 45,
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
@@ -1993,7 +1768,7 @@ export default function FlowBuilderPage() {
                         Quick-Start Integration Blueprints
                       </h3>
                       <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--color-foreground-secondary)' }}>
-                        Deploy a real-world API &amp; webhook flow in 1 click, or drag nodes from the left palette.
+                        Deploy a visual chatbot or API &amp; webhook flow in 1 click, or drag nodes from the left palette.
                       </p>
                     </div>
                   </div>
@@ -2037,243 +1812,41 @@ export default function FlowBuilderPage() {
                 </div>
               )}
 
-              {/* Connector SVG Overlay */}
-              <svg style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
-                <defs>
-                  <marker id="arrow" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                    <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--text-secondary)" />
-                  </marker>
-                </defs>
-
-                {activeFlow.edges.map((edge) => {
-                  const srcNode = activeFlow.nodes.find((n) => n.id === edge.source);
-                  const tgtNode = activeFlow.nodes.find((n) => n.id === edge.target);
-                  if (!srcNode || !tgtNode) return null;
-                  const isSelected = edge.id === selectedEdgeId;
-
-                  return (
-                    <g
-                      key={edge.id}
-                      style={{ pointerEvents: 'all', cursor: 'pointer' }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedEdgeId(edge.id);
-                        setSelectedNodeId(null);
-                      }}
-                    >
-                      <path
-                        d={getBezierPath(srcNode, tgtNode)}
-                        stroke={isSelected ? 'var(--accent)' : 'var(--text-secondary)'}
-                        strokeWidth={isSelected ? '3' : '2'}
-                        fill="none"
-                        markerEnd="url(#arrow)"
-                      />
-                      {edge.label && (
-                        <text
-                          x={(srcNode.position.x + tgtNode.position.x) / 2 + 105}
-                          y={(srcNode.position.y + tgtNode.position.y) / 2 + 32}
-                          fill={
-                            edge.label.includes('negative') || edge.label.includes('urgent') || edge.label === 'false' || edge.label === 'error'
-                              ? 'var(--sentiment-urgent)'
-                              : 'var(--sentiment-positive)'
-                          }
-                          fontSize="11"
-                          fontWeight="bold"
-                        >
-                          {edge.label}
-                        </text>
-                      )}
-                    </g>
-                  );
-                })}
-              </svg>
-
-              {/* Positioned Node Cards */}
-              {activeFlow.nodes.map((node) => {
-                const isSelected = node.id === selectedNodeId;
-                const isHighlighted = highlightedNodeIds.includes(node.id);
-                const typeColor = getNodeColor(node.type);
-
-                return (
-                  <div
-                    key={node.id}
-                    onMouseDown={(e) => handleMouseDown(e, node.id)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedNodeId(node.id);
-                      setSelectedEdgeId(null);
-                    }}
-                    style={{
-                      position: 'absolute',
-                      left: `${node.position.x}px`,
-                      top: `${node.position.y}px`,
-                      width: '200px',
-                      padding: '12px 14px',
-                      borderRadius: '10px',
-                      backgroundColor: 'var(--bg-secondary)',
-                      border: isHighlighted
-                        ? '2px solid var(--color-success)'
-                        : isSelected
-                        ? '2px solid var(--accent)'
-                        : '1px solid var(--border-color)',
-                      boxShadow: isHighlighted
-                        ? '0 0 15px rgba(16, 185, 129, 0.35)'
-                        : isSelected
-                        ? '0 4px 20px rgba(37, 99, 235, 0.22)'
-                        : 'var(--shadow-sm)',
-                      cursor: 'grab',
-                      zIndex: isSelected || isHighlighted ? 20 : 10,
-                      transition: draggingNodeId === node.id ? 'none' : 'all 0.15s ease',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span
-                        style={{
-                          fontSize: '9px',
-                          fontWeight: 800,
-                          textTransform: 'uppercase',
-                          color: typeColor,
-                          letterSpacing: '0.5px',
-                        }}
-                      >
-                        {node.type.replace('_', ' ')}
-                      </span>
-                      <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>ID: {node.id}</span>
-                    </div>
-
-                    <div
-                      style={{
-                        fontSize: '13px',
-                        fontWeight: 700,
-                        color: 'var(--text-primary)',
-                        marginTop: '6px',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {node.data.label}
-                    </div>
-
-                    {/* Preview Subtitle */}
-                    <div
-                      style={{
-                        fontSize: '11px',
-                        color: 'var(--text-muted)',
-                        marginTop: '4px',
-                        fontStyle: 'italic',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {node.type === 'send_message' && (node.data.messageText || 'Outbound text')}
-                      {node.type === 'trigger' &&
-                        (node.data.triggerType === 'keyword'
-                          ? `Keywords: ${node.data.keywords?.join(', ') || 'None'}`
-                          : node.data.triggerType === 'api_trigger'
-                          ? 'External API Trigger'
-                          : node.data.triggerType === 'webhook'
-                          ? 'Webhook Trigger'
-                          : 'Any Inbound Message')}
-                      {node.type === 'condition' && `Route: ${node.data.conditionType || 'sentiment'}`}
-                      {node.type === 'action' &&
-                        (node.data.actionType === 'dispatch_webhook'
-                          ? `Webhook: ${node.data.webhookEvent || 'flow.executed'}`
-                          : node.data.actionType === 'set_variable'
-                          ? `Set ${node.data.variableName || 'var'}`
-                          : `Tag: ${node.data.tagName || 'lead'}`)}
-                      {node.type === 'ai_respond' && (node.data.useKnowledgeBase ? 'RAG Search' : 'AI Prompt')}
-                      {node.type === 'human_handoff' && (node.data.reason || 'Escalate')}
-                      {(node.type === 'api_call' || node.type === 'http_request') &&
-                        `${node.data.method || 'GET'} ${node.data.url || 'Configure URL'}`}
-                      {node.type === 'webhook_dispatch' &&
-                        `Emit ${node.data.webhookEvent || 'flow.executed'} (${
-                          (node.data.targetWebhookIds?.length || 0) + (node.data.externalWebhookUrls?.length || 0)
-                        } apps)`}
-                    </div>
-
-                    {/* Quick Connect Action Button */}
-                    <div
-                      style={{
-                        marginTop: '8px',
-                        borderTop: '1px solid var(--border-color)',
-                        paddingTop: '6px',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
-                    >
-                      {connectingSourceId === node.id ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setConnectingSourceId(null);
-                            setStatusMessage('');
-                          }}
-                          style={{
-                            width: '100%',
-                            padding: '3px 8px',
-                            borderRadius: '4px',
-                            background: 'var(--color-error-muted)',
-                            color: 'var(--sentiment-urgent)',
-                            border: '1px dashed var(--sentiment-urgent)',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Cancel Connection
-                        </button>
-                      ) : connectingSourceId ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            connectNodes(connectingSourceId, node.id);
-                          }}
-                          style={{
-                            width: '100%',
-                            padding: '3px 8px',
-                            borderRadius: '4px',
-                            background: 'var(--color-success-muted)',
-                            color: 'var(--sentiment-positive)',
-                            border: '1px solid var(--sentiment-positive)',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Connect Target
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setConnectingSourceId(node.id);
-                            setStatusMessage(`Click target node to connect from "${node.data.label}"`);
-                          }}
-                          style={{
-                            padding: '2px 8px',
-                            borderRadius: '4px',
-                            background: 'var(--bg-tertiary)',
-                            color: 'var(--color-primary)',
-                            border: '1px solid var(--border-color)',
-                            fontSize: '10px',
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                          }}
-                          title="Click to connect this node to another component"
-                        >
-                          + Connect Node
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+              <FlowGraphCanvas
+                nodes={activeFlow.nodes}
+                edges={activeFlow.edges as any}
+                selectedNodeId={selectedNodeId}
+                selectedEdgeId={selectedEdgeId}
+                highlightedNodeIds={highlightedNodeIds}
+                onSelectNode={(nid) => {
+                  setSelectedNodeId(nid);
+                  if (nid) {
+                    const picked = activeFlow.nodes.find((n) => n.id === nid);
+                    if (
+                      picked &&
+                      picked.type !== 'trigger' &&
+                      picked.type !== 'send_message'
+                    ) {
+                      setShowInspectorDrawer(true);
+                    }
+                  }
+                }}
+                onSelectEdge={(eid) => {
+                  setSelectedEdgeId(eid);
+                  if (eid) setShowInspectorDrawer(true);
+                }}
+                onInspectNode={(nid) => {
+                  setSelectedNodeId(nid);
+                  setShowInspectorDrawer(true);
+                }}
+                onMoveNode={handleMoveNode}
+                onUpdateNodeData={handleUpdateNodeData}
+                onDeleteNode={handleDeleteNode}
+                onConnect={handleConnectFromHandle}
+                onDeleteEdge={handleDeleteEdge}
+                onOpenTemplatePicker={(nid) => setTemplatePickerNodeId(nid)}
+                onSpawnChildNode={handleSpawnChildNode}
+              />
             </div>
           ) : (
             <EmptyState
@@ -2286,11 +1859,12 @@ export default function FlowBuilderPage() {
           )}
         </div>
 
-        {/* Right Side Spacious Properties Panel (380px) */}
+        {/* Right Side Collapsible Properties Drawer */}
+        {showInspectorDrawer && (
         <aside
           style={{
             width: '380px',
-            minWidth: '360px',
+            minWidth: '350px',
             backgroundColor: 'var(--bg-secondary)',
             borderLeft: '1px solid var(--border-color)',
             padding: '18px 20px',
@@ -2314,22 +1888,32 @@ export default function FlowBuilderPage() {
               <Icon name="gear" size={16} style={{ color: 'var(--color-primary)' }} />
               <span>{selectedNode ? 'Configure Component' : selectedEdgeId ? 'Connector Edge' : 'Flow Settings'}</span>
             </h3>
-            {selectedNode && (
-              <span
-                style={{
-                  fontSize: '10px',
-                  fontWeight: 700,
-                  padding: '3px 8px',
-                  borderRadius: '999px',
-                  background: 'var(--color-surface-secondary)',
-                  border: '1px solid var(--color-border)',
-                  color: getNodeColor(selectedNode.type),
-                  textTransform: 'uppercase',
-                }}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              {selectedNode && (
+                <span
+                  style={{
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    padding: '3px 8px',
+                    borderRadius: '999px',
+                    background: 'var(--color-surface-secondary)',
+                    border: '1px solid var(--color-border)',
+                    color: getNodeColor(selectedNode.type),
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  #{selectedNode.id}
+                </span>
+              )}
+              <button
+                type="button"
+                className="btn-close"
+                onClick={() => setShowInspectorDrawer(false)}
+                title="Close properties drawer"
               >
-                #{selectedNode.id}
-              </span>
-            )}
+                <Icon name="close" size={13} />
+              </button>
+            </div>
           </div>
 
           {selectedNode ? (
@@ -3700,6 +3284,7 @@ export default function FlowBuilderPage() {
             </div>
           )}
         </aside>
+        )}
       </div>
 
       {/* Simulator Modal Drawer */}
@@ -3708,9 +3293,9 @@ export default function FlowBuilderPage() {
           style={{
             position: 'absolute',
             bottom: '20px',
-            right: '400px',
+            right: showInspectorDrawer ? '400px' : '24px',
             width: '460px',
-            maxWidth: 'calc(100vw - 440px)',
+            maxWidth: showInspectorDrawer ? 'calc(100vw - 440px)' : 'calc(100vw - 64px)',
             backgroundColor: 'var(--bg-secondary)',
             border: '1px solid var(--color-primary)',
             borderRadius: '14px',
@@ -3830,7 +3415,7 @@ export default function FlowBuilderPage() {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="button" onClick={handleRunSimulation} disabled={simRunning} className="btn btn-primary btn-sm">
+              <button type="button" onClick={() => handleRunSimulation()} disabled={simRunning} className="btn btn-primary btn-sm">
                 <Icon name={simRunning ? 'spinner' : 'play'} size={12} className={simRunning ? 'spin' : undefined} />
                 <span>{simRunning ? 'Executing...' : 'Run Simulation'}</span>
               </button>
@@ -3844,7 +3429,7 @@ export default function FlowBuilderPage() {
                   background: 'var(--bg-tertiary)',
                   borderRadius: '8px',
                   border: '1px solid var(--border-color)',
-                  maxHeight: '220px',
+                  maxHeight: '260px',
                   overflowY: 'auto',
                 }}
               >
@@ -3858,6 +3443,53 @@ export default function FlowBuilderPage() {
                 >
                   {simResult.executed ? `Flow Executed: ${simResult.flowName}` : `Execution Skipped: ${simResult.reason}`}
                 </div>
+
+                {simResult.awaitingResponse && simResult.interactiveOptions && simResult.awaitingNodeId && (
+                  <div
+                    style={{
+                      marginBottom: '8px',
+                      padding: '9px',
+                      borderRadius: '8px',
+                      background: '#FFFFFF',
+                      border: '1px solid #99F6E4',
+                    }}
+                  >
+                    <div style={{ fontSize: '10px', fontWeight: 800, color: '#0F766E', textTransform: 'uppercase', marginBottom: '4px' }}>
+                      Interactive {simResult.interactiveOptions.type === 'list' ? 'List Menu' : 'Buttons'} — Click to Continue Branch:
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#1E293B', marginBottom: '6px' }}>
+                      {simResult.interactiveOptions.bodyText}
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                      {(simResult.interactiveOptions.items || []).map((item: any) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          disabled={simRunning}
+                          onClick={() =>
+                            handleRunSimulation({
+                              awaitingNodeId: simResult.awaitingNodeId,
+                              buttonId: item.id,
+                              inputMessage: item.title,
+                            })
+                          }
+                          style={{
+                            padding: '5px 10px',
+                            borderRadius: '6px',
+                            border: '1px solid #0D9488',
+                            backgroundColor: '#F0FDFA',
+                            color: '#0F766E',
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {item.title}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {simResult.actionsTaken && simResult.actionsTaken.length > 0 && (
                   <div style={{ marginBottom: '6px' }}>
@@ -4534,6 +4166,90 @@ export default function FlowBuilderPage() {
                 </div>
               );
             })()}
+          </div>
+        </div>
+      )}
+
+      {/* Choose Template Modal (Flow Start Trigger) */}
+      {templatePickerNodeId && (
+        <div
+          className="modal-overlay"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(3px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1200,
+            padding: '20px',
+          }}
+          onClick={() => setTemplatePickerNodeId(null)}
+        >
+          <div
+            className="modal-container card"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '540px',
+              maxHeight: '80vh',
+              overflowY: 'auto',
+              borderRadius: '14px',
+              padding: '20px',
+              backgroundColor: 'var(--color-surface)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800 }}>
+                Choose Template to Begin Flow
+              </h3>
+              <button type="button" className="btn-close" onClick={() => setTemplatePickerNodeId(null)}>
+                <Icon name="close" size={14} />
+              </button>
+            </div>
+            {templatesList.length === 0 ? (
+              <div style={{ fontSize: '13px', color: 'var(--color-foreground-secondary)', padding: '16px 0' }}>
+                No templates synced in this workspace yet. Sync or create templates under Campaigns → Templates.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {templatesList.map((tpl) => (
+                  <button
+                    key={tpl._id || tpl.id || tpl.name}
+                    type="button"
+                    onClick={() => {
+                      handleUpdateNodeData(templatePickerNodeId, { triggerTemplateName: tpl.name });
+                      toast.success(`Linked template "${tpl.name}" to Flow Start`);
+                      setTemplatePickerNodeId(null);
+                    }}
+                    style={{
+                      textAlign: 'left',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: '1px solid var(--color-border)',
+                      background: 'var(--color-surface-secondary)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--color-foreground)' }}>
+                        {tpl.name}
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>
+                        {tpl.language || 'en_US'} · {tpl.category || 'UTILITY'}
+                      </div>
+                    </div>
+                    <span className={`badge ${tpl.status === 'APPROVED' ? 'badge-success' : 'badge-neutral'}`} style={{ fontSize: '10px' }}>
+                      {tpl.status || 'APPROVED'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

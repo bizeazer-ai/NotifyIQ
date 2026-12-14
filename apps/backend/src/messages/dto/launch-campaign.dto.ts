@@ -15,6 +15,18 @@ export interface CampaignWebhookTargetInput {
   events?: string[];
 }
 
+export interface CampaignWhatsappFlowConfigInput {
+  ctaText?: string;
+  headerText?: string;
+  bodyText?: string;
+  footerText?: string;
+  templateName?: string;
+  languageCode?: string;
+  initialScreen?: string;
+  initialData?: Record<string, any>;
+  draftMode?: boolean;
+}
+
 export class LaunchCampaignDto {
   @IsString()
   @IsOptional()
@@ -41,9 +53,9 @@ export class LaunchCampaignDto {
   languageCode?: string;
 
   @IsString()
-  @IsIn(['broadcast', 'blast', 'conversational_flow'])
+  @IsIn(['broadcast', 'blast', 'template', 'conversational_flow', 'whatsapp_flow'])
   @IsOptional()
-  campaignMode?: 'broadcast' | 'blast' | 'conversational_flow';
+  campaignMode?: 'broadcast' | 'blast' | 'template' | 'conversational_flow' | 'whatsapp_flow';
 
   @IsString()
   @IsOptional()
@@ -51,6 +63,19 @@ export class LaunchCampaignDto {
 
   @IsOptional()
   flow?: any;
+
+  @IsString()
+  @IsOptional()
+  whatsappFlowId?: string;
+
+  @IsString()
+  @IsIn(['interactive', 'template'])
+  @IsOptional()
+  whatsappFlowDispatchType?: 'interactive' | 'template';
+
+  @IsObject()
+  @IsOptional()
+  whatsappFlowConfig?: CampaignWhatsappFlowConfigInput;
 
   @IsOptional()
   templateParameters?: any;

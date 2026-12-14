@@ -81,6 +81,23 @@ interface SavedFlowOption {
   externalWebhookUrls?: string[];
 }
 
+interface WhatsappFlowOption {
+  _id: string;
+  metaFlowId: string;
+  name: string;
+  categories?: string[];
+  status: 'DRAFT' | 'PUBLISHED' | 'DEPRECATED' | 'BLOCKED' | 'THROTTLED';
+  isDynamic?: boolean;
+  flowJson?: {
+    screens?: Array<{ id: string; title?: string }>;
+  };
+  followUpConfig?: {
+    targetWebhookIds?: string[];
+    externalWebhookUrls?: string[];
+    webhookTargets?: NamedTargetApp[];
+  };
+}
+
 interface RegisteredWebhookOption {
   _id?: string;
   id?: string;
@@ -232,21 +249,37 @@ export default function CreateCampaignPage() {
 
   // Mode & Basic Settings
   const [campaignName, setCampaignName] = useState('');
-  const [campaignMode, setCampaignMode] = useState<'broadcast' | 'conversational_flow'>('broadcast');
+  const [campaignMode, setCampaignMode] = useState<'broadcast' | 'conversational_flow' | 'whatsapp_flow'>('broadcast');
   const [dispatchType, setDispatchType] = useState<'instant' | 'scheduled'>('instant');
   const [scheduledAt, setScheduledAt] = useState('');
   const [timeoutHours, setTimeoutHours] = useState<number>(24);
 
-  // Contacts, Templates, Saved Flows & Outbound Webhooks
+  // Contacts, Templates, Saved Flows, WhatsApp Flow Forms & Outbound Webhooks
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [templates, setTemplates] = useState<any[]>([]);
   const [savedFlows, setSavedFlows] = useState<SavedFlowOption[]>([]);
+  const [whatsappFlows, setWhatsappFlows] = useState<WhatsappFlowOption[]>([]);
   const [registeredWebhooks, setRegisteredWebhooks] = useState<RegisteredWebhookOption[]>([]);
   const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
   const [contactSearch, setContactSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // WhatsApp Flow Form Campaign Config
+  const [selectedWhatsappFlowId, setSelectedWhatsappFlowId] = useState<string>('');
+  const [wfDispatchType, setWfDispatchType] = useState<'interactive' | 'template'>('interactive');
+  const [wfCtaText, setWfCtaText] = useState('Open Form');
+  const [wfHeaderText, setWfHeaderText] = useState('');
+  const [wfBodyText, setWfBodyText] = useState('Tap below to complete this form inside WhatsApp:');
+  const [wfFooterText, setWfFooterText] = useState('');
+  const [wfTemplateName, setWfTemplateName] = useState('');
+  const [wfLanguageCode, setWfLanguageCode] = useState('en_US');
+  const [wfInitialScreen, setWfInitialScreen] = useState('');
+  const [wfDraftMode, setWfDraftMode] = useState(false);
+  const [wfInitialDataRows, setWfInitialDataRows] = useState<KeyValueRow[]>([
+    { key: 'order_id', value: 'ORD-9042' },
+  ]);
 
   // Flow Source & Variables Builder
   const [flowSource, setFlowSource] = useState<'custom_steps' | 'linked_flow'>('custom_steps');
@@ -307,17 +340,27 @@ export default function CreateCampaignPage() {
       setLoading(true);
       setError(null);
       try {
-        const [contactsRes, templatesRes, flowsRes, webhooksRes] = await Promise.all([
+        const [contactsRes, templatesRes, flowsRes, webhooksRes, waFlowsRes] = await Promise.all([
           apiClient.get<{ data: Contact[] }>('/api/contacts').catch(() => ({ data: [] })),
           apiClient.get<{ data: any[] }>('/api/waba/templates').catch(() => ({ data: [] })),
           apiClient.get<{ data: SavedFlowOption[] }>('/api/flows').catch(() => ({ data: [] })),
           apiClient.get<{ data: RegisteredWebhookOption[] }>('/api/webhooks').catch(() => ({ data: [] })),
+          apiClient.get<{ data: WhatsappFlowOption[] }>('/api/whatsapp-flows').catch(() => ({ data: [] })),
         ]);
 
         const rawFlows = flowsRes?.data || [];
         setSavedFlows(rawFlows);
         if (rawFlows.length > 0) {
           setSelectedFlowId(rawFlows[0]._id);
+        }
+
+        const rawWaFlows = waFlowsRes?.data || [];
+        setWhatsappFlows(rawWaFlows);
+        if (rawWaFlows.length > 0) {
+          const preferred = rawWaFlows.find((f) => f.status === 'PUBLISHED') || rawWaFlows[0];
+          setSelectedWhatsappFlowId(preferred._id);
+          setWfInitialScreen(preferred.flowJson?.screens?.[0]?.id || '');
+          setWfDraftMode(preferred.status === 'DRAFT');
         }
 
         const rawWebhooks = webhooksRes?.data || [];
@@ -335,8 +378,10 @@ export default function CreateCampaignPage() {
         if (combinedTemplates.length > 0) {
           const first = combinedTemplates[0].name;
           setBroadcastTemplate(first);
+          setWfTemplateName(first);
           if (combinedTemplates[0].language) {
             setLanguageCode(combinedTemplates[0].language);
+            setWfLanguageCode(combinedTemplates[0].language);
           }
 
           const firstBodyC = combinedTemplates[0].components?.find((c: any) => c?.type?.toUpperCase() === 'BODY');
@@ -869,6 +914,15 @@ export default function CreateCampaignPage() {
         toast.warning(`Please provide a header media URL for format: ${headerFormat}.`);
         return;
       }
+    } else if (campaignMode === 'whatsapp_flow') {
+      if (!selectedWhatsappFlowId) {
+        toast.warning('Please select a WhatsApp Flow Form.');
+        return;
+      }
+      if (wfDispatchType === 'template' && !wfTemplateName.trim()) {
+        toast.warning('Please select an approved FLOW template for outside-24h dispatch.');
+        return;
+      }
     } else if (flowSource === 'linked_flow' && !selectedFlowId) {
       toast.warning('Please select a saved flow from Flow Builder.');
       return;
@@ -886,7 +940,42 @@ export default function CreateCampaignPage() {
     };
 
     try {
-      if (campaignMode === 'conversational_flow') {
+      if (campaignMode === 'whatsapp_flow') {
+        const parsedInitialData = rowsToRecord(wfInitialDataRows);
+        await apiClient.post('/api/messages/campaigns/launch', {
+          name: campaignName.trim(),
+          campaignMode: 'whatsapp_flow',
+          whatsappFlowId: selectedWhatsappFlowId,
+          whatsappFlowDispatchType: wfDispatchType,
+          whatsappFlowConfig: {
+            ...(wfDispatchType === 'interactive'
+              ? {
+                  ctaText: wfCtaText.trim() || 'Open Form',
+                  headerText: wfHeaderText.trim() || undefined,
+                  bodyText: wfBodyText.trim() || 'Tap below to complete this form inside WhatsApp:',
+                  footerText: wfFooterText.trim() || undefined,
+                }
+              : {
+                  templateName: wfTemplateName.trim(),
+                  languageCode: wfLanguageCode.trim() || 'en_US',
+                }),
+            ...(wfInitialScreen.trim() ? { initialScreen: wfInitialScreen.trim() } : {}),
+            ...(parsedInitialData ? { initialData: parsedInitialData } : {}),
+            ...(wfDraftMode ? { draftMode: true } : {}),
+          },
+          ...(wfDispatchType === 'template'
+            ? {
+                templateName: wfTemplateName.trim(),
+                languageCode: wfLanguageCode.trim() || 'en_US',
+              }
+            : {}),
+          contactIds: selectedContactIds,
+          scheduledAt: dispatchType === 'scheduled' ? scheduledAt : undefined,
+          ...webhookRoutingPayload,
+        });
+
+        toast.success(`WhatsApp Flow Form campaign "${campaignName}" launched successfully!`);
+      } else if (campaignMode === 'conversational_flow') {
         if (flowSource === 'linked_flow') {
           await apiClient.post('/api/messages/campaigns/launch', {
             name: campaignName.trim(),
@@ -1028,6 +1117,7 @@ export default function CreateCampaignPage() {
 
   const totalAttachedApps = targetWebhookIds.length + namedWebhookTargets.length;
   const selectedFlowObj = savedFlows.find((f) => f._id === selectedFlowId);
+  const selectedWhatsappFlowObj = whatsappFlows.find((f) => f._id === selectedWhatsappFlowId);
 
   return (
     <div className="page-container" style={{ padding: '24px 32px', maxWidth: '1400px', margin: '0 auto' }}>
@@ -1180,7 +1270,7 @@ export default function CreateCampaignPage() {
                 <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, marginBottom: '8px', color: 'var(--color-foreground)' }}>
                   Campaign Type *
                 </label>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
                   <button
                     type="button"
                     onClick={() => setCampaignMode('broadcast')}
@@ -1224,19 +1314,438 @@ export default function CreateCampaignPage() {
                       Interactive questionnaire advancing step-by-step with live API lookups &amp; multi-app webhooks.
                     </div>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setCampaignMode('whatsapp_flow')}
+                    style={{
+                      padding: '16px',
+                      borderRadius: '10px',
+                      border: campaignMode === 'whatsapp_flow' ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
+                      backgroundColor: campaignMode === 'whatsapp_flow' ? 'var(--color-primary-muted)' : 'var(--color-surface)',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '14px', color: campaignMode === 'whatsapp_flow' ? 'var(--color-primary)' : 'var(--color-foreground)' }}>
+                      <Icon name="document" size={16} />
+                      <span>WhatsApp Flow Form</span>
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', marginTop: '4px' }}>
+                      Native Meta in-chat forms (static or dynamic API-backed) with <code>nfm_reply</code> webhook fan-out.
+                    </div>
+                  </button>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Card 2: Template Selection / Multi-Step Builder */}
+          {/* Card 2: Template Selection / Multi-Step Builder / WhatsApp Flow Form */}
           <div className="card" style={{ padding: '24px', borderRadius: '14px', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface)' }}>
             <h2 style={{ margin: '0 0 16px', fontSize: '16px', fontWeight: 700, color: 'var(--color-foreground)', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '24px', height: '24px', borderRadius: '50%', backgroundColor: 'var(--color-primary)', color: '#fff', fontSize: '12px' }}>2</span>
-              {campaignMode === 'broadcast' ? 'Message Template Configuration' : 'Conversational Flow & API Enrichment'}
+              {campaignMode === 'broadcast'
+                ? 'Message Template Configuration'
+                : campaignMode === 'whatsapp_flow'
+                ? 'Meta WhatsApp Flow Form Configuration'
+                : 'Conversational Flow & API Enrichment'}
             </h2>
 
-            {campaignMode === 'broadcast' ? (
+            {campaignMode === 'whatsapp_flow' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {/* Flow Form Selector */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1.6fr 1fr', gap: '12px', alignItems: 'end' }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                      <label style={{ fontSize: '13px', fontWeight: 700, color: 'var(--color-foreground)' }}>
+                        Select Meta WhatsApp Flow Form *
+                      </label>
+                      <Link to="/flows/whatsapp" style={{ fontSize: '11.5px', color: 'var(--color-primary)', fontWeight: 700 }}>
+                        Open WhatsApp Flows Studio →
+                      </Link>
+                    </div>
+                    {whatsappFlows.length === 0 ? (
+                      <div style={{ padding: '10px 12px', borderRadius: '8px', border: '1px dashed var(--color-border)', fontSize: '12.5px', color: 'var(--color-foreground-muted)' }}>
+                        No WhatsApp Flow Forms found.{' '}
+                        <Link to="/flows/whatsapp" style={{ color: 'var(--color-primary)', fontWeight: 700 }}>
+                          Create one in WhatsApp Flows Studio →
+                        </Link>
+                      </div>
+                    ) : (
+                      <select
+                        className="input"
+                        value={selectedWhatsappFlowId}
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          setSelectedWhatsappFlowId(id);
+                          const matched = whatsappFlows.find((f) => f._id === id);
+                          if (matched) {
+                            setWfInitialScreen(matched.flowJson?.screens?.[0]?.id || '');
+                            setWfDraftMode(matched.status === 'DRAFT');
+                            if (matched.followUpConfig?.targetWebhookIds?.length) {
+                              setTargetWebhookIds((prev) => Array.from(new Set([...prev, ...(matched.followUpConfig?.targetWebhookIds || [])])));
+                            }
+                            if (matched.followUpConfig?.webhookTargets?.length) {
+                              setNamedWebhookTargets((prev) => {
+                                const existing = new Set(prev.map((x) => x.url));
+                                const additions = (matched.followUpConfig?.webhookTargets || [])
+                                  .filter((wt) => wt.url && !existing.has(wt.url))
+                                  .map((wt) => ({ name: wt.name || 'Flow Target App', url: wt.url }));
+                                return [...prev, ...additions];
+                              });
+                            }
+                          }
+                        }}
+                        style={{ width: '100%', minHeight: '42px', padding: '8px 12px', lineHeight: '24px' }}
+                      >
+                        {whatsappFlows.map((wf) => (
+                          <option key={wf._id} value={wf._id}>
+                            {wf.name} ({wf.status}) {wf.isDynamic ? '[Dynamic]' : '[Static]'}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, marginBottom: '6px', color: 'var(--color-foreground)' }}>
+                      Initial Screen (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={wfInitialScreen}
+                      onChange={(e) => setWfInitialScreen(e.target.value)}
+                      placeholder={selectedWhatsappFlowObj?.flowJson?.screens?.[0]?.id || 'First screen ID'}
+                      style={{ width: '100%', height: '40px', fontFamily: 'monospace', fontSize: '12.5px' }}
+                    />
+                  </div>
+                </div>
+
+                {/* Dispatch Mode: Interactive (24h) vs Approved FLOW Template */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setWfDispatchType('interactive')}
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: '8px',
+                      border: wfDispatchType === 'interactive' ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
+                      backgroundColor: wfDispatchType === 'interactive' ? 'var(--color-primary-muted)' : 'var(--color-surface-secondary)',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: '13px', color: wfDispatchType === 'interactive' ? 'var(--color-primary)' : 'var(--color-foreground)' }}>
+                      Interactive Flow Message (Inside 24h)
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>
+                      Send native interactive Flow CTA button to active conversations.
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setWfDispatchType('template')}
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: '8px',
+                      border: wfDispatchType === 'template' ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
+                      backgroundColor: wfDispatchType === 'template' ? 'var(--color-primary-muted)' : 'var(--color-surface-secondary)',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: '13px', color: wfDispatchType === 'template' ? 'var(--color-primary)' : 'var(--color-foreground)' }}>
+                      Approved FLOW Template (Outside 24h)
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '2px' }}>
+                      Reach any opted-in contact via an approved Meta FLOW template.
+                    </div>
+                  </button>
+                </div>
+
+                {wfDispatchType === 'interactive' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '14px', borderRadius: '10px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>CTA Button Label *</label>
+                        <input
+                          type="text"
+                          className="input"
+                          value={wfCtaText}
+                          onChange={(e) => setWfCtaText(e.target.value)}
+                          placeholder="Open Form"
+                          style={{ width: '100%', height: '36px' }}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>Header Text (Optional)</label>
+                        <input
+                          type="text"
+                          className="input"
+                          value={wfHeaderText}
+                          onChange={(e) => setWfHeaderText(e.target.value)}
+                          placeholder="e.g. Order Update"
+                          style={{ width: '100%', height: '36px' }}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>Message Body *</label>
+                      <textarea
+                        rows={2}
+                        className="input"
+                        value={wfBodyText}
+                        onChange={(e) => setWfBodyText(e.target.value)}
+                        style={{ width: '100%', padding: '8px 10px', fontSize: '13px' }}
+                      />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: '10px', alignItems: 'center' }}>
+                      <input
+                        type="text"
+                        className="input"
+                        value={wfFooterText}
+                        onChange={(e) => setWfFooterText(e.target.value)}
+                        placeholder="Footer text (optional)"
+                        style={{ width: '100%', height: '34px', fontSize: '12.5px' }}
+                      />
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={wfDraftMode}
+                          onChange={(e) => setWfDraftMode(e.target.checked)}
+                        />
+                        <span>Draft Mode (<code>flow_action_data</code> test)</span>
+                      </label>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px', padding: '14px', borderRadius: '10px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>Approved FLOW Template *</label>
+                      {(() => {
+                        const isFlowTpl = (t: any) =>
+                          Array.isArray(t?.components) &&
+                          t.components.some(
+                            (c: any) =>
+                              c?.type === 'BUTTONS' &&
+                              Array.isArray(c?.buttons) &&
+                              c.buttons.some((b: any) => b?.type === 'FLOW'),
+                          );
+                        const flowTemplates = templates.filter(isFlowTpl);
+                        const otherTemplates = templates.filter((t) => !isFlowTpl(t));
+                        return (
+                          <>
+                            <select
+                              className="input"
+                              value={wfTemplateName}
+                              onChange={(e) => {
+                                setWfTemplateName(e.target.value);
+                                const match = templates.find((t) => t.name === e.target.value);
+                                if (match?.language) setWfLanguageCode(match.language);
+                              }}
+                              style={{ width: '100%', minHeight: '40px', padding: '6px 12px', lineHeight: '24px' }}
+                            >
+                              <option value="">-- Select FLOW Template --</option>
+                              {flowTemplates.length > 0 && (
+                                <optgroup label={`FLOW Templates (${flowTemplates.length})`}>
+                                  {flowTemplates.map((t) => (
+                                    <option key={t.name} value={t.name}>
+                                      {t.name} ({t.language || 'en_US'}) [FLOW]
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {otherTemplates.length > 0 && (
+                                <optgroup label={`Other Workspace Templates (${otherTemplates.length})`}>
+                                  {otherTemplates.map((t) => (
+                                    <option key={t.name} value={t.name}>
+                                      {t.name} ({t.language || 'en_US'})
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </select>
+                            {flowTemplates.length === 0 && (
+                              <div style={{ fontSize: '11.5px', color: '#b45309', marginTop: '6px' }}>
+                                No template with a Meta <code>FLOW</code> button detected yet. Create one in{' '}
+                                <Link to="/campaigns/templates" style={{ color: 'var(--color-primary)', textDecoration: 'underline' }}>
+                                  Templates
+                                </Link>{' '}
+                                before launching an outside-24h template campaign.
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>Language Code</label>
+                      <input
+                        type="text"
+                        className="input"
+                        value={wfLanguageCode}
+                        onChange={(e) => setWfLanguageCode(e.target.value)}
+                        style={{ width: '100%', height: '38px' }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Initial Screen Data (`initialData`) Key-Value Rows */}
+                <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface-secondary)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                    <div>
+                      <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--color-foreground)' }}>
+                        Initial Flow Screen Data (<code>whatsappFlowConfig.initialData</code>)
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>
+                        Pre-populates fields on the opening Meta Flow screen and passes into <code>&#123;&#123;data.*&#125;&#125;</code> for Dynamic operations.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setWfInitialDataRows((prev) => [...prev, { key: '', value: '' }])}
+                      style={{ fontSize: '11px', padding: '4px 10px' }}
+                    >
+                      <Icon name="plus" size={12} />
+                      <span>Add Field</span>
+                    </button>
+                  </div>
+
+                  {wfInitialDataRows.length === 0 ? (
+                    <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)' }}>
+                      No initial screen fields configured. Click &quot;+ Add Field&quot; to pass fields like <code>order_id</code> or <code>category</code>.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {wfInitialDataRows.map((row, rIdx) => (
+                        <div key={rIdx} style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr auto', gap: '8px', alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="Field key (e.g. order_id)"
+                            value={row.key}
+                            onChange={(e) => {
+                              const next = [...wfInitialDataRows];
+                              next[rIdx] = { ...next[rIdx], key: e.target.value };
+                              setWfInitialDataRows(next);
+                            }}
+                            style={{ height: '34px', fontSize: '12px', fontFamily: 'monospace' }}
+                          />
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="Value (e.g. ORD-9042)"
+                            value={row.value}
+                            onChange={(e) => {
+                              const next = [...wfInitialDataRows];
+                              next[rIdx] = { ...next[rIdx], value: e.target.value };
+                              setWfInitialDataRows(next);
+                            }}
+                            style={{ height: '34px', fontSize: '12px' }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setWfInitialDataRows((prev) => prev.filter((_, i) => i !== rIdx))}
+                            style={{ color: 'var(--color-error)', padding: '6px' }}
+                          >
+                            <Icon name="trash" size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* External Context Key-Value Builder */}
+                <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface-secondary)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                    <div>
+                      <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--color-foreground)' }}>
+                        Campaign External Context (<code>externalContext</code> / <code>&#123;&#123;context.*&#125;&#125;</code>)
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>
+                        Forwarded into Dynamic Flow external API calls and included in every <code>whatsapp_flow.submitted</code> webhook payload.
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={handleToggleExternalContextMode}
+                        style={{ fontSize: '11px', padding: '4px 8px' }}
+                      >
+                        {externalContextRawMode ? 'Key-Value Builder' : 'Edit Raw JSON'}
+                      </button>
+                      {!externalContextRawMode && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setExternalContextRows((prev) => [...prev, { key: '', value: '' }])}
+                          style={{ fontSize: '11px', padding: '4px 10px' }}
+                        >
+                          <Icon name="plus" size={12} />
+                          <span>Add Context Var</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {externalContextRawMode ? (
+                    <textarea
+                      rows={3}
+                      className="input"
+                      value={externalContextJson}
+                      onChange={(e) => setExternalContextJson(e.target.value)}
+                      style={{ width: '100%', fontFamily: 'monospace', fontSize: '12px', padding: '8px 10px' }}
+                    />
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {externalContextRows.map((row, rIdx) => (
+                        <div key={rIdx} style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr auto', gap: '8px', alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="Key (e.g. source)"
+                            value={row.key}
+                            onChange={(e) => {
+                              const next = [...externalContextRows];
+                              next[rIdx] = { ...next[rIdx], key: e.target.value };
+                              setExternalContextRows(next);
+                            }}
+                            style={{ height: '34px', fontSize: '12px', fontFamily: 'monospace' }}
+                          />
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="Value (e.g. shopify)"
+                            value={row.value}
+                            onChange={(e) => {
+                              const next = [...externalContextRows];
+                              next[rIdx] = { ...next[rIdx], value: e.target.value };
+                              setExternalContextRows(next);
+                            }}
+                            style={{ height: '34px', fontSize: '12px' }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setExternalContextRows((prev) => prev.filter((_, i) => i !== rIdx))}
+                            style={{ color: 'var(--color-error)', padding: '6px' }}
+                          >
+                            <Icon name="trash" size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : campaignMode === 'broadcast' ? (
               /* Standard Broadcast Template Config */
               <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
@@ -2456,7 +2965,8 @@ export default function CreateCampaignPage() {
 
             <p style={{ margin: '0 0 14px', fontSize: '13px', color: 'var(--color-foreground-secondary)' }}>
               Transmit real-time <code>campaign.flow_started</code>, <code>campaign.flow_step</code>,{' '}
-              <code>campaign.flow_completed</code>, and <code>flow.api_completed</code> payloads (signed with HMAC-SHA256) to one or multiple applications.
+              <code>campaign.flow_completed</code>, <code>whatsapp_flow.dispatched</code>,{' '}
+              <code>whatsapp_flow.submitted</code>, and <code>flow.api_completed</code> payloads (signed with HMAC-SHA256) to one or multiple applications.
             </p>
 
             {registeredWebhooks.length > 0 ? (
@@ -2779,12 +3289,16 @@ export default function CreateCampaignPage() {
                 <div style={{ fontSize: '13.5px', fontWeight: 800, color: 'var(--color-primary)', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {campaignMode === 'broadcast'
                     ? `Broadcast: ${broadcastTemplate || 'None'}`
+                    : campaignMode === 'whatsapp_flow'
+                    ? `WhatsApp Flow: ${selectedWhatsappFlowObj?.name || 'None'}`
                     : flowSource === 'linked_flow'
                     ? `Visual Flow: ${selectedFlowObj?.name || 'None'}`
                     : `Sequential Flow (${steps.length} steps)`}
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>
-                  {extContextKeys.length} context var(s)
+                  {campaignMode === 'whatsapp_flow'
+                    ? `${wfDispatchType === 'template' ? 'FLOW Template' : 'Interactive 24h'} • ${wfInitialDataRows.filter((r) => r.key.trim()).length} initialData field(s)`
+                    : `${extContextKeys.length} context var(s)`}
                 </div>
               </div>
 
@@ -2881,7 +3395,81 @@ export default function CreateCampaignPage() {
                 </div>
               )}
 
-              {campaignMode === 'conversational_flow' && flowSource === 'linked_flow' ? (
+              {campaignMode === 'whatsapp_flow' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: '10px',
+                      padding: '12px',
+                      boxShadow: '0 1px 2px rgba(0,0,0,0.1)',
+                      fontSize: '13px',
+                      lineHeight: '1.4',
+                      color: '#111827',
+                    }}
+                  >
+                    {wfDispatchType === 'interactive' ? (
+                      <>
+                        {wfHeaderText && (
+                          <div style={{ fontWeight: 800, fontSize: '13.5px', marginBottom: '6px', color: '#075E54' }}>
+                            {wfHeaderText}
+                          </div>
+                        )}
+                        <div>{wfBodyText || 'Tap below to complete this form inside WhatsApp:'}</div>
+                        {wfFooterText && (
+                          <div style={{ fontSize: '10.5px', color: '#6B7280', marginTop: '6px' }}>{wfFooterText}</div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ fontWeight: 800, fontSize: '12px', marginBottom: '6px', color: '#075E54' }}>
+                          FLOW Template: {wfTemplateName || 'Select template'}
+                        </div>
+                        <div style={{ fontSize: '12.5px', color: '#374151' }}>
+                          Dispatches native Meta Form outside the 24-hour window ({wfLanguageCode}).
+                        </div>
+                      </>
+                    )}
+                    <div style={{ textAlign: 'right', fontSize: '10px', color: '#9CA3AF', marginTop: '4px' }}>12:00 PM</div>
+                  </div>
+
+                  <div
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: '8px',
+                      padding: '10px',
+                      textAlign: 'center',
+                      color: '#00A884',
+                      fontWeight: 700,
+                      fontSize: '13px',
+                      boxShadow: '0 1px 2px rgba(0,0,0,0.1)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <span>📋</span>
+                    <span>{wfDispatchType === 'interactive' ? wfCtaText || 'Open Form' : 'Open WhatsApp Form'}</span>
+                  </div>
+
+                  {selectedWhatsappFlowObj && (
+                    <div style={{ backgroundColor: '#FFFFFF', borderRadius: '8px', padding: '10px', fontSize: '11px', color: '#334155', border: '1px dashed #CBD5E1' }}>
+                      <div style={{ fontWeight: 800, color: '#075E54', marginBottom: '4px' }}>
+                        {selectedWhatsappFlowObj.name} ({selectedWhatsappFlowObj.status})
+                      </div>
+                      <div>
+                        Mode: {selectedWhatsappFlowObj.isDynamic ? '⚡ Dynamic Encrypted Endpoint' : '📄 Static Form'}
+                      </div>
+                      {wfInitialDataRows.filter((r) => r.key.trim()).length > 0 && (
+                        <div style={{ marginTop: '4px', fontFamily: 'monospace', fontSize: '10px' }}>
+                          initialData: {JSON.stringify(rowsToRecord(wfInitialDataRows))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : campaignMode === 'conversational_flow' && flowSource === 'linked_flow' ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   {!selectedFlowObj ? (
                     <div style={{ backgroundColor: '#fff', borderRadius: '10px', padding: '12px', fontSize: '12px', color: '#475569' }}>
