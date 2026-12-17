@@ -1454,15 +1454,18 @@ export default function FlowBuilderPage() {
           <select
             value={activeFlow?._id || ''}
             onChange={(e) => handleSelectFlow(e.target.value)}
-            className="form-input-styled"
+            className="form-select"
             style={{
               minHeight: '34px',
-              padding: '5px 10px',
+              height: '34px',
+              padding: '4px 10px',
               fontSize: '12.5px',
               fontWeight: 600,
-              lineHeight: '22px',
               maxWidth: '210px',
+              width: 'auto',
               cursor: 'pointer',
+              backgroundColor: 'var(--color-surface)',
+              color: 'var(--color-foreground)',
             }}
             title="Select workflow scenario"
           >
@@ -1945,17 +1948,19 @@ export default function FlowBuilderPage() {
                     Type
                   </label>
                   <select
+                    className="form-select"
                     value={selectedNode.type}
                     onChange={(e) => handleUpdateNodeType(e.target.value)}
                     style={{
                       width: '100%',
-                      padding: '7px 8px',
+                      padding: '6px 8px',
                       marginTop: '4px',
-                      background: 'var(--bg-tertiary)',
+                      backgroundColor: 'var(--color-surface)',
                       border: '1px solid var(--border-color)',
-                      color: 'var(--text-primary)',
+                      color: 'var(--color-foreground)',
                       borderRadius: '6px',
                       fontSize: '12px',
+                      minHeight: '34px',
                       cursor: 'pointer',
                       outline: 'none',
                     }}
@@ -1976,17 +1981,19 @@ export default function FlowBuilderPage() {
                     Trigger Event
                   </label>
                   <select
+                    className="form-select"
                     value={selectedNode.data.triggerType || 'any_message'}
                     onChange={(e) => handleUpdateNodeConfig('triggerType', e.target.value)}
                     style={{
                       width: '100%',
-                      padding: '7px 10px',
+                      padding: '6px 10px',
                       marginTop: '4px',
-                      background: 'var(--bg-primary)',
+                      backgroundColor: 'var(--color-surface)',
                       border: '1px solid var(--border-color)',
-                      color: 'var(--text-primary)',
+                      color: 'var(--color-foreground)',
                       borderRadius: '6px',
                       fontSize: '12px',
+                      minHeight: '34px',
                     }}
                   >
                     <option value="any_message">Any Inbound Message</option>
@@ -2039,17 +2046,19 @@ export default function FlowBuilderPage() {
                     Condition Type
                   </label>
                   <select
+                    className="form-select"
                     value={selectedNode.data.conditionType || 'sentiment'}
                     onChange={(e) => handleUpdateNodeConfig('conditionType', e.target.value)}
                     style={{
                       width: '100%',
-                      padding: '7px 10px',
+                      padding: '6px 10px',
                       marginTop: '4px',
-                      background: 'var(--bg-primary)',
+                      backgroundColor: 'var(--color-surface)',
                       border: '1px solid var(--border-color)',
-                      color: 'var(--text-primary)',
+                      color: 'var(--color-foreground)',
                       borderRadius: '6px',
                       fontSize: '12px',
+                      minHeight: '34px',
                     }}
                   >
                     <option value="sentiment">Sentiment Classification</option>
@@ -2101,17 +2110,19 @@ export default function FlowBuilderPage() {
                     <div style={{ marginTop: '10px' }}>
                       <label style={{ fontSize: '10.5px', color: 'var(--text-secondary)', fontWeight: 700 }}>Operator</label>
                       <select
+                        className="form-select"
                         value={selectedNode.data.operator || 'equals'}
                         onChange={(e) => handleUpdateNodeConfig('operator', e.target.value)}
                         style={{
                           width: '100%',
-                          padding: '7px 10px',
+                          padding: '6px 10px',
                           marginTop: '4px',
-                          background: 'var(--bg-primary)',
+                          backgroundColor: 'var(--color-surface)',
                           border: '1px solid var(--border-color)',
-                          color: 'var(--text-primary)',
+                          color: 'var(--color-foreground)',
                           borderRadius: '6px',
                           fontSize: '12px',
+                          minHeight: '34px',
                         }}
                       >
                         <option value="equals">equals</option>
@@ -2229,17 +2240,19 @@ export default function FlowBuilderPage() {
                   <div>
                     <label style={{ fontSize: '10px', color: 'var(--text-secondary)', fontWeight: 700 }}>AUTHENTICATION</label>
                     <select
+                      className="form-select"
                       value={selectedNode.data.authType || 'none'}
                       onChange={(e) => handleUpdateNodeConfig('authType', e.target.value)}
                       style={{
                         width: '100%',
-                        padding: '7px 10px',
+                        padding: '6px 10px',
                         marginTop: '4px',
-                        background: 'var(--bg-primary)',
+                        backgroundColor: 'var(--color-surface)',
                         border: '1px solid var(--border-color)',
-                        color: 'var(--text-primary)',
+                        color: 'var(--color-foreground)',
                         borderRadius: '6px',
                         fontSize: '12px',
+                        minHeight: '34px',
                       }}
                     >
                       <option value="none">None (Public Endpoint)</option>
@@ -2838,6 +2851,101 @@ export default function FlowBuilderPage() {
                 </div>
               )}
 
+              {/* SEND WHATSAPP FLOW CONFIG */}
+              {selectedNode.type === 'send_whatsapp_flow' && (
+                <div
+                  style={{
+                    background: 'var(--bg-tertiary)',
+                    padding: '12px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border-color)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                  }}
+                >
+                  <div>
+                    <label style={{ fontSize: '10.5px', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700 }}>
+                      WhatsApp Flow Form
+                    </label>
+                    <select
+                      className="form-select"
+                      value={String(selectedNode.data.whatsappFlowId || '')}
+                      onChange={(e) => {
+                        const chosen = whatsappFlows.find((wf) => wf._id === e.target.value);
+                        handleUpdateNodeConfig('whatsappFlowId', e.target.value);
+                        if (chosen) {
+                          handleUpdateNodeConfig('flowName', chosen.name);
+                        }
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '6px 10px',
+                        marginTop: '4px',
+                        backgroundColor: 'var(--color-surface)',
+                        color: 'var(--color-foreground)',
+                        fontSize: '12px',
+                        minHeight: '34px',
+                      }}
+                    >
+                      <option value="">Select WhatsApp Flow...</option>
+                      {whatsappFlows.map((wf) => (
+                        <option key={wf._id} value={wf._id}>
+                          {wf.name} ({wf.status})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '10.5px', color: 'var(--text-secondary)', fontWeight: 700 }}>
+                      Message Body Prompt
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={String(selectedNode.data.bodyText || selectedNode.data.flowBodyText || '')}
+                      onChange={(e) => {
+                        handleUpdateNodeConfig('bodyText', e.target.value);
+                        handleUpdateNodeConfig('flowBodyText', e.target.value);
+                      }}
+                      placeholder="Please complete this quick form:"
+                      style={{
+                        width: '100%',
+                        padding: '7px 10px',
+                        marginTop: '4px',
+                        background: 'var(--bg-primary)',
+                        border: '1px solid var(--border-color)',
+                        color: 'var(--text-primary)',
+                        borderRadius: '6px',
+                        fontSize: '12px',
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '10.5px', color: 'var(--text-secondary)', fontWeight: 700 }}>
+                      CTA Button Label
+                    </label>
+                    <input
+                      type="text"
+                      value={String(selectedNode.data.ctaText || '')}
+                      onChange={(e) => handleUpdateNodeConfig('ctaText', e.target.value)}
+                      placeholder="Open Form"
+                      style={{
+                        width: '100%',
+                        padding: '7px 10px',
+                        marginTop: '4px',
+                        background: 'var(--bg-primary)',
+                        border: '1px solid var(--border-color)',
+                        color: 'var(--text-primary)',
+                        borderRadius: '6px',
+                        fontSize: '12px',
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* AI RESPOND CONFIG */}
               {selectedNode.type === 'ai_respond' && (
                 <div style={{ background: 'var(--bg-tertiary)', padding: '12px', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
@@ -2882,17 +2990,19 @@ export default function FlowBuilderPage() {
                     Action Type
                   </label>
                   <select
+                    className="form-select"
                     value={selectedNode.data.actionType || 'add_tag'}
                     onChange={(e) => handleUpdateNodeConfig('actionType', e.target.value)}
                     style={{
                       width: '100%',
-                      padding: '7px 10px',
+                      padding: '6px 10px',
                       marginTop: '4px',
-                      background: 'var(--bg-primary)',
+                      backgroundColor: 'var(--color-surface)',
                       border: '1px solid var(--border-color)',
-                      color: 'var(--text-primary)',
+                      color: 'var(--color-foreground)',
                       borderRadius: '6px',
                       fontSize: '12px',
+                      minHeight: '34px',
                     }}
                   >
                     <option value="add_tag">Add Contact Tag</option>
@@ -3031,16 +3141,18 @@ export default function FlowBuilderPage() {
                 </label>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   <select
+                    className="form-select"
                     value={targetNodeId}
                     onChange={(e) => setTargetNodeId(e.target.value)}
                     style={{
                       width: '100%',
-                      padding: '7px 10px',
-                      background: 'var(--bg-tertiary)',
+                      padding: '6px 10px',
+                      backgroundColor: 'var(--color-surface)',
                       border: '1px solid var(--border-color)',
-                      color: 'var(--text-primary)',
+                      color: 'var(--color-foreground)',
                       borderRadius: '6px',
                       fontSize: '12px',
+                      minHeight: '34px',
                       outline: 'none',
                     }}
                   >
@@ -3381,17 +3493,19 @@ export default function FlowBuilderPage() {
               <div style={{ width: '110px' }}>
                 <label style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 700 }}>Sentiment</label>
                 <select
+                  className="form-select"
                   value={simSentiment}
                   onChange={(e) => setSimSentiment(e.target.value)}
                   style={{
                     width: '100%',
-                    padding: '7px 8px',
+                    padding: '6px 8px',
                     marginTop: '4px',
-                    background: 'var(--bg-tertiary)',
+                    backgroundColor: 'var(--color-surface)',
                     border: '1px solid var(--border-color)',
-                    color: 'var(--text-primary)',
+                    color: 'var(--color-foreground)',
                     borderRadius: '6px',
                     fontSize: '12px',
+                    minHeight: '34px',
                   }}
                 >
                   <option value="positive">positive</option>

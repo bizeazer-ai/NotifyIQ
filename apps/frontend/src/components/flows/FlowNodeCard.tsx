@@ -430,19 +430,20 @@ export function FlowNodeCard({
           </div>
 
           {/* Compact Trigger Mode Pill */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', paddingTop: '2px' }}>
-            <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 600 }}>Mode:</span>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', paddingTop: '2px', minWidth: 0 }}>
+            <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 600, flexShrink: 0 }}>Mode:</span>
             <select
               value={triggerType}
               onChange={(e) => onUpdateNodeData(node.id, { triggerType: e.target.value })}
               style={{
                 flex: 1,
+                minWidth: 0,
                 fontSize: '11px',
                 padding: '4px 8px',
                 borderRadius: '6px',
                 border: '1px solid #DDD7CE',
-                backgroundColor: CARD_WHITE,
-                color: '#334155',
+                backgroundColor: '#FFFFFF',
+                color: '#1E293B',
               }}
             >
               <option value="keyword">Keyword / Regex / AI</option>
@@ -1344,10 +1345,13 @@ export function FlowNodeCard({
           display: 'flex',
           flexDirection: 'column',
           gap: '6px',
+          minWidth: 0,
+          overflow: 'hidden',
+          boxSizing: 'border-box',
         }}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <div style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A' }}>
+        <div style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A', wordBreak: 'normal', overflowWrap: 'anywhere' }}>
           {data.label || node.type}
         </div>
         <div
@@ -1358,7 +1362,11 @@ export function FlowNodeCard({
             border: '1px solid #DDD7CE',
             fontSize: '11.5px',
             color: '#475569',
-            wordBreak: 'break-word',
+            wordBreak: 'normal',
+            overflowWrap: 'anywhere',
+            maxWidth: '100%',
+            minWidth: 0,
+            boxSizing: 'border-box',
           }}
         >
           {node.type === 'condition' &&
@@ -1367,7 +1375,7 @@ export function FlowNodeCard({
           {node.type === 'webhook_dispatch' &&
             `Event: ${data.webhookEvent || 'flow.executed'} (${(data.targetWebhookIds?.length || 0) + (data.externalWebhookUrls?.length || 0)} apps)`}
           {node.type === 'send_whatsapp_flow' &&
-            `${data.flowBodyText || 'Send Meta WhatsApp Flow Form'}`}
+            `${data.bodyText || data.flowBodyText || 'Send Meta WhatsApp Flow Form'}${data.flowName ? ` (${data.flowName})` : ''}`}
           {node.type === 'ai_respond' &&
             (data.useKnowledgeBase !== false ? 'RAG Knowledge Base + AI Reply' : data.systemPrompt || 'AI Prompt Reply')}
           {node.type === 'action' &&

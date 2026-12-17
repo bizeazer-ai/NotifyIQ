@@ -456,9 +456,9 @@ export default function SettingsPage() {
         customCss: customCssCode.trim() || undefined,
       });
 
-      // Apply across live DOM
+      // Apply across live DOM immediately
       applyTheme({
-        brandName: portalBrandName.trim(),
+        brandName: portalBrandName.trim() || 'NotifyIQ',
         brandColor,
         accentColor,
         themeMode,
@@ -469,6 +469,7 @@ export default function SettingsPage() {
         supportUrl: customSupportUrl.trim() || null,
         copyrightText: customCopyrightText.trim() || null,
       });
+      await refreshBranding();
 
       toast.success('White-label branding & custom theme deployed successfully!');
     } catch (err: any) {
@@ -1842,9 +1843,13 @@ print("Sessions:", sessions.json())`;
                   <div className="form-group">
                     <label className="form-label-styled">Default Theme Mode</label>
                     <select
-                      className="form-input-styled"
+                      className="form-select"
                       value={themeMode}
-                      onChange={(e) => setThemeMode(e.target.value as any)}
+                      onChange={(e) => {
+                        const nextMode = e.target.value as 'light' | 'dark' | 'system';
+                        setThemeMode(nextMode);
+                        applyTheme({ themeMode: nextMode });
+                      }}
                     >
                       <option value="light">Light Mode (Clean White Surfaces)</option>
                       <option value="dark">Dark Mode (Deep Slate High-Contrast)</option>

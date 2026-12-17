@@ -39,6 +39,15 @@
   --color-border-strong: #CBD5E1;
   --color-border-focus: #2563EB;
 
+  /* Sidebar Theme Tokens (dynamically synced by WhiteLabelProvider) */
+  --sidebar-bg: #0F172A;
+  --sidebar-surface: #1E293B;
+  --sidebar-border: #1E293B;
+  --sidebar-card-border: #334155;
+  --sidebar-text: #F8FAFC;
+  --sidebar-text-muted: #94A3B8;
+  --sidebar-hover-bg: rgba(255, 255, 255, 0.06);
+
   /* Semantic Status */
   --color-success: #059669;
   --color-success-light: #10B981;
@@ -127,6 +136,23 @@
   --leading-tight: 1.3;
   --leading-normal: 1.5;
   --leading-relaxed: 1.6;
+}
+
+[data-theme="dark"] {
+  --color-card: #111827;
+  --color-background: #0B1120;
+  --color-surface: #111827;
+  --color-surface-secondary: #1E293B;
+  --color-surface-elevated: rgba(17, 24, 39, 0.92);
+  --color-muted: #1E293B;
+  --color-foreground: #F8FAFC;
+  --color-foreground-secondary: #CBD5E1;
+  --color-foreground-muted: #94A3B8;
+  --color-border: #1E293B;
+  --color-border-strong: #334155;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -2px rgba(0, 0, 0, 0.3);
 }
 
 
@@ -446,13 +472,13 @@ body {
   background-color: var(--color-primary);
   color: var(--color-on-primary);
   border-color: var(--color-primary);
-  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.25), 0 1px 2px rgba(37, 99, 235, 0.15);
+  box-shadow: 0 1px 3px var(--color-primary-muted), 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
 .btn-primary:hover:not(:disabled) {
   background-color: var(--color-primary-hover);
   border-color: var(--color-primary-hover);
-  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.35);
+  box-shadow: 0 4px 12px var(--color-primary-muted);
   transform: translateY(-1px);
 }
 
@@ -809,7 +835,9 @@ body {
 
 .form-select {
   width: 100%;
-  padding: var(--space-3) var(--space-4);
+  padding: 7px 12px;
+  min-height: 36px;
+  line-height: 1.4;
   background-color: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -820,9 +848,39 @@ body {
   outline: none;
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
   appearance: auto;
+  box-sizing: border-box;
 }
 
 .form-select:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-muted);
+}
+
+/* Ensure native <select> and <option> popups never blend or become invisible across light/dark/custom themes */
+select {
+  color: var(--color-foreground);
+  background-color: var(--color-surface);
+}
+
+select option,
+select optgroup {
+  background-color: var(--color-surface);
+  color: var(--color-foreground);
+}
+
+.input {
+  padding: 7px 12px;
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-foreground);
+  font-size: var(--text-sm);
+  font-family: inherit;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.input:focus {
   border-color: var(--color-primary);
   box-shadow: 0 0 0 3px var(--color-primary-muted);
 }

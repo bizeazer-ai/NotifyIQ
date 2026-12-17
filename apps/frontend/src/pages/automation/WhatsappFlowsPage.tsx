@@ -1889,7 +1889,7 @@ export default function WhatsappFlowsPage() {
                 className="form-select"
                 value={submissionsScope}
                 onChange={(e) => setSubmissionsScope(e.target.value as 'selected' | 'all')}
-                style={{ height: '34px', fontSize: '12px' }}
+                style={{ height: '34px', minHeight: '34px', padding: '4px 10px', fontSize: '12px', width: 'auto' }}
               >
                 <option value="selected">Selected Flow ({selectedFlow?.name || 'None'})</option>
                 <option value="all">All Workspace Flows</option>
@@ -2027,7 +2027,7 @@ export default function WhatsappFlowsPage() {
                             </div>
                           )}
                         </td>
-                        <td style={{ verticalAlign: 'top' }}>
+                        <td style={{ verticalAlign: 'top', maxWidth: '340px' }}>
                           <pre
                             style={{
                               margin: 0,
@@ -2036,6 +2036,9 @@ export default function WhatsappFlowsPage() {
                               backgroundColor: 'var(--color-surface-secondary)',
                               fontSize: '11px',
                               maxWidth: '340px',
+                              whiteSpace: 'pre-wrap',
+                              wordBreak: 'normal',
+                              overflowWrap: 'anywhere',
                               overflowX: 'auto',
                             }}
                           >
@@ -2188,16 +2191,20 @@ export default function WhatsappFlowsPage() {
                         type="button"
                         onClick={() => handleSelectFlow(f)}
                         style={{
+                          width: '100%',
+                          minWidth: 0,
+                          overflow: 'hidden',
                           textAlign: 'left',
                           padding: '12px',
                           borderRadius: '8px',
                           border: isActive ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
                           backgroundColor: isActive ? 'var(--color-primary-muted)' : 'var(--color-surface)',
                           cursor: 'pointer',
+                          boxSizing: 'border-box',
                         }}
                       >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                          <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--color-foreground)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                          <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--color-foreground)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
                             {f.name}
                           </span>
                           <span
@@ -2208,12 +2215,12 @@ export default function WhatsappFlowsPage() {
                                 ? 'badge-error'
                                 : 'badge-warning'
                             }`}
-                            style={{ fontSize: '9px' }}
+                            style={{ fontSize: '9px', flexShrink: 0 }}
                           >
                             {f.status}
                           </span>
                         </div>
-                        <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '4px', fontFamily: 'monospace' }}>
+                        <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', marginTop: '4px', fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           Meta: {f.metaFlowId}
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '6px', fontSize: '10px', color: 'var(--color-foreground-secondary)' }}>
@@ -2241,9 +2248,9 @@ export default function WhatsappFlowsPage() {
               <div className="section-card" style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 0, overflow: 'hidden' }}>
                 {/* Header Bar */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', paddingBottom: '12px', borderBottom: '1px solid var(--color-border)' }}>
-                  <div>
+                  <div style={{ minWidth: 0, flex: '1 1 240px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800 }}>{selectedFlow.name}</h3>
+                      <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800, overflowWrap: 'anywhere' }}>{selectedFlow.name}</h3>
                       <span className={`badge ${selectedFlow.status === 'PUBLISHED' ? 'badge-success' : 'badge-warning'}`}>
                         {selectedFlow.status}
                       </span>
@@ -2251,7 +2258,7 @@ export default function WhatsappFlowsPage() {
                         {selectedFlow.isDynamic ? 'Dynamic (Endpoint)' : 'Static Form'}
                       </span>
                     </div>
-                    <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', marginTop: '4px', fontFamily: 'monospace' }}>
+                    <div style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', marginTop: '4px', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>
                       Flow ID: {selectedFlow._id} • Meta ID: {selectedFlow.metaFlowId} • {(selectedFlow.categories || []).join(', ')}
                     </div>
                   </div>
@@ -2391,12 +2398,12 @@ export default function WhatsappFlowsPage() {
                     <div style={{ fontSize: '12px', fontWeight: 700, marginBottom: '10px' }}>
                       Quick Add Form Field to First Screen
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr 1fr auto', gap: '8px', alignItems: 'center' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(130px, 150px) minmax(0, 1fr) minmax(0, 1fr) auto', gap: '8px', alignItems: 'center' }}>
                       <select
                         className="form-select"
                         value={newFieldType}
                         onChange={(e) => setNewFieldType(e.target.value as any)}
-                        style={{ height: '36px', fontSize: '12px' }}
+                        style={{ height: '36px', minHeight: '36px', padding: '4px 10px', fontSize: '12px' }}
                       >
                         <option value="TextInput">Text Input</option>
                         <option value="TextArea">Multi-line Text</option>
@@ -2491,7 +2498,7 @@ export default function WhatsappFlowsPage() {
 
                   {editIsDynamic && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '10px' }}>
                         <div>
                           <label style={{ fontSize: '11px', fontWeight: 700 }}>Meta <code>endpoint_uri</code></label>
                           <input
@@ -2524,7 +2531,7 @@ export default function WhatsappFlowsPage() {
                             className="form-select"
                             value={flowAuthType}
                             onChange={(e) => setFlowAuthType(e.target.value as ExternalFlowAuthType)}
-                            style={{ height: '32px', fontSize: '12px', minWidth: '210px' }}
+                            style={{ height: '34px', minHeight: '34px', padding: '4px 10px', fontSize: '12px', minWidth: '210px', width: 'auto' }}
                           >
                             <option value="none">None (Public Endpoint)</option>
                             <option value="bearer">Bearer Token</option>
@@ -2593,12 +2600,12 @@ export default function WhatsappFlowsPage() {
                             <div style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--color-primary)' }}>
                               Step 1: Login Request → Step 2: Extract Token &amp; Inject Into Operation Header
                             </div>
-                            <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr', gap: '8px' }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: '100px minmax(0, 1fr)', gap: '8px' }}>
                               <select
                                 className="form-select"
                                 value={flowLoginMethod}
                                 onChange={(e) => setFlowLoginMethod(e.target.value as any)}
-                                style={{ height: '34px', fontSize: '12px' }}
+                                style={{ height: '34px', minHeight: '34px', padding: '4px 8px', fontSize: '12px' }}
                               >
                                 <option value="POST">POST</option>
                                 <option value="GET">GET</option>
@@ -2730,7 +2737,7 @@ export default function WhatsappFlowsPage() {
                                   setOperationsMap((prev) => ({ ...prev, [k]: createEmptyOperationDraft() }));
                                 }
                               }}
-                              style={{ height: '32px', fontSize: '12px', fontFamily: 'monospace' }}
+                              style={{ height: '34px', minHeight: '34px', padding: '4px 10px', fontSize: '12px', fontFamily: 'monospace', width: 'auto' }}
                             >
                               {availableOperationKeys.map((k) => (
                                 <option key={k} value={k}>
@@ -2767,12 +2774,12 @@ export default function WhatsappFlowsPage() {
                         </div>
 
                         {/* Method + URL + Timeout */}
-                        <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr 90px', gap: '8px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '100px minmax(0, 1fr) 90px', gap: '8px' }}>
                           <select
                             className="form-select"
                             value={activeOp.method}
                             onChange={(e) => updateActiveOperation({ method: e.target.value as any })}
-                            style={{ height: '34px', fontSize: '12px' }}
+                            style={{ height: '34px', minHeight: '34px', padding: '4px 8px', fontSize: '12px' }}
                           >
                             <option value="GET">GET</option>
                             <option value="POST">POST</option>
@@ -2824,14 +2831,14 @@ export default function WhatsappFlowsPage() {
                         </div>
 
                         {/* Next Screen & Error Screen & Per-Operation Auth Override */}
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
-                          <div>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr)', gap: '8px' }}>
+                          <div style={{ minWidth: 0 }}>
                             <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Next Screen on Success</label>
                             <select
                               className="form-select"
                               value={activeOp.nextScreen}
                               onChange={(e) => updateActiveOperation({ nextScreen: e.target.value })}
-                              style={{ height: '32px', fontSize: '11.5px', fontFamily: 'monospace' }}
+                              style={{ height: '34px', minHeight: '34px', padding: '4px 10px', fontSize: '11.5px', fontFamily: 'monospace' }}
                             >
                               <option value="">Auto / nextScreenMap</option>
                               {parsedFlowScreens.map((s) => (
@@ -2842,7 +2849,7 @@ export default function WhatsappFlowsPage() {
                               <option value="COMPLETE">COMPLETE</option>
                             </select>
                           </div>
-                          <div>
+                          <div style={{ minWidth: 0 }}>
                             <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Error Screen (Optional)</label>
                             <input
                               type="text"
@@ -2850,16 +2857,16 @@ export default function WhatsappFlowsPage() {
                               placeholder="Same screen if empty"
                               value={activeOp.errorScreen}
                               onChange={(e) => updateActiveOperation({ errorScreen: e.target.value })}
-                              style={{ height: '32px', fontSize: '11.5px', fontFamily: 'monospace' }}
+                              style={{ height: '34px', fontSize: '11.5px', fontFamily: 'monospace' }}
                             />
                           </div>
-                          <div>
+                          <div style={{ minWidth: 0 }}>
                             <label style={{ fontSize: '10.5px', fontWeight: 600 }}>Auth Override</label>
                             <select
                               className="form-select"
                               value={activeOp.authOverride}
                               onChange={(e) => updateActiveOperation({ authOverride: e.target.value as any })}
-                              style={{ height: '32px', fontSize: '11.5px' }}
+                              style={{ height: '34px', minHeight: '34px', padding: '4px 10px', fontSize: '11.5px' }}
                             >
                               <option value="inherit">Inherit Flow Auth ({flowAuthType})</option>
                               <option value="none">None</option>
@@ -2872,7 +2879,7 @@ export default function WhatsappFlowsPage() {
                         </div>
 
                         {/* Key-Value Headers & Query Params */}
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '10px' }}>
                           <div style={{ padding: '8px', borderRadius: '6px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
                               <span style={{ fontSize: '11px', fontWeight: 700 }}>Headers ({activeOp.headerRows.length})</span>
@@ -3239,8 +3246,8 @@ export default function WhatsappFlowsPage() {
                 </div>
 
                 {/* CRM Post-Submission Actions + Multi-App Webhook Target Picker */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-                  <div style={{ padding: '14px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '16px' }}>
+                  <div style={{ minWidth: 0, padding: '14px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     <span style={{ fontSize: '13px', fontWeight: 700 }}>🎯 On <code>nfm_reply</code> CRM &amp; Automation Actions</span>
                     <div>
                       <label style={{ fontSize: '11px', fontWeight: 600 }}>Auto Confirmation WhatsApp Reply (supports <code>&#123;&#123;field&#125;&#125;</code>)</label>
@@ -3310,7 +3317,7 @@ export default function WhatsappFlowsPage() {
                   </div>
 
                   {/* Multi-App Webhook Target Picker */}
-                  <div style={{ padding: '14px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ minWidth: 0, padding: '14px', borderRadius: '8px', backgroundColor: 'var(--color-surface-secondary)', border: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                       <span style={{ fontSize: '13px', fontWeight: 700 }}>
                         📡 Multi-App Webhook Targets ({targetWebhookIds.length + namedWebhookTargets.length})

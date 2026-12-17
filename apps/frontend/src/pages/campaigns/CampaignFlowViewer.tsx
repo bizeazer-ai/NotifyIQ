@@ -350,10 +350,10 @@ export default function CampaignFlowViewer({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             {waFlowCampaigns.length > 0 && (
               <select
-                className="input"
+                className="form-select"
                 value={selectedCampaignId !== 'all' ? selectedCampaignId : waFlowCampaigns[0]?._id || 'all'}
                 onChange={(e) => handleSelectCampaign(e.target.value)}
-                style={{ height: '34px', padding: '0 10px', fontSize: '12px', maxWidth: '240px' }}
+                style={{ height: '34px', minHeight: '34px', padding: '4px 10px', fontSize: '12px', maxWidth: '240px', width: 'auto' }}
               >
                 {waFlowCampaigns.map((c) => (
                   <option key={c._id} value={c._id}>
@@ -409,21 +409,21 @@ export default function CampaignFlowViewer({
                     const deliveries = sub.webhookDeliveries || [];
                     return (
                       <tr key={sub._id} style={{ borderBottom: '1px solid var(--color-border)' }}>
-                        <td style={{ padding: '12px 16px' }}>
+                        <td style={{ padding: '12px 16px', maxWidth: '220px' }}>
                           <div style={{ fontWeight: 700, fontSize: '13px', fontFamily: 'monospace' }}>{sub.contactPhone}</div>
-                          <div style={{ fontSize: '11px', color: 'var(--color-primary)', fontFamily: 'monospace', marginTop: '2px' }}>
+                          <div style={{ fontSize: '11px', color: 'var(--color-primary)', fontFamily: 'monospace', marginTop: '2px', wordBreak: 'normal', overflowWrap: 'anywhere' }}>
                             {sub.flowToken}
                           </div>
                         </td>
                         <td style={{ padding: '12px 16px', maxWidth: '220px' }}>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
                             {Object.entries(sub.initialData || {}).map(([k, v]) => (
-                              <span key={`i-${k}`} style={{ fontSize: '10px', fontFamily: 'monospace', padding: '1px 5px', borderRadius: '4px', backgroundColor: 'var(--color-info-muted)', color: 'var(--color-info)' }}>
+                              <span key={`i-${k}`} style={{ fontSize: '10px', fontFamily: 'monospace', padding: '1px 5px', borderRadius: '4px', backgroundColor: 'var(--color-info-muted)', color: 'var(--color-info)', wordBreak: 'normal', overflowWrap: 'anywhere', maxWidth: '100%' }}>
                                 {k}={formatContextValue(v)}
                               </span>
                             ))}
                             {Object.entries(sub.externalContext || {}).map(([k, v]) => (
-                              <span key={`c-${k}`} style={{ fontSize: '10px', fontFamily: 'monospace', padding: '1px 5px', borderRadius: '4px', backgroundColor: 'var(--color-primary-muted)', color: 'var(--color-primary)' }}>
+                              <span key={`c-${k}`} style={{ fontSize: '10px', fontFamily: 'monospace', padding: '1px 5px', borderRadius: '4px', backgroundColor: 'var(--color-primary-muted)', color: 'var(--color-primary)', wordBreak: 'normal', overflowWrap: 'anywhere', maxWidth: '100%' }}>
                                 ctx.{k}={formatContextValue(v)}
                               </span>
                             ))}
@@ -433,7 +433,7 @@ export default function CampaignFlowViewer({
                           </div>
                         </td>
                         <td style={{ padding: '12px 16px', fontSize: '12px', maxWidth: '280px' }}>
-                          <code style={{ fontSize: '11px', color: 'var(--color-foreground)' }}>
+                          <code style={{ display: 'block', fontSize: '11px', color: 'var(--color-foreground)', wordBreak: 'normal', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
                             {JSON.stringify(sub.responses || {})}
                           </code>
                         </td>
@@ -713,10 +713,10 @@ export default function CampaignFlowViewer({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           {campaigns.length > 0 && (
             <select
-              className="input"
+              className="form-select"
               value={selectedCampaignId}
               onChange={(e) => handleSelectCampaign(e.target.value)}
-              style={{ height: '34px', padding: '0 10px', fontSize: '12px', maxWidth: '220px' }}
+              style={{ height: '34px', minHeight: '34px', padding: '4px 10px', fontSize: '12px', maxWidth: '220px', width: 'auto' }}
             >
               <option value="all">All Flow Campaigns</option>
               {campaigns.map((c) => (
@@ -728,10 +728,10 @@ export default function CampaignFlowViewer({
           )}
           <span style={{ fontSize: '12px', color: 'var(--color-foreground-muted)', fontWeight: 600 }}>Status:</span>
           <select
-            className="input"
+            className="form-select"
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value)}
-            style={{ height: '34px', padding: '0 10px', fontSize: '12px' }}
+            style={{ height: '34px', minHeight: '34px', padding: '4px 10px', fontSize: '12px', width: 'auto' }}
           >
             <option value="all">All Sessions ({sessions.length})</option>
             <option value="active">Active</option>

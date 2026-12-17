@@ -79,6 +79,7 @@ const getInitialState = (): AuthState => {
     token,
     user: {
       id: decoded.userId,
+      ...(decoded.name ? { name: decoded.name } : {}),
       email: decoded.email,
       role: decoded.role,
     },
@@ -105,15 +106,29 @@ const authSlice = createSlice({
       state.isAuthenticated = true;
       localStorage.setItem('notifyiq_token', action.payload.token);
       const decoded = decodeJwt(action.payload.token);
-      if (decoded?.workspaceId && !localStorage.getItem('notifyiq_workspace')) {
-        localStorage.setItem(
-          'notifyiq_workspace',
-          JSON.stringify({
-            id: decoded.workspaceId,
-            _id: decoded.workspaceId,
-            name: decoded.workspaceName || 'Active Workspace',
-          })
-        );
+      if (decoded?.workspaceId) {
+        let shouldSetWs = true;
+        try {
+          const existing = localStorage.getItem('notifyiq_workspace');
+          if (existing) {
+            const parsed = JSON.parse(existing);
+            if ((parsed?.id || parsed?._id) === decoded.workspaceId) {
+              shouldSetWs = false;
+            }
+          }
+        } catch {
+          shouldSetWs = true;
+        }
+        if (shouldSetWs) {
+          localStorage.setItem(
+            'notifyiq_workspace',
+            JSON.stringify({
+              id: decoded.workspaceId,
+              _id: decoded.workspaceId,
+              name: decoded.workspaceName || 'Active Workspace',
+            })
+          );
+        }
       }
     },
     loginFailure(state, action: PayloadAction<string>) {
