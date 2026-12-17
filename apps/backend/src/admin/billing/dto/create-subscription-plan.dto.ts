@@ -123,6 +123,12 @@ export class CreateSubscriptionPlanDto {
   @Min(0)
   maxCampaignsMonthly?: number = 50;
 
+  @ApiPropertyOptional({ description: 'Maximum R2 object storage limit in bytes for this plan tier' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  storageLimitBytes?: number;
+
   @ApiPropertyOptional({ default: true })
   @IsOptional()
   @IsBoolean()

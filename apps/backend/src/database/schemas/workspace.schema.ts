@@ -317,6 +317,18 @@ export class Workspace {
   /** Predefined business category tags for lead extraction & broadcast filtering */
   @Prop({ type: [String], default: ['Wholesale', 'Retail', 'Inquiry', 'Support', 'General'] })
   categories: string[];
+
+  /** Authoritative committed object storage usage in bytes (R2 Knowledge Base + Media) */
+  @Prop({ type: Number, default: 0, min: 0 })
+  storageUsedBytes: number;
+
+  /** In-flight reserved bytes for concurrent upload quota lock */
+  @Prop({ type: Number, default: 0, min: 0 })
+  storageReservedBytes: number;
+
+  /** Optional SuperAdmin per-workspace storage limit override in bytes */
+  @Prop({ type: Number, default: null })
+  storageLimitOverrideBytes: number | null;
 }
 
 export const WorkspaceSchema = SchemaFactory.createForClass(Workspace);

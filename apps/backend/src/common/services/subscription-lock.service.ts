@@ -1,7 +1,9 @@
 import {
   Injectable,
+  BadRequestException,
   ForbiddenException,
   NotFoundException,
+  PayloadTooLargeException,
   ServiceUnavailableException,
   Logger,
   Optional,
@@ -21,8 +23,35 @@ import {
   PlatformFeature,
   featureKeyToLegacyCamel,
 } from '../constants/platform-features.constant.js';
+import { resolveDefaultStorageLimitBytes } from '../../admin/billing/constants/subscription-plans.constant.js';
 
 export { PlatformFeature };
+
+export interface WorkspaceStorageSummary {
+  usedBytes: number;
+  reservedBytes: number;
+  limitBytes: number;
+  remainingBytes: number;
+  percentage: number;
+  plan: string;
+  planName: string;
+  isOverridden: boolean;
+}
+
+export interface StorageQuotaReservation {
+  reservedBytes: number;
+  limitBytes: number;
+  remainingBytes: number;
+  plan: string;
+  planName: string;
+}
+
+function formatBytesHuman(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 @Injectable()
 export class SubscriptionLockService {
@@ -196,6 +225,303 @@ export class SubscriptionLockService {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  private async execQuery<T>(query: any): Promise<T> {
+    return await (query && typeof query.exec === 'function' ? query.exec() : query);
+  }
+
+  /**
+   * Loads workspace and its active SubscriptionPlan, failing closed on missing or DB errors.
+   */
+  private async loadWorkspaceAndPlan(workspaceId: string): Promise<{
+    workspace: WorkspaceDocument;
+    planDoc: SubscriptionPlanDocument;
+    planId: string;
+    planName: string;
+    planDefaultLimitBytes: number;
+    limitBytes: number;
+    isOverridden: boolean;
+  }> {
+    const workspace = await this.execQuery<WorkspaceDocument | null>(
+      this.workspaceModel.findById(workspaceId),
+    );
+    if (!workspace) {
+      throw new NotFoundException(`Workspace '${workspaceId}' not found.`);
+    }
+    if (workspace.active === false) {
+      throw new ForbiddenException('Workspace account is inactive. Please contact support.');
+    }
+
+    if (!this.planModel) {
+      this.logger.error(
+        `[SubscriptionLock] SubscriptionPlan model unavailable; failing closed for storage quota.`,
+      );
+      throw new ServiceUnavailableException(
+        'Subscription entitlement verification is temporarily unavailable.',
+      );
+    }
+
+    const planId = (workspace.plan || 'free').toLowerCase();
+    let planDoc: SubscriptionPlanDocument | null = null;
+    try {
+      planDoc = await this.execQuery<SubscriptionPlanDocument | null>(
+        this.planModel.findOne({ planId }),
+      );
+    } catch (err: any) {
+      this.logger.error(
+        `[SubscriptionLock] DB lookup failed for plan '${planId}' (failing closed): ${err.message}`,
+      );
+      throw new ServiceUnavailableException(
+        'Unable to verify subscription plan entitlements. Please try again shortly.',
+      );
+    }
+
+    if (!planDoc) {
+      throw new ForbiddenException(
+        `Your workspace subscription plan (${planId}) could not be verified. Please contact support or update your plan.`,
+      );
+    }
+
+    const planName = planDoc.name || planId;
+    if (planDoc.isActive === false) {
+      throw new ForbiddenException(
+        `Your current subscription plan (${planName}) is no longer active. Please switch to an active plan.`,
+      );
+    }
+
+    const planDefaultLimitBytes =
+      typeof planDoc.storageLimitBytes === 'number' && Number.isFinite(planDoc.storageLimitBytes)
+        ? planDoc.storageLimitBytes
+        : resolveDefaultStorageLimitBytes(planId);
+
+    const override = workspace.storageLimitOverrideBytes;
+    const isOverridden =
+      override !== null && override !== undefined && typeof override === 'number' && Number.isFinite(override);
+    const limitBytes = isOverridden ? Math.max(0, Number(override)) : planDefaultLimitBytes;
+
+    return {
+      workspace,
+      planDoc,
+      planId,
+      planName,
+      planDefaultLimitBytes,
+      limitBytes,
+      isOverridden,
+    };
+  }
+
+  /**
+   * Returns current workspace storage usage, quota limit, percentage, and plan tier.
+   */
+  async getStorageSummary(workspaceId: string): Promise<WorkspaceStorageSummary> {
+    const { workspace, planId, planName, limitBytes, isOverridden } =
+      await this.loadWorkspaceAndPlan(workspaceId);
+
+    const usedBytes = Math.max(0, Number(workspace.storageUsedBytes ?? 0));
+    const reservedBytes = Math.max(0, Number(workspace.storageReservedBytes ?? 0));
+    const effectiveUsed = usedBytes + reservedBytes;
+    const remainingBytes = Math.max(0, limitBytes - effectiveUsed);
+    const percentage =
+      limitBytes > 0
+        ? Math.min(100, Math.round((effectiveUsed / limitBytes) * 10000) / 100)
+        : 100;
+
+    return {
+      usedBytes,
+      reservedBytes,
+      limitBytes,
+      remainingBytes,
+      percentage,
+      plan: planId,
+      planName,
+      isOverridden,
+    };
+  }
+
+  /**
+   * Atomically verifies quota and reserves `requestedBytes` on `storageReservedBytes`
+   * before uploading to R2, preventing concurrent over-quota race conditions.
+   * Throws structured 413 PayloadTooLargeException (or 403 ForbiddenException when limit is 0)
+   * when storage quota is exceeded.
+   */
+  async reserveStorageQuota(
+    workspaceId: string,
+    requestedBytes: number,
+  ): Promise<StorageQuotaReservation> {
+    if (!Number.isFinite(requestedBytes) || requestedBytes < 0) {
+      throw new BadRequestException('Requested storage size must be a non-negative number of bytes.');
+    }
+
+    const { planId, planName, planDefaultLimitBytes, limitBytes } =
+      await this.loadWorkspaceAndPlan(workspaceId);
+
+    const updated = await this.execQuery<WorkspaceDocument | null>(
+      this.workspaceModel.findOneAndUpdate(
+        {
+          _id: workspaceId,
+          active: { $ne: false },
+          $expr: {
+            $lte: [
+              {
+                $add: [
+                  { $ifNull: ['$storageUsedBytes', 0] },
+                  { $ifNull: ['$storageReservedBytes', 0] },
+                  requestedBytes,
+                ],
+              },
+              { $ifNull: ['$storageLimitOverrideBytes', planDefaultLimitBytes] },
+            ],
+          },
+        },
+        {
+          $inc: { storageReservedBytes: requestedBytes },
+        },
+        { new: true },
+      ),
+    );
+
+    if (!updated) {
+      const fresh = await this.execQuery<WorkspaceDocument | null>(
+        this.workspaceModel.findById(workspaceId),
+      );
+      if (!fresh) {
+        throw new NotFoundException(`Workspace '${workspaceId}' not found.`);
+      }
+      if (fresh.active === false) {
+        throw new ForbiddenException('Workspace account is inactive. Please contact support.');
+      }
+
+      const usedBytes = Math.max(0, Number(fresh.storageUsedBytes ?? 0));
+      const reservedBytes = Math.max(0, Number(fresh.storageReservedBytes ?? 0));
+      const effectiveLimit =
+        fresh.storageLimitOverrideBytes !== null &&
+        fresh.storageLimitOverrideBytes !== undefined &&
+        Number.isFinite(fresh.storageLimitOverrideBytes)
+          ? Math.max(0, Number(fresh.storageLimitOverrideBytes))
+          : limitBytes;
+      const remainingBytes = Math.max(0, effectiveLimit - (usedBytes + reservedBytes));
+
+      const errorPayload = {
+        error: 'STORAGE_QUOTA_EXCEEDED',
+        code: 'STORAGE_QUOTA_EXCEEDED',
+        message:
+          effectiveLimit <= 0
+            ? `Object storage is not enabled on your ${planName} plan. Please upgrade your subscription.`
+            : `Storage quota exceeded (${formatBytesHuman(usedBytes + reservedBytes)} used of ${formatBytesHuman(effectiveLimit)} on ${planName} plan; requested ${formatBytesHuman(requestedBytes)}, remaining ${formatBytesHuman(remainingBytes)}).`,
+        details: {
+          usedBytes,
+          reservedBytes,
+          requestedBytes,
+          limitBytes: effectiveLimit,
+          remainingBytes,
+          plan: planId,
+          planName,
+          upgradeRequired: true,
+        },
+      };
+
+      this.logger.warn(
+        `[SubscriptionLock] Storage quota exceeded for workspace ${workspaceId} (${planId}): used=${usedBytes}, reserved=${reservedBytes}, requested=${requestedBytes}, limit=${effectiveLimit}`,
+      );
+
+      if (effectiveLimit <= 0) {
+        throw new ForbiddenException({ statusCode: 403, ...errorPayload });
+      }
+      throw new PayloadTooLargeException({ statusCode: 413, ...errorPayload });
+    }
+
+    const usedAfter = Math.max(0, Number(updated.storageUsedBytes ?? 0));
+    const reservedAfter = Math.max(0, Number(updated.storageReservedBytes ?? 0));
+    const effectiveLimitAfter =
+      updated.storageLimitOverrideBytes !== null &&
+      updated.storageLimitOverrideBytes !== undefined &&
+      Number.isFinite(updated.storageLimitOverrideBytes)
+        ? Math.max(0, Number(updated.storageLimitOverrideBytes))
+        : limitBytes;
+
+    return {
+      reservedBytes: requestedBytes,
+      limitBytes: effectiveLimitAfter,
+      remainingBytes: Math.max(0, effectiveLimitAfter - (usedAfter + reservedAfter)),
+      plan: planId,
+      planName,
+    };
+  }
+
+  /**
+   * Commits previously reserved bytes into `storageUsedBytes` after upload succeeds.
+   */
+  async commitStorageReservation(workspaceId: string, bytes: number): Promise<void> {
+    if (!Number.isFinite(bytes) || bytes <= 0) return;
+
+    const updated = await this.execQuery<WorkspaceDocument | null>(
+      this.workspaceModel.findOneAndUpdate(
+        { _id: workspaceId, storageReservedBytes: { $gte: bytes } },
+        { $inc: { storageReservedBytes: -bytes, storageUsedBytes: bytes } },
+        { new: true },
+      ),
+    );
+
+    if (!updated) {
+      await this.execQuery(
+        this.workspaceModel.findByIdAndUpdate(
+          workspaceId,
+          { $set: { storageReservedBytes: 0 }, $inc: { storageUsedBytes: bytes } },
+          { new: true },
+        ),
+      );
+    }
+  }
+
+  /**
+   * Releases previously reserved bytes without committing (e.g., on upload failure).
+   */
+  async releaseStorageReservation(workspaceId: string, bytes: number): Promise<void> {
+    if (!Number.isFinite(bytes) || bytes <= 0) return;
+
+    const updated = await this.execQuery<WorkspaceDocument | null>(
+      this.workspaceModel.findOneAndUpdate(
+        { _id: workspaceId, storageReservedBytes: { $gte: bytes } },
+        { $inc: { storageReservedBytes: -bytes } },
+        { new: true },
+      ),
+    );
+
+    if (!updated) {
+      await this.execQuery(
+        this.workspaceModel.findByIdAndUpdate(
+          workspaceId,
+          { $set: { storageReservedBytes: 0 } },
+          { new: true },
+        ),
+      );
+    }
+  }
+
+  /**
+   * Atomically decrements committed `storageUsedBytes` on file deletion (never below 0).
+   */
+  async decrementStorageUsage(workspaceId: string, bytes: number): Promise<void> {
+    if (!Number.isFinite(bytes) || bytes <= 0) return;
+
+    const updated = await this.execQuery<WorkspaceDocument | null>(
+      this.workspaceModel.findOneAndUpdate(
+        { _id: workspaceId, storageUsedBytes: { $gte: bytes } },
+        { $inc: { storageUsedBytes: -bytes } },
+        { new: true },
+      ),
+    );
+
+    if (!updated) {
+      await this.execQuery(
+        this.workspaceModel.findByIdAndUpdate(
+          workspaceId,
+          { $set: { storageUsedBytes: 0 } },
+          { new: true },
+        ),
+      );
     }
   }
 }

@@ -37,11 +37,19 @@ export const envSchema = z.object({
   STRIPE_PUBLISHABLE_LEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   
-  // Object Storage
+  // Object Storage (Legacy Utho + Cloudflare R2)
   UTHO_ACCESS_KEY: z.string().optional(),
   UTHO_SECRET_KEY: z.string().optional(),
   UTHO_ENDPOINT: z.string().optional(),
   UTHO_BUCKET: z.string().optional(),
+
+  // Cloudflare R2 Object Storage
+  R2_ACCOUNT_ID: z.string().optional(),
+  R2_ACCESS_KEY_ID: z.string().optional(),
+  R2_SECRET_ACCESS_KEY: z.string().optional(),
+  R2_BUCKET: z.string().optional(),
+  R2_ENDPOINT: z.string().optional(),
+  R2_PUBLIC_URL: z.string().optional(),
   
   // Resend Email Service & Client URL
   RESEND_API_KEY: z.string().optional(),

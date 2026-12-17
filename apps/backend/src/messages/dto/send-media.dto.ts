@@ -20,4 +20,12 @@ export class SendMediaDto {
   @IsString()
   @IsOptional()
   filename?: string;
+
+  @IsString()
+  @IsOptional()
+  mediaKey?: string;
+
+  @IsString()
+  @IsOptional()
+  mimeType?: string;
 }

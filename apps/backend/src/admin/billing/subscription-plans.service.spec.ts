@@ -2,7 +2,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
 import { NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { SubscriptionPlansService, DEFAULT_SUBSCRIPTION_PLANS } from './subscription-plans.service.js';
-import { DEFAULT_SUBSCRIPTION_PLANS as CONSTANT_PLANS } from './constants/subscription-plans.constant.js';
+import {
+  DEFAULT_SUBSCRIPTION_PLANS as CONSTANT_PLANS,
+  PLAN_STORAGE_LIMITS_BYTES,
+} from './constants/subscription-plans.constant.js';
 import { SubscriptionPlan } from '../../database/schemas/subscription-plan.schema.js';
 
 describe('SubscriptionPlansService', () => {
@@ -247,6 +250,33 @@ describe('SubscriptionPlansService', () => {
       expect(mockPlan.entitlements.custom_crm_sync).toBe(true);
       expect(mockPlan.markModified).toHaveBeenCalledWith('currencyPricing');
       expect(mockPlan.markModified).toHaveBeenCalledWith('entitlements');
+    });
+
+    it('defines storageLimitBytes for Free/Starter/Growth/Pro/Enterprise and persists custom storageLimitBytes', async () => {
+      expect(PLAN_STORAGE_LIMITS_BYTES.free).toBe(100 * 1024 * 1024);
+      expect(PLAN_STORAGE_LIMITS_BYTES.starter).toBe(500 * 1024 * 1024);
+      expect(PLAN_STORAGE_LIMITS_BYTES.growth).toBe(2 * 1024 * 1024 * 1024);
+      expect(PLAN_STORAGE_LIMITS_BYTES.pro).toBe(10 * 1024 * 1024 * 1024);
+      expect(PLAN_STORAGE_LIMITS_BYTES.enterprise).toBe(25 * 1024 * 1024 * 1024);
+
+      const freePlan = CONSTANT_PLANS.find((p) => p.planId === 'free');
+      const growthPlan = CONSTANT_PLANS.find((p) => p.planId === 'growth');
+      const enterprisePlan = CONSTANT_PLANS.find((p) => p.planId === 'enterprise');
+      expect(freePlan?.storageLimitBytes).toBe(PLAN_STORAGE_LIMITS_BYTES.free);
+      expect(growthPlan?.storageLimitBytes).toBe(PLAN_STORAGE_LIMITS_BYTES.growth);
+      expect(enterprisePlan?.storageLimitBytes).toBe(PLAN_STORAGE_LIMITS_BYTES.enterprise);
+
+      planModel.findOne.mockResolvedValue(null);
+      planModel.create.mockImplementation((doc: any) => Promise.resolve(doc));
+
+      const created = await service.createPlan({
+        planId: 'pro',
+        name: 'Pro Tier',
+        aiMonthlyTokenLimit: 2_000_000,
+        storageLimitBytes: 15 * 1024 * 1024 * 1024,
+      });
+
+      expect(created.storageLimitBytes).toBe(15 * 1024 * 1024 * 1024);
     });
   });
 });

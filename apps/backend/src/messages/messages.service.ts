@@ -1,9 +1,18 @@
-import { Injectable, BadRequestException, ForbiddenException, NotFoundException, InternalServerErrorException, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+  UnauthorizedException,
+  InternalServerErrorException,
+  Optional,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { Readable } from 'node:stream';
 import { Workspace, WorkspaceDocument } from '../database/schemas/workspace.schema.js';
 import { Contact, ContactDocument } from '../database/schemas/contact.schema.js';
 import { Conversation, ConversationDocument } from '../database/schemas/conversation.schema.js';
@@ -25,6 +34,7 @@ import { decrypt } from '../lib/utils/encryption.js';
 import { SocketGateway } from '../socket/socket.gateway.js';
 import { env } from '@notifyiq/config';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
+import { R2StorageService } from '../storage/r2-storage.service.js';
 
 export interface SendMessageDto {
   to: string; // Recipient phone number in E.164 format (e.g., "+919876543210")
@@ -37,6 +47,8 @@ export interface SendMediaDto {
   mediaUrl: string;
   caption?: string;
   filename?: string;
+  mediaKey?: string;
+  mimeType?: string;
 }
 
 export interface SendTemplateDto {
@@ -99,6 +111,7 @@ export class MessagesService {
     @Optional() @InjectModel(WhatsappFlow.name) private readonly whatsappFlowModel?: Model<WhatsappFlowDocument>,
     @Optional() @InjectModel(WhatsappFlowDispatch.name) private readonly whatsappFlowDispatchModel?: Model<WhatsappFlowDispatchDocument>,
     @Optional() @InjectModel(WhatsappFlowSubmission.name) private readonly whatsappFlowSubmissionModel?: Model<WhatsappFlowSubmissionDocument>,
+    @Optional() private readonly r2StorageService?: R2StorageService,
   ) { }
 
   /**
@@ -270,101 +283,101 @@ export class MessagesService {
 
     let waMessageId = '';
 
-    // if (!isMock) {
-    try {
-      console.log(`[MessagesService] Sending outbound message to Meta Cloud API for phone: ${phone} via PhoneID: ${phoneNumberId}`);
-      const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
+    if (!isMock) {
+      try {
+        console.log(`[MessagesService] Sending outbound message to Meta Cloud API for phone: ${phone} via PhoneID: ${phoneNumberId}`);
+        const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
 
-      const response = await this.metaFetch(metaUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${decryptedToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          recipient_type: 'individual',
-          to: phone.replace('+', ''),
-          type: 'text',
-          text: {
-            body: dto.body,
+        const response = await this.metaFetch(metaUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${decryptedToken}`,
+            'Content-Type': 'application/json',
           },
-        }),
-      });
-
-      const data = await response.json() as any;
-
-      if (!response.ok || !data.messages?.[0]?.id) {
-        const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
-        console.error('[MessagesService] Meta Cloud API outbound transmission failed:', data);
-
-        const isTransient =
-          response.status === 429 ||
-          response.status >= 500 ||
-          data.error?.code === 131056 ||
-          data.error?.code === 130429;
-
-        if (isTransient) {
-          console.warn('[MessagesService] Transient Meta error encountered. Scheduling background retry...');
-          const pendingMsg = await this.messageModel.create({
-            workspaceId,
-            conversationId: conversation._id.toString(),
-            waMessageId: `wamid.retry_${crypto.randomBytes(8).toString('hex')}`,
-            direction: 'outbound',
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            recipient_type: 'individual',
+            to: phone.replace('+', ''),
             type: 'text',
-            status: 'pending',
-            body: dto.body,
-          });
-
-          const errorLog = await this.errorRetryLogModel.create({
-            workspaceId,
-            messageId: pendingMsg._id.toString(),
-            payload: {
-              phoneNumberId,
-              to: phone,
-              type: 'text',
+            text: {
               body: dto.body,
             },
-            attemptCount: 1,
-            maxAttempts: 4,
-            status: 'pending',
-            nextRetryAt: new Date(Date.now() + 60000),
-            lastError: errMsg,
-            errorTrace: data,
-          });
+          }),
+        });
 
-          await this.queueService.addJob(
-            QueueName.ERROR_RETRY,
-            'retry-failed-meta-call',
-            { errorRetryLogId: errorLog._id.toString() },
-            undefined,
-            { delay: 60000 },
-          );
+        const data = await response.json() as any;
 
-          this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
-            message: pendingMsg,
-            contact,
-            conversation,
-          });
+        if (!response.ok || !data.messages?.[0]?.id) {
+          const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
+          console.error('[MessagesService] Meta Cloud API outbound transmission failed:', data);
 
-          return pendingMsg;
+          const isTransient =
+            response.status === 429 ||
+            response.status >= 500 ||
+            data.error?.code === 131056 ||
+            data.error?.code === 130429;
+
+          if (isTransient) {
+            console.warn('[MessagesService] Transient Meta error encountered. Scheduling background retry...');
+            const pendingMsg = await this.messageModel.create({
+              workspaceId,
+              conversationId: conversation._id.toString(),
+              waMessageId: `wamid.retry_${crypto.randomBytes(8).toString('hex')}`,
+              direction: 'outbound',
+              type: 'text',
+              status: 'pending',
+              body: dto.body,
+            });
+
+            const errorLog = await this.errorRetryLogModel.create({
+              workspaceId,
+              messageId: pendingMsg._id.toString(),
+              payload: {
+                phoneNumberId,
+                to: phone,
+                type: 'text',
+                body: dto.body,
+              },
+              attemptCount: 1,
+              maxAttempts: 4,
+              status: 'pending',
+              nextRetryAt: new Date(Date.now() + 60000),
+              lastError: errMsg,
+              errorTrace: data,
+            });
+
+            await this.queueService.addJob(
+              QueueName.ERROR_RETRY,
+              'retry-failed-meta-call',
+              { errorRetryLogId: errorLog._id.toString() },
+              undefined,
+              { delay: 60000 },
+            );
+
+            this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+              message: pendingMsg,
+              contact,
+              conversation,
+            });
+
+            return pendingMsg;
+          }
+
+          throw new BadRequestException(errMsg);
         }
 
-        throw new BadRequestException(errMsg);
+        waMessageId = data.messages[0].id;
+      } catch (err: any) {
+        if (err instanceof BadRequestException) {
+          throw err;
+        }
+        console.error('[MessagesService] Outbound dispatch error:', err);
+        throw new BadRequestException(err instanceof Error ? err.message : 'Meta dispatch failed');
       }
-
-      waMessageId = data.messages[0].id;
-    } catch (err: any) {
-      if (err instanceof BadRequestException) {
-        throw err;
-      }
-      console.error('[MessagesService] Outbound dispatch error:', err);
-      throw new BadRequestException(err instanceof Error ? err.message : 'Meta dispatch failed');
+    } else {
+      waMessageId = `wamid.mock_outbound_${crypto.randomBytes(16).toString('hex')}`;
+      console.log(`[MessagesService] Mock Mode. Simulated message dispatch. ID: ${waMessageId}`);
     }
-    // } else {
-    //   waMessageId = `wamid.mock_outbound_${crypto.randomBytes(16).toString('hex')}`;
-    //   console.log(`[MessagesService] Mock Mode. Simulated message dispatch. ID: ${waMessageId}`);
-    // }
 
     const messageRecord = await this.messageModel.create({
       workspaceId,
@@ -385,27 +398,192 @@ export class MessagesService {
     return messageRecord;
   }
 
-  /**
-   * Uploads media as a stream directly to Meta WhatsApp Cloud API /media endpoint.
-   * Utilizes fs.openAsBlob to stream file chunks directly from the disk descriptor
-   * without buffering the binary file in Node.js process heap memory.
-   */
-  async uploadMediaStreamToMeta(
+  private safeWorkspacePrefix(workspaceId: string): string {
+    return `workspaces/${String(workspaceId || '').replace(/[^a-zA-Z0-9_-]/g, '_')}/`;
+  }
+
+  private assertWorkspaceScopedMediaKey(workspaceId: string, key: string): string {
+    const cleanKey = this.r2StorageService
+      ? this.r2StorageService.validateKey(key)
+      : String(key || '').trim().replace(/^\/+/, '');
+    const expectedPrefix = this.safeWorkspacePrefix(workspaceId);
+    if (!cleanKey.startsWith(expectedPrefix)) {
+      throw new ForbiddenException('Access denied to storage key outside your workspace.');
+    }
+    return cleanKey;
+  }
+
+  private extractKeyFromMediaUrl(mediaUrl?: string | null): string | null {
+    if (!mediaUrl) return null;
+    try {
+      const parsed = new URL(mediaUrl, 'http://localhost');
+      const keyParam = parsed.searchParams.get('key');
+      if (keyParam) return keyParam;
+    } catch {
+      // Ignore URL parse error and check regex
+    }
+    return null;
+  }
+
+  private inferMimeTypeFromExtension(filenameOrExt: string): string {
+    const ext = path.extname(filenameOrExt || '').toLowerCase() || `.${filenameOrExt.toLowerCase().replace(/^\./, '')}`;
+    if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+    if (ext === '.png') return 'image/png';
+    if (ext === '.webp') return 'image/webp';
+    if (ext === '.mp4') return 'video/mp4';
+    if (ext === '.3gp' || ext === '.3gpp') return 'video/3gpp';
+    if (ext === '.mp3') return 'audio/mpeg';
+    if (ext === '.ogg') return 'audio/ogg';
+    if (ext === '.aac') return 'audio/aac';
+    if (ext === '.wav') return 'audio/wav';
+    if (ext === '.pdf') return 'application/pdf';
+    if (ext === '.txt') return 'text/plain';
+    if (ext === '.csv') return 'text/csv';
+    return 'application/octet-stream';
+  }
+
+  private inferExtensionFromMime(mimeType: string): string {
+    const m = (mimeType || '').toLowerCase();
+    if (m.includes('jpeg') || m.includes('jpg')) return '.jpg';
+    if (m.includes('png')) return '.png';
+    if (m.includes('webp')) return '.webp';
+    if (m.includes('ogg')) return '.ogg';
+    if (m.includes('mp4')) return '.mp4';
+    if (m.includes('mpeg') || m.includes('mp3')) return '.mp3';
+    if (m.includes('aac')) return '.aac';
+    if (m.includes('wav')) return '.wav';
+    if (m.includes('pdf')) return '.pdf';
+    if (m.includes('csv')) return '.csv';
+    if (m.includes('text/plain')) return '.txt';
+    return '.bin';
+  }
+
+  generateSignedMediaToken(
     workspaceId: string,
-    filePath: string,
+    mediaId: string,
+    key?: string | null,
+    expiresInSeconds = 3600,
+  ): { exp: number; sig: string; url: string } {
+    const exp = Date.now() + expiresInSeconds * 1000;
+    const payload = `${workspaceId}:${mediaId}:${key || ''}:${exp}`;
+    const sig = crypto.createHmac('sha256', env.JWT_SECRET).update(payload).digest('hex');
+    const qs = new URLSearchParams({
+      ws: workspaceId,
+      exp: String(exp),
+      sig,
+      ...(key ? { key } : {}),
+    });
+    return {
+      exp,
+      sig,
+      url: `/api/messages/media/signed/${encodeURIComponent(mediaId)}?${qs.toString()}`,
+    };
+  }
+
+  verifySignedMediaToken(params: {
+    workspaceId?: string;
+    mediaId: string;
+    key?: string;
+    exp?: string;
+    sig?: string;
+  }): { workspaceId: string; key?: string } {
+    const { workspaceId, mediaId, key, exp, sig } = params;
+    if (!workspaceId || !exp || !sig) {
+      throw new UnauthorizedException('Missing signed media parameters.');
+    }
+    const expMs = Number(exp);
+    if (!Number.isFinite(expMs) || Date.now() > expMs) {
+      throw new UnauthorizedException('Signed media URL has expired.');
+    }
+    const payload = `${workspaceId}:${mediaId}:${key || ''}:${expMs}`;
+    const expectedSig = crypto.createHmac('sha256', env.JWT_SECRET).update(payload).digest('hex');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      throw new UnauthorizedException('Invalid signed media signature.');
+    }
+    return {
+      workspaceId,
+      key: key ? this.assertWorkspaceScopedMediaKey(workspaceId, key) : undefined,
+    };
+  }
+
+  /**
+   * Uploads media buffer to Cloudflare R2 (with atomic workspace storage quota reservation)
+   * and streams to Meta Cloud API /media when configured — zero local disk usage.
+   */
+  async uploadMediaBuffer(
+    workspaceId: string,
+    fileBuffer: Buffer,
     filename: string,
     mimeType: string,
-    fileSize?: number,
-  ): Promise<{ mediaId?: string; url: string; metaUrl?: string }> {
+  ): Promise<{
+    mediaId: string;
+    key: string | null;
+    url: string;
+    signedUrl: string;
+    metaUrl?: string;
+    filename: string;
+    mimeType: string;
+    size: number;
+    storageProvider: 'r2' | 'mock';
+  }> {
+    if (!fileBuffer || fileBuffer.length === 0) {
+      throw new BadRequestException('Uploaded media file cannot be empty.');
+    }
+
     const workspace = await this.workspaceModel.findById(workspaceId);
     if (!workspace) {
       throw new NotFoundException('Workspace not found');
     }
 
+    const sizeBytes = fileBuffer.length;
+    const safeFilename = path.basename(filename || 'attachment');
+    const resolvedMime = (mimeType || this.inferMimeTypeFromExtension(safeFilename)).toLowerCase();
+
+    // 1. Atomic storage quota reservation prior to R2 upload
+    let reserved = false;
+    if (this.subscriptionLockService && typeof this.subscriptionLockService.reserveStorageQuota === 'function') {
+      await this.subscriptionLockService.reserveStorageQuota(workspaceId, sizeBytes);
+      reserved = true;
+    }
+
+    let mediaKey: string | null = null;
+    let storageProvider: 'r2' | 'mock' = 'mock';
+
+    try {
+      if (this.r2StorageService) {
+        mediaKey = this.r2StorageService.buildObjectKey(workspaceId, 'media', safeFilename);
+        const uploadRes = await this.r2StorageService.uploadObject({
+          key: mediaKey,
+          body: fileBuffer,
+          contentType: resolvedMime,
+          contentLength: sizeBytes,
+          metadata: {
+            workspaceId,
+            originalFilename: safeFilename,
+          },
+        });
+        storageProvider = uploadRes.provider;
+      }
+
+      if (reserved && this.subscriptionLockService && typeof this.subscriptionLockService.commitStorageReservation === 'function') {
+        await this.subscriptionLockService.commitStorageReservation(workspaceId, sizeBytes);
+      }
+    } catch (err) {
+      if (mediaKey && this.r2StorageService) {
+        await this.r2StorageService.deleteObject(mediaKey).catch(() => {});
+      }
+      if (reserved && this.subscriptionLockService && typeof this.subscriptionLockService.releaseStorageReservation === 'function') {
+        await this.subscriptionLockService.releaseStorageReservation(workspaceId, sizeBytes).catch(() => {});
+      }
+      throw err;
+    }
+
+    // 2. Upload to Meta WhatsApp Cloud API /media from memory buffer (no disk temp file)
     const waba = workspace.waba;
     const isMock = process.env.MOCK_SERVICES === 'true';
 
-    // Prioritize active env token so expired DB tokens never cause permission errors
     let decryptedToken = env.META_ACCESS_TOKEN;
     if (!decryptedToken && waba?.accessToken) {
       try {
@@ -417,18 +595,19 @@ export class MessagesService {
 
     const phoneNumberId = await this.resolveRealPhoneNumberId(workspace, decryptedToken);
 
-    // Try direct Meta Cloud Media streaming upload
+    let mediaId = `r2_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    if (isMock) {
+      mediaId = `mock_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    }
+    let metaUrl: string | undefined;
+
     if (!isMock && decryptedToken && phoneNumberId) {
       try {
-        console.log(`[MessagesService] Streaming media directly to Meta Cloud API for PhoneID: ${phoneNumberId} (${mimeType}, file: ${filePath})...`);
-
-        // Node.js fs.openAsBlob streams file chunks directly from disk to network without process RAM buffering
-        const streamBlob = await fs.openAsBlob(filePath, { type: mimeType });
-
+        const blob = new Blob([new Uint8Array(fileBuffer)], { type: resolvedMime });
         const form = new FormData();
         form.append('messaging_product', 'whatsapp');
-        form.append('file', streamBlob, filename);
-        form.append('type', mimeType);
+        form.append('file', blob, safeFilename);
+        form.append('type', resolvedMime);
 
         const response = await this.metaFetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/media`, {
           method: 'POST',
@@ -440,28 +619,7 @@ export class MessagesService {
 
         const data = (await response.json()) as any;
         if (response.ok && data?.id) {
-          const mediaId = data.id as string;
-          console.log(`[MessagesService] Successfully uploaded to Meta Cloud API via stream. Media ID: ${mediaId}`);
-
-          // Zero-copy move to persistent uploads cache
-          try {
-            const uploadDir = path.resolve(process.cwd(), 'uploads');
-            if (!fs.existsSync(uploadDir)) {
-              fs.mkdirSync(uploadDir, { recursive: true });
-            }
-            const ext = path.extname(filename).toLowerCase() || '.bin';
-            const cachePath = path.join(uploadDir, `meta_${mediaId}${ext}`);
-            try {
-              await fs.promises.rename(filePath, cachePath);
-            } catch {
-              await fs.promises.copyFile(filePath, cachePath);
-              await fs.promises.unlink(filePath).catch(() => { });
-            }
-          } catch (cacheErr: any) {
-            console.warn('[MessagesService] Could not move streamed media to persistent cache:', cacheErr.message);
-          }
-
-          let metaUrl: string | undefined;
+          mediaId = data.id as string;
           try {
             const detailRes = await this.metaFetch(`https://graph.facebook.com/v20.0/${mediaId}`, {
               headers: { Authorization: `Bearer ${decryptedToken}` },
@@ -470,69 +628,311 @@ export class MessagesService {
             if (detailData?.url) {
               metaUrl = detailData.url;
             }
-          } catch (err: any) {
-            console.warn('[MessagesService] Could not retrieve Meta direct media URL details:', err.message);
+          } catch {
+            // Non-fatal
           }
-
-          return {
-            mediaId,
-            url: `/api/messages/media/${mediaId}`,
-            metaUrl,
-          };
-        } else {
-          console.warn('[MessagesService] Meta /media direct stream upload returned non-OK, activating local storage fallback:', data);
         }
       } catch (err: any) {
-        console.warn('[MessagesService] Direct Meta media stream upload error, activating local storage fallback:', err.message);
+        console.warn('[MessagesService] Meta /media upload failed; media safely persisted in R2:', err?.message);
       }
     }
 
-    // Resilient Fallback: Move streamed file to uploads dir and serve statically (zero-copy rename)
-    const uploadDir = path.resolve(process.cwd(), 'uploads');
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
+    const keyQuery = mediaKey ? `?key=${encodeURIComponent(mediaKey)}` : '';
+    const proxyUrl = `/api/messages/media/${encodeURIComponent(mediaId)}${keyQuery}`;
+
+    let signedUrl = this.generateSignedMediaToken(workspaceId, mediaId, mediaKey, 3600).url;
+    if (mediaKey && this.r2StorageService && !this.r2StorageService.isMockMode()) {
+      try {
+        const r2Signed = await this.r2StorageService.getSignedDownloadUrl(mediaKey, {
+          expiresInSeconds: 3600,
+          downloadFilename: safeFilename,
+          contentType: resolvedMime,
+          inline: true,
+        });
+        if (r2Signed.url) {
+          signedUrl = r2Signed.url;
+        }
+      } catch {
+        // Fallback to HMAC-signed proxy URL
+      }
     }
-
-    const ext = path.extname(filename).toLowerCase() || '.bin';
-    const safeBase = path.basename(filename, ext).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
-    const savedName = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}_${safeBase}${ext}`;
-    const targetPath = path.join(uploadDir, savedName);
-
-    try {
-      await fs.promises.rename(filePath, targetPath);
-    } catch {
-      await fs.promises.copyFile(filePath, targetPath);
-      await fs.promises.unlink(filePath).catch(() => { });
-    }
-
-    console.log(`[MessagesService] Media saved locally (stream fallback): ${targetPath}`);
 
     return {
-      mediaId: `mock_${Date.now()}`,
-      url: `/api/messages/media/file/${savedName}`,
+      mediaId,
+      key: mediaKey,
+      url: proxyUrl,
+      signedUrl,
+      metaUrl,
+      filename: safeFilename,
+      mimeType: resolvedMime,
+      size: sizeBytes,
+      storageProvider,
     };
   }
 
   /**
-   * Uploads binary media directly to Meta WhatsApp Cloud API /media endpoint.
-   * Auto-resolves phone number ID if WABA ID is given, prioritizes active Meta token,
-   * and falls back cleanly to local file storage if Meta direct upload encounters errors.
+   * Compatibility wrapper for stream-based callers: reads file once, uploads to R2 + Meta, and removes temp file.
+   */
+  async uploadMediaStreamToMeta(
+    workspaceId: string,
+    filePath: string,
+    filename: string,
+    mimeType: string,
+    _fileSize?: number,
+  ): Promise<{ mediaId?: string; key?: string | null; url: string; signedUrl?: string; metaUrl?: string }> {
+    const fileBuffer = await fs.promises.readFile(filePath);
+    try {
+      return await this.uploadMediaBuffer(workspaceId, fileBuffer, filename, mimeType);
+    } finally {
+      await fs.promises.unlink(filePath).catch(() => {});
+    }
+  }
+
+  /**
+   * Uploads binary media directly to Cloudflare R2 and Meta WhatsApp Cloud API /media endpoint.
    */
   async uploadMediaToMeta(
     workspaceId: string,
     fileBuffer: Buffer,
     filename: string,
     mimeType: string,
-  ): Promise<{ mediaId?: string; url: string; metaUrl?: string }> {
-    const uploadDir = path.resolve(process.cwd(), 'uploads', 'tmp');
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
-    const ext = path.extname(filename).toLowerCase() || '.bin';
-    const tmpPath = path.join(uploadDir, `buf_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`);
-    await fs.promises.writeFile(tmpPath, fileBuffer);
+  ): Promise<{ mediaId?: string; key?: string | null; url: string; signedUrl?: string; metaUrl?: string }> {
+    return this.uploadMediaBuffer(workspaceId, fileBuffer, filename, mimeType);
+  }
 
-    return this.uploadMediaStreamToMeta(workspaceId, tmpPath, filename, mimeType, fileBuffer.length);
+  /**
+   * Returns a presigned R2 URL (or HMAC-signed proxy URL) for workspace media.
+   */
+  async getMediaSignedUrl(
+    workspaceId: string,
+    mediaId: string,
+    explicitKey?: string,
+    expiresInSeconds = 900,
+  ): Promise<{ url: string; expiresInSeconds: number; key: string | null; provider: 'r2' | 'signed_proxy' }> {
+    let resolvedKey: string | null = explicitKey
+      ? this.assertWorkspaceScopedMediaKey(workspaceId, explicitKey)
+      : null;
+
+    if (!resolvedKey) {
+      const escapedId = mediaId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const msg = await this.messageModel
+        .findOne({
+          workspaceId,
+          $or: [{ mediaUrl: { $regex: escapedId } }, { mediaKey: { $regex: escapedId } }],
+        })
+        .select('mediaKey mediaFilename mediaMimeType')
+        .lean();
+      if (msg?.mediaKey) {
+        resolvedKey = this.assertWorkspaceScopedMediaKey(workspaceId, msg.mediaKey);
+      }
+    }
+
+    if (resolvedKey && this.r2StorageService && !this.r2StorageService.isMockMode()) {
+      const signed = await this.r2StorageService.getSignedDownloadUrl(resolvedKey, {
+        expiresInSeconds,
+        inline: true,
+      });
+      if (signed.url) {
+        return {
+          url: signed.url,
+          expiresInSeconds: signed.expiresInSeconds,
+          key: resolvedKey,
+          provider: 'r2',
+        };
+      }
+    }
+
+    const tokenUrl = this.generateSignedMediaToken(workspaceId, mediaId, resolvedKey, expiresInSeconds);
+    return {
+      url: tokenUrl.url,
+      expiresInSeconds,
+      key: resolvedKey,
+      provider: 'signed_proxy',
+    };
+  }
+
+  /**
+   * Streams workspace-scoped media from Cloudflare R2 (or caches Meta inbound media to R2 on first fetch).
+   */
+  async getMediaDownloadStream(
+    workspaceId: string,
+    mediaId: string,
+    explicitKey?: string,
+  ): Promise<{ stream: Readable; contentType: string; contentLength?: number }> {
+    const isMock = process.env.MOCK_SERVICES === 'true';
+
+    // 1. Direct workspace-scoped R2 key lookup
+    if (explicitKey && this.r2StorageService) {
+      const safeKey = this.assertWorkspaceScopedMediaKey(workspaceId, explicitKey);
+      const res = await this.r2StorageService.getObjectStream(safeKey);
+      return {
+        stream: res.stream,
+        contentType: res.contentType,
+        contentLength: res.contentLength,
+      };
+    }
+
+    // 2. Database message mediaKey lookup scoped strictly to workspaceId
+    const escapedId = mediaId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const messageDoc = await this.messageModel
+      .findOne({
+        workspaceId,
+        $or: [{ mediaUrl: { $regex: escapedId } }, { mediaKey: { $regex: escapedId } }],
+      })
+      .select('mediaKey mediaMimeType')
+      .lean();
+
+    if (messageDoc?.mediaKey && this.r2StorageService) {
+      const safeKey = this.assertWorkspaceScopedMediaKey(workspaceId, messageDoc.mediaKey);
+      try {
+        const res = await this.r2StorageService.getObjectStream(safeKey);
+        return {
+          stream: res.stream,
+          contentType: res.contentType || messageDoc.mediaMimeType || 'application/octet-stream',
+          contentLength: res.contentLength,
+        };
+      } catch {
+        // Fall through to Meta/mock fallback if object missing
+      }
+    }
+
+    // 3. Mock mode SVG preview
+    if (isMock || mediaId.startsWith('mock_')) {
+      const svg = `
+        <svg xmlns="http://www.w3.org/2000/svg" width="400" height="240" viewBox="0 0 400 240">
+          <rect width="100%" height="100%" fill="#0f172a" rx="8"/>
+          <circle cx="200" cy="100" r="36" fill="#22c55e" opacity="0.2"/>
+          <path d="M190 90 L210 100 L190 110 Z" fill="#22c55e"/>
+          <text x="200" y="165" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="14" font-weight="600" text-anchor="middle">
+            Meta Cloud Media Preview
+          </text>
+          <text x="200" y="190" fill="#94a3b8" font-family="monospace" font-size="11" text-anchor="middle">
+            ID: ${mediaId.slice(0, 24)}
+          </text>
+        </svg>
+      `;
+      const buf = Buffer.from(svg, 'utf8');
+      return {
+        stream: Readable.from(buf),
+        contentType: 'image/svg+xml',
+        contentLength: buf.length,
+      };
+    }
+
+    // 4. Fetch from Meta Graph API using workspace WABA token (or env token) and cache into R2
+    const workspace = await this.workspaceModel.findById(workspaceId);
+    let token = env.META_ACCESS_TOKEN;
+    if (workspace?.waba?.accessToken) {
+      try {
+        token = decrypt(workspace.waba.accessToken) || env.META_ACCESS_TOKEN;
+      } catch {
+        token = env.META_ACCESS_TOKEN;
+      }
+    }
+    if (!token) {
+      throw new NotFoundException('Media proxy unavailable: Meta access token not configured');
+    }
+
+    const metaRes = await this.metaFetch(`https://graph.facebook.com/v20.0/${mediaId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = (await metaRes.json()) as any;
+    if (!data?.url) {
+      throw new NotFoundException('Media not found on Meta Cloud servers');
+    }
+
+    const streamRes = await this.metaFetch(data.url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const contentType = streamRes.headers.get('content-type') || data.mime_type || 'application/octet-stream';
+    const buffer = Buffer.from(await streamRes.arrayBuffer());
+
+    // Cache into R2 + track quota when available
+    if (this.r2StorageService && buffer.length > 0) {
+      try {
+        const ext = this.inferExtensionFromMime(contentType);
+        const cacheKey = this.r2StorageService.buildObjectKey(workspaceId, 'media', `meta_${mediaId}${ext}`, `meta_${mediaId}`);
+        let reserved = false;
+        if (this.subscriptionLockService && typeof this.subscriptionLockService.reserveStorageQuota === 'function') {
+          await this.subscriptionLockService.reserveStorageQuota(workspaceId, buffer.length);
+          reserved = true;
+        }
+        try {
+          const uploadRes = await this.r2StorageService.uploadObject({
+            key: cacheKey,
+            body: buffer,
+            contentType,
+            contentLength: buffer.length,
+            metadata: { workspaceId, metaMediaId: mediaId },
+          });
+          if (reserved && this.subscriptionLockService && typeof this.subscriptionLockService.commitStorageReservation === 'function') {
+            await this.subscriptionLockService.commitStorageReservation(workspaceId, buffer.length);
+          }
+          await this.messageModel.updateMany(
+            { workspaceId, mediaUrl: { $regex: escapedId } },
+            {
+              $set: {
+                mediaKey: cacheKey,
+                mediaMimeType: contentType,
+                mediaSizeBytes: buffer.length,
+                mediaStorageProvider: uploadRes.provider,
+              },
+            },
+          );
+        } catch (err) {
+          if (reserved && this.subscriptionLockService && typeof this.subscriptionLockService.releaseStorageReservation === 'function') {
+            await this.subscriptionLockService.releaseStorageReservation(workspaceId, buffer.length).catch(() => {});
+          }
+          throw err;
+        }
+      } catch (cacheErr: any) {
+        console.warn('[MessagesService] Could not cache inbound Meta media to R2:', cacheErr?.message);
+      }
+    }
+
+    return {
+      stream: Readable.from(buffer),
+      contentType,
+      contentLength: buffer.length,
+    };
+  }
+
+  /**
+   * Deletes a media object from R2 and decrements workspace storageUsedBytes.
+   */
+  async deleteMediaByKey(
+    workspaceId: string,
+    key: string,
+  ): Promise<{ deleted: boolean; key: string; releasedBytes: number }> {
+    const safeKey = this.assertWorkspaceScopedMediaKey(workspaceId, key);
+    const matchingMsgs = await this.messageModel
+      .find({ workspaceId, mediaKey: safeKey })
+      .select('mediaSizeBytes')
+      .lean();
+
+    const sizeBytes = matchingMsgs.reduce(
+      (max, m: any) => Math.max(max, Number(m?.mediaSizeBytes ?? 0)),
+      0,
+    );
+
+    if (this.r2StorageService) {
+      await this.r2StorageService.deleteObject(safeKey);
+    }
+
+    if (
+      sizeBytes > 0 &&
+      this.subscriptionLockService &&
+      typeof this.subscriptionLockService.decrementStorageUsage === 'function'
+    ) {
+      await this.subscriptionLockService.decrementStorageUsage(workspaceId, sizeBytes);
+    }
+
+    await this.messageModel.updateMany(
+      { workspaceId, mediaKey: safeKey },
+      { $set: { mediaKey: null, mediaSizeBytes: 0 } },
+    );
+
+    return { deleted: true, key: safeKey, releasedBytes: sizeBytes };
   }
 
   async sendMediaMessage(workspaceId: string, dto: SendMediaDto): Promise<MessageDocument> {
@@ -546,6 +946,8 @@ export class MessagesService {
     } = await this.prepareOutboundContext(workspaceId, dto.to, false);
 
     let waMessageId = '';
+    const rawKey = dto.mediaKey || this.extractKeyFromMediaUrl(dto.mediaUrl);
+    const resolvedMediaKey = rawKey ? this.assertWorkspaceScopedMediaKey(workspaceId, rawKey) : null;
 
     if (!isMock) {
       try {
@@ -556,46 +958,39 @@ export class MessagesService {
 
         // 1. Extract Meta media ID from /api/messages/media/:id or direct ID
         const metaMediaMatch = dto.mediaUrl.match(/\/api\/messages\/media\/([a-zA-Z0-9_-]+)/);
-        if (metaMediaMatch && metaMediaMatch[1] && !metaMediaMatch[1].startsWith('mock_')) {
+        if (
+          metaMediaMatch &&
+          metaMediaMatch[1] &&
+          !metaMediaMatch[1].startsWith('mock_') &&
+          !metaMediaMatch[1].startsWith('r2_')
+        ) {
           mediaPayload.id = metaMediaMatch[1];
         } else if (/^\d+$/.test(dto.mediaUrl)) {
           mediaPayload.id = dto.mediaUrl;
-        } else if (dto.mediaUrl.startsWith('/api/messages/media/file/')) {
-          // Local fallback file: Attempt direct Meta upload or send as link
-          const filename = path.basename(dto.mediaUrl);
-          const localPath = path.resolve(process.cwd(), 'uploads', filename);
-          if (fs.existsSync(localPath)) {
-            try {
-              const ext = path.extname(filename).toLowerCase();
-              let mimeType = 'application/octet-stream';
-              if (['.jpg', '.jpeg'].includes(ext)) mimeType = 'image/jpeg';
-              else if (ext === '.png') mimeType = 'image/png';
-              else if (ext === '.webp') mimeType = 'image/webp';
-              else if (ext === '.mp4') mimeType = 'video/mp4';
-              else if (['.mp3', '.mpeg'].includes(ext)) mimeType = 'audio/mpeg';
-              else if (ext === '.pdf') mimeType = 'application/pdf';
+        } else if (resolvedMediaKey && this.r2StorageService) {
+          // Upload from R2 object buffer directly to Meta /media (no local disk)
+          try {
+            const r2Obj = await this.r2StorageService.getObjectBuffer(resolvedMediaKey);
+            const mimeType = dto.mimeType || r2Obj.contentType || this.inferMimeTypeFromExtension(dto.filename || resolvedMediaKey);
+            const blob = new Blob([new Uint8Array(r2Obj.buffer)], { type: mimeType });
+            const form = new FormData();
+            form.append('messaging_product', 'whatsapp');
+            form.append('file', blob, dto.filename || path.basename(resolvedMediaKey));
+            form.append('type', mimeType);
 
-              const streamBlob = await fs.openAsBlob(localPath, { type: mimeType });
-              const form = new FormData();
-              form.append('messaging_product', 'whatsapp');
-              form.append('file', streamBlob, dto.filename || filename);
-              form.append('type', mimeType);
-
-              const uploadRes = await this.metaFetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/media`, {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${decryptedToken}` },
-                body: form,
-              });
-              const uploadData = (await uploadRes.json()) as any;
-              if (uploadRes.ok && uploadData?.id) {
-                mediaPayload.id = uploadData.id;
-              } else {
-                mediaPayload.link = dto.mediaUrl;
-              }
-            } catch {
-              mediaPayload.link = dto.mediaUrl;
+            const uploadRes = await this.metaFetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/media`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${decryptedToken}` },
+              body: form,
+            });
+            const uploadData = (await uploadRes.json()) as any;
+            if (uploadRes.ok && uploadData?.id) {
+              mediaPayload.id = uploadData.id;
+            } else {
+              const signed = await this.r2StorageService.getSignedDownloadUrl(resolvedMediaKey, { expiresInSeconds: 3600 });
+              mediaPayload.link = signed.url || dto.mediaUrl;
             }
-          } else {
+          } catch {
             mediaPayload.link = dto.mediaUrl;
           }
         } else {
@@ -655,6 +1050,12 @@ export class MessagesService {
       status: 'sent',
       body: dto.caption || dto.filename || `[${dto.type.toUpperCase()}]`,
       mediaUrl: dto.mediaUrl,
+      mediaKey: resolvedMediaKey,
+      mediaMimeType: dto.mimeType || null,
+      mediaFilename: dto.filename || null,
+      mediaStorageProvider: resolvedMediaKey
+        ? (this.r2StorageService?.isMockMode() ? 'mock' : 'r2')
+        : 'external',
     });
 
     this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
@@ -1130,7 +1531,7 @@ export class MessagesService {
       throw new NotFoundException('Conversation not found in this workspace');
     }
 
-    const query: any = { conversationId };
+    const query: any = { workspaceId, conversationId };
     if (before) {
       const beforeDate = new Date(before);
       if (!isNaN(beforeDate.getTime())) {
@@ -1450,10 +1851,23 @@ export class MessagesService {
       await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.BROADCASTING);
     }
 
-    // 1. Resolve contactIds from explicit IDs, recipientPhones, or recipients[]
-    const contactIdSet = new Set<string>(
-      Array.isArray(payload.contactIds) ? payload.contactIds.filter(Boolean) : [],
-    );
+    // 1. Resolve contactIds from explicit IDs (strictly scoped to workspaceId), recipientPhones, or recipients[]
+    const contactIdSet = new Set<string>();
+    const candidateContactIds = Array.isArray(payload.contactIds)
+      ? payload.contactIds.filter((id) => Boolean(id) && Types.ObjectId.isValid(id))
+      : [];
+    if (candidateContactIds.length > 0) {
+      const findRes = this.contactModel.find({
+        _id: { $in: candidateContactIds },
+        workspaceId,
+      });
+      const ownedContacts = await (typeof (findRes as any)?.select === 'function'
+        ? (findRes as any).select('_id').lean()
+        : findRes);
+      for (const c of ownedContacts || []) {
+        if (c?._id) contactIdSet.add(String(c._id));
+      }
+    }
     const recipientVariables: Record<string, Record<string, any>> = {};
 
     const recipientInputs: Array<{ phone: string; name?: string; variables?: Record<string, any> }> = [];

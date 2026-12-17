@@ -11,9 +11,10 @@ import { AiUsageService } from './ai-usage.service.js';
 import { AiController } from './ai.controller.js';
 import { MessagesModule } from '../messages/messages.module.js';
 import { WorkspacesModule } from '../workspaces/workspaces.module.js';
+import { StorageModule } from '../storage/storage.module.js';
 
 @Module({
-  imports: [DatabaseModule, MessagesModule, WorkspacesModule],
+  imports: [DatabaseModule, MessagesModule, WorkspacesModule, StorageModule],
   controllers: [AiController],
   providers: [
     GeminiService,

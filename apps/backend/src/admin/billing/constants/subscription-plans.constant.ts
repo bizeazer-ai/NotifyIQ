@@ -1,5 +1,24 @@
 import type { CreateSubscriptionPlanDto } from '../dto/create-subscription-plan.dto.js';
 
+const MB = 1024 * 1024;
+const GB = 1024 * MB;
+
+/**
+ * Default object storage quota (Cloudflare R2) in bytes per subscription plan tier.
+ */
+export const PLAN_STORAGE_LIMITS_BYTES: Record<string, number> = {
+  free: 100 * MB, // 100 MB
+  starter: 500 * MB, // 500 MB
+  growth: 2 * GB, // 2 GB
+  pro: 10 * GB, // 10 GB
+  enterprise: 25 * GB, // 25 GB
+};
+
+export function resolveDefaultStorageLimitBytes(planId?: string | null): number {
+  const normalized = (planId || 'free').trim().toLowerCase();
+  return PLAN_STORAGE_LIMITS_BYTES[normalized] ?? PLAN_STORAGE_LIMITS_BYTES.free;
+}
+
 export const LEGACY_FEATURE_KEY_MAP: Record<string, string> = {
   broadcasting: 'broadcasting',
   autoReply: 'auto_reply',
@@ -51,6 +70,7 @@ export const DEFAULT_SUBSCRIPTION_PLANS: CreateSubscriptionPlanDto[] = [
     },
     maxContacts: 100,
     maxCampaignsMonthly: 0,
+    storageLimitBytes: PLAN_STORAGE_LIMITS_BYTES.free,
     isActive: true,
     isPublic: true,
   },
@@ -90,6 +110,7 @@ export const DEFAULT_SUBSCRIPTION_PLANS: CreateSubscriptionPlanDto[] = [
     },
     maxContacts: 10_000,
     maxCampaignsMonthly: 50,
+    storageLimitBytes: PLAN_STORAGE_LIMITS_BYTES.growth,
     isActive: true,
     isPublic: true,
   },
@@ -129,6 +150,7 @@ export const DEFAULT_SUBSCRIPTION_PLANS: CreateSubscriptionPlanDto[] = [
     },
     maxContacts: 100_000,
     maxCampaignsMonthly: 500,
+    storageLimitBytes: PLAN_STORAGE_LIMITS_BYTES.enterprise,
     isActive: true,
     isPublic: true,
   },

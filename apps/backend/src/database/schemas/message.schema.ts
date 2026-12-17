@@ -31,7 +31,22 @@ export class Message {
   body: string | null;
 
   @Prop({ type: String, trim: true, default: null })
-  mediaUrl: string | null; // Location on Utho S3 object storage or Meta CDN URL
+  mediaUrl: string | null; // Location on R2 / proxy URL or Meta CDN URL
+
+  @Prop({ type: String, trim: true, default: null, index: true })
+  mediaKey?: string | null; // Cloudflare R2 object key
+
+  @Prop({ type: String, trim: true, default: null })
+  mediaMimeType?: string | null;
+
+  @Prop({ type: String, trim: true, default: null })
+  mediaFilename?: string | null;
+
+  @Prop({ type: Number, default: 0, min: 0 })
+  mediaSizeBytes?: number;
+
+  @Prop({ type: String, enum: ['r2', 'meta', 'external', 'mock'], default: null })
+  mediaStorageProvider?: 'r2' | 'meta' | 'external' | 'mock' | null;
 
   @Prop({ type: String, trim: true, default: null })
   transcript: string | null; // Whisper speech-to-text transcript

@@ -19,6 +19,9 @@ import { MessagesService } from '../messages/messages.service.js';
 import { WorkspacesService } from '../workspaces/workspaces.service.js';
 import { DocumentParserService } from './document-parser.service.js';
 import { ChunkingService } from './chunking.service.js';
+import { R2StorageService } from '../storage/r2-storage.service.js';
+import { SubscriptionLockService } from '../common/services/subscription-lock.service.js';
+import { Readable } from 'node:stream';
 
 describe('RagService', () => {
   let service: RagService;
@@ -40,11 +43,28 @@ describe('RagService', () => {
     }),
     aggregate: jest.fn(),
     deleteMany: jest.fn().mockResolvedValue({ deletedCount: 1 }),
+    countDocuments: jest.fn().mockResolvedValue(0),
   };
 
   const mockConversationModel: any = {
-    findById: jest.fn().mockResolvedValue(null),
-    findByIdAndUpdate: jest.fn().mockResolvedValue(true),
+    findOne: jest.fn().mockResolvedValue(null),
+    findOneAndUpdate: jest.fn().mockResolvedValue(true),
+  };
+
+  const mockR2StorageService: any = {
+    buildObjectKey: jest.fn((wsId: string, cat: string, name: string, id?: string) => `workspaces/${wsId}/${cat}/${id}_${name}`),
+    uploadObject: jest.fn().mockResolvedValue({ key: 'workspaces/ws_123/knowledge/doc_1_UserManual.pdf', bucket: 'test', provider: 'r2', sizeBytes: 23 }),
+    getSignedDownloadUrl: jest.fn().mockResolvedValue({ url: 'https://r2.example.com/signed', expiresInSeconds: 900, provider: 'r2' }),
+    getObjectStream: jest.fn().mockResolvedValue({ stream: Readable.from(Buffer.from('PDF File binary content')), contentType: 'application/pdf', contentLength: 23, provider: 'r2' }),
+    deleteObject: jest.fn().mockResolvedValue({ deleted: true, provider: 'r2' }),
+  };
+
+  const mockSubscriptionLockService: any = {
+    assertFeatureAccess: jest.fn().mockResolvedValue({ _id: 'ws_123', plan: 'growth' }),
+    reserveStorageQuota: jest.fn().mockResolvedValue({ reservedBytes: 23, limitBytes: 2000000, remainingBytes: 1999977 }),
+    commitStorageReservation: jest.fn().mockResolvedValue(undefined),
+    releaseStorageReservation: jest.fn().mockResolvedValue(undefined),
+    decrementStorageUsage: jest.fn().mockResolvedValue(undefined),
   };
 
   const mockContactModel: any = {
@@ -95,6 +115,8 @@ describe('RagService', () => {
         { provide: WorkspacesService, useValue: mockWorkspaceService },
         { provide: DocumentParserService, useValue: mockDocumentParserService },
         { provide: ChunkingService, useValue: mockChunkingService },
+        { provide: R2StorageService, useValue: mockR2StorageService },
+        { provide: SubscriptionLockService, useValue: mockSubscriptionLockService },
       ],
     }).compile();
 
@@ -118,11 +140,14 @@ describe('RagService', () => {
 
       const result = await service.queryKnowledgeBase('ws_123', 'What is your wholesale pricing?', 'conv_456');
 
-      expect(mockConversationModel.findByIdAndUpdate).toHaveBeenCalledWith('conv_456', {
-        isHumanTakeover: true,
-        needsHumanIntervention: true,
-        status: 'open',
-      });
+      expect(mockConversationModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: 'conv_456', workspaceId: 'ws_123' },
+        {
+          isHumanTakeover: true,
+          needsHumanIntervention: true,
+          status: 'open',
+        },
+      );
       expect(result.confidenceScore).toBe(0.0);
       expect(result.sources).toEqual([]);
       expect(result.answer).toContain('routed your inquiry to our support team');
@@ -175,11 +200,14 @@ describe('RagService', () => {
 
       const result = await service.queryKnowledgeBase('ws_123', 'Pricing query', 'conv_789');
 
-      expect(mockConversationModel.findByIdAndUpdate).toHaveBeenCalledWith('conv_789', {
-        isHumanTakeover: true,
-        needsHumanIntervention: true,
-        status: 'open',
-      });
+      expect(mockConversationModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: 'conv_789', workspaceId: 'ws_123' },
+        {
+          isHumanTakeover: true,
+          needsHumanIntervention: true,
+          status: 'open',
+        },
+      );
       expect(result.confidenceScore).toBe(0.0);
       expect(result.answer).toContain('escalated this conversation to our support team');
     });
@@ -237,6 +265,99 @@ describe('RagService', () => {
       expect(res).toBe(existingDoc);
       expect(mockGeminiService.generateEmbedding).not.toHaveBeenCalled();
       expect(mockKnowledgeModel.create).not.toHaveBeenCalled();
+    });
+
+    it('stores original file in R2 with quota lock and deletes R2 object + decrements storageUsedBytes on delete', async () => {
+      mockKnowledgeModel.findOne.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue(null),
+        }),
+        exec: jest.fn().mockResolvedValue(null),
+      });
+
+      const buffer = Buffer.from('PDF File binary content');
+      const res = await service.ingestDocument('ws_123', buffer, 'UserManual.pdf', 'pdf', 'application/pdf');
+
+      expect(mockSubscriptionLockService.reserveStorageQuota).toHaveBeenCalledWith('ws_123', buffer.length);
+      expect(mockR2StorageService.uploadObject).toHaveBeenCalledWith(
+        expect.objectContaining({
+          body: buffer,
+          contentType: 'application/pdf',
+          contentLength: buffer.length,
+        }),
+      );
+      expect(mockSubscriptionLockService.commitStorageReservation).toHaveBeenCalledWith('ws_123', buffer.length);
+      expect(res.r2Key).toContain('workspaces/ws_123/knowledge/');
+      expect(res.fileSizeBytes).toBe(buffer.length);
+
+      // Download presigned URL
+      mockKnowledgeModel.find.mockReturnValueOnce({
+        sort: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnValue({
+            exec: jest.fn().mockResolvedValue([
+              {
+                _id: 'k_1',
+                docId: res.docId,
+                title: 'UserManual.pdf',
+                originalFileName: 'UserManual.pdf',
+                fileType: 'pdf',
+                mimeType: 'application/pdf',
+                fileSizeBytes: buffer.length,
+                r2Key: res.r2Key,
+                storageProvider: 'r2',
+              },
+            ]),
+          }),
+        }),
+      });
+      const dl = await service.getKnowledgeDownload('ws_123', res.docId, { mode: 'url' });
+      expect(dl.mode).toBe('url');
+      if (dl.mode === 'url') {
+        expect(dl.downloadUrl).toBe('https://r2.example.com/signed');
+      }
+
+      // Delete removes DB chunks + R2 object + decrements storageUsedBytes
+      mockKnowledgeModel.find.mockReturnValueOnce({
+        sort: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnValue({
+            exec: jest.fn().mockResolvedValue([
+              {
+                _id: 'k_1',
+                docId: res.docId,
+                r2Key: res.r2Key,
+                fileSizeBytes: buffer.length,
+              },
+            ]),
+          }),
+        }),
+      });
+      mockKnowledgeModel.countDocuments.mockResolvedValueOnce(0);
+
+      const report = await service.deleteKnowledgeDocWithReport('ws_123', res.docId);
+      expect(report.deleted).toBe(true);
+      expect(report.deletedR2Objects).toBe(1);
+      expect(report.releasedBytes).toBe(buffer.length);
+      expect(mockR2StorageService.deleteObject).toHaveBeenCalledWith(res.r2Key);
+      expect(mockSubscriptionLockService.decrementStorageUsage).toHaveBeenCalledWith('ws_123', buffer.length);
+    });
+
+    it('releases storage reservation and rolls back R2 object if embedding fails during ingestion', async () => {
+      mockKnowledgeModel.findOne.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue(null),
+        }),
+      });
+      mockGeminiService.generateEmbedding.mockRejectedValueOnce(new Error('Gemini failed'));
+
+      const buffer = Buffer.from('Failing PDF bytes');
+      await expect(
+        service.ingestDocument('ws_123', buffer, 'Fail.pdf', 'pdf', 'application/pdf'),
+      ).rejects.toThrow('Gemini failed');
+
+      expect(mockSubscriptionLockService.reserveStorageQuota).toHaveBeenCalledWith('ws_123', buffer.length);
+      expect(mockR2StorageService.deleteObject).toHaveBeenCalled();
+      expect(mockSubscriptionLockService.releaseStorageReservation).toHaveBeenCalledWith('ws_123', buffer.length);
+      expect(mockSubscriptionLockService.commitStorageReservation).not.toHaveBeenCalled();
     });
   });
 });

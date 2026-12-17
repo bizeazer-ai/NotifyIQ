@@ -55,3 +55,29 @@ export interface PaymentMethodContract {
   isDefault: boolean;
   createdAt?: string | Date;
 }
+
+export interface PlanStorageLimitContract {
+  storageLimitBytes: number;
+}
+
+export interface WorkspaceStorageSummaryContract {
+  usedBytes: number;
+  reservedBytes?: number;
+  limitBytes: number;
+  remainingBytes: number;
+  percentage: number;
+  plan: string;
+  planName?: string;
+  isOverridden?: boolean;
+}
+
+export interface StorageQuotaExceededDetailsContract {
+  usedBytes: number;
+  reservedBytes: number;
+  requestedBytes: number;
+  limitBytes: number;
+  remainingBytes: number;
+  plan: string;
+  planName: string;
+  upgradeRequired: boolean;
+}

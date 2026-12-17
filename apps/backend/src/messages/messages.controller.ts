@@ -1,6 +1,7 @@
 import {
   Controller,
   Post,
+  Delete,
   Body,
   UseGuards,
   Req,
@@ -17,34 +18,16 @@ import {
   Optional,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import fs from 'fs';
 import path from 'path';
-import crypto from 'crypto';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { env } from '@notifyiq/config';
+import { memoryStorage } from 'multer';
 import { MessagesService } from './messages.service.js';
-import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, WorkspaceRolesGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
-import { QueueService, QueueName } from '../queues/queue.service.js';
+import { WorkspaceRoles } from '../common/decorators/workspace-roles.decorator.js';
+import { QueueService } from '../queues/queue.service.js';
 import { SendMessageDto, SendMediaDto, SendTemplateDto, SendInteractiveFlowDto, LaunchCampaignDto } from './dto/index.js';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
-
-const tmpUploadsDir = path.resolve(process.cwd(), 'uploads', 'tmp');
-if (!fs.existsSync(tmpUploadsDir)) {
-  fs.mkdirSync(tmpUploadsDir, { recursive: true });
-}
-
-const uploadStorage = diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, tmpUploadsDir);
-  },
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase() || '.bin';
-    const unique = `${Date.now()}_${crypto.randomBytes(8).toString('hex')}${ext}`;
-    cb(null, unique);
-  },
-});
 
 const ALLOWED_MIME_TYPES = new Set([
   // Images (Meta max: 5MB)
@@ -88,8 +71,50 @@ export class MessagesController {
     throw new ForbiddenException(`API Key lacks required '${requiredScope}' scope`);
   }
 
-  @Post('send')
+  private assertMediaSizeWithinWhatsAppLimits(mimeType: string, sizeBytes: number) {
+    const mime = (mimeType || '').toLowerCase();
+    if (mime.startsWith('image/') && sizeBytes > 5 * 1024 * 1024) {
+      throw new BadRequestException('Image exceeds WhatsApp Cloud API limit of 5MB. Please compress the image.');
+    }
+    if ((mime.startsWith('audio/') || mime.startsWith('video/')) && sizeBytes > 16 * 1024 * 1024) {
+      throw new BadRequestException('Audio/Video exceeds WhatsApp Cloud API limit of 16MB.');
+    }
+    if (sizeBytes > 25 * 1024 * 1024) {
+      throw new BadRequestException('Document exceeds maximum limit of 25MB.');
+    }
+  }
+
+  @Get('storage')
   @UseGuards(AuthGuard, WorkspaceGuard)
+  async getStorageSummary(@Req() req: AuthenticatedRequest) {
+    this.assertApiKeyScope(req, 'read');
+    const workspaceId = req.workspaceId as string;
+    if (!this.subscriptionLockService || typeof this.subscriptionLockService.getStorageSummary !== 'function') {
+      return {
+        message: 'Workspace storage summary retrieved successfully',
+        data: {
+          usedBytes: 0,
+          reservedBytes: 0,
+          limitBytes: 100 * 1024 * 1024,
+          remainingBytes: 100 * 1024 * 1024,
+          percentage: 0,
+          plan: 'free',
+          planName: 'Free Starter',
+          isOverridden: false,
+        },
+      };
+    }
+
+    const summary = await this.subscriptionLockService.getStorageSummary(workspaceId);
+    return {
+      message: 'Workspace storage summary retrieved successfully',
+      data: summary,
+    };
+  }
+
+  @Post('send')
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin', 'agent')
   async sendMessage(
     @Req() req: AuthenticatedRequest,
     @Body() body: SendMessageDto,
@@ -105,7 +130,8 @@ export class MessagesController {
   }
 
   @Post('send-media')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin', 'agent')
   async sendMediaMessage(
     @Req() req: AuthenticatedRequest,
     @Body() body: SendMediaDto,
@@ -121,7 +147,8 @@ export class MessagesController {
   }
 
   @Post('send-template')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin', 'agent')
   async sendTemplateMessage(
     @Req() req: AuthenticatedRequest,
     @Body() body: SendTemplateDto,
@@ -137,11 +164,13 @@ export class MessagesController {
   }
 
   @Post('send-flow')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin', 'agent')
   async sendInteractiveFlowMessage(
     @Req() req: AuthenticatedRequest,
     @Body() body: SendInteractiveFlowDto,
   ) {
+    this.assertApiKeyScope(req, 'send');
     const workspaceId = req.workspaceId as string;
     const message = await this.messagesService.sendInteractiveFlowMessage(workspaceId, body);
 
@@ -152,15 +181,16 @@ export class MessagesController {
   }
 
   @Post('upload')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin', 'agent')
   @UseInterceptors(
     FileInterceptor('file', {
-      storage: uploadStorage,
+      storage: memoryStorage(),
       limits: {
         fileSize: 25 * 1024 * 1024, // 25 MB max document ceiling
       },
       fileFilter: (req, file, cb) => {
-        if (ALLOWED_MIME_TYPES.has(file.mimetype.toLowerCase())) {
+        if (ALLOWED_MIME_TYPES.has((file.mimetype || '').toLowerCase())) {
           cb(null, true);
         } else {
           cb(
@@ -175,45 +205,31 @@ export class MessagesController {
   )
   async uploadMedia(
     @Req() req: AuthenticatedRequest,
-    @UploadedFile() file?: any,
+    @UploadedFile() file?: Express.Multer.File,
     @Body() body?: { fileData?: string; filename?: string; mimeType?: string },
   ) {
+    this.assertApiKeyScope(req, 'send');
     const workspaceId = req.workspaceId as string;
 
-    // 1. Multipart Form Data upload (streamed to temp disk and streamed to Meta Cloud API)
-    if (file && file.path) {
+    // 1. Multipart Form Data upload (in-memory buffer -> Cloudflare R2 + Meta Cloud API)
+    if (file && file.buffer) {
       const mime = (file.mimetype || '').toLowerCase();
-      if (mime.startsWith('image/') && file.size > 5 * 1024 * 1024) {
-        await fs.promises.unlink(file.path).catch(() => {});
-        throw new BadRequestException('Image exceeds WhatsApp Cloud API limit of 5MB. Please compress the image.');
-      }
-      if ((mime.startsWith('audio/') || mime.startsWith('video/')) && file.size > 16 * 1024 * 1024) {
-        await fs.promises.unlink(file.path).catch(() => {});
-        throw new BadRequestException('Audio/Video exceeds WhatsApp Cloud API limit of 16MB.');
-      }
+      this.assertMediaSizeWithinWhatsAppLimits(mime, file.size ?? file.buffer.length);
 
-      const metaUpload = await this.messagesService.uploadMediaStreamToMeta(
+      const uploaded = await this.messagesService.uploadMediaBuffer(
         workspaceId,
-        file.path,
+        file.buffer,
         file.originalname,
         file.mimetype,
-        file.size,
       );
 
       return {
-        message: 'Media uploaded and streamed directly to Meta Cloud successfully',
-        data: {
-          mediaId: metaUpload.mediaId,
-          url: metaUpload.url,
-          metaUrl: metaUpload.metaUrl,
-          filename: file.originalname,
-          mimeType: file.mimetype,
-          size: file.size,
-        },
+        message: 'Media uploaded to Cloudflare R2 and Meta Cloud successfully',
+        data: uploaded,
       };
     }
 
-    // 2. Fallback for base64 JSON payloads (streamed to temp file and streamed directly to Meta Cloud API)
+    // 2. Fallback for base64 JSON payloads -> Cloudflare R2 + Meta Cloud API
     if (body?.fileData) {
       const matches = body.fileData.match(/^data:([A-Za-z-+/]+);base64,(.+)$/);
       let mimeType = (body.mimeType || 'application/octet-stream').toLowerCase();
@@ -226,158 +242,130 @@ export class MessagesController {
         throw new BadRequestException(`Unsupported file format: ${mimeType}`);
       }
 
-      const ext = path.extname(body.filename || '').toLowerCase() || (mimeType.startsWith('image/') ? '.jpg' : '.bin');
-      const tmpPath = path.join(tmpUploadsDir, `b64_${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`);
+      const buffer = Buffer.from(base64Data, 'base64');
+      this.assertMediaSizeWithinWhatsAppLimits(mimeType, buffer.length);
 
-      // Stream write to temp file so heap memory can be immediately freed
-      await fs.promises.writeFile(tmpPath, Buffer.from(base64Data, 'base64'));
-      const stat = await fs.promises.stat(tmpPath);
-
-      if (mimeType.startsWith('image/') && stat.size > 5 * 1024 * 1024) {
-        await fs.promises.unlink(tmpPath).catch(() => {});
-        throw new BadRequestException('Image exceeds WhatsApp Cloud API limit of 5MB.');
-      } else if (mimeType.startsWith('video/') && stat.size > 16 * 1024 * 1024) {
-        await fs.promises.unlink(tmpPath).catch(() => {});
-        throw new BadRequestException('Video exceeds WhatsApp Cloud API limit of 16MB.');
-      } else if (mimeType.startsWith('audio/') && stat.size > 16 * 1024 * 1024) {
-        await fs.promises.unlink(tmpPath).catch(() => {});
-        throw new BadRequestException('Audio exceeds WhatsApp Cloud API limit of 16MB.');
-      } else if (stat.size > 25 * 1024 * 1024) {
-        await fs.promises.unlink(tmpPath).catch(() => {});
-        throw new BadRequestException('Document exceeds maximum limit of 25MB.');
-      }
-
-      const metaUpload = await this.messagesService.uploadMediaStreamToMeta(
+      const uploaded = await this.messagesService.uploadMediaBuffer(
         workspaceId,
-        tmpPath,
+        buffer,
         body.filename || 'attachment',
         mimeType,
-        stat.size,
       );
 
       return {
-        message: 'Media uploaded and streamed directly to Meta Cloud successfully',
-        data: {
-          mediaId: metaUpload.mediaId,
-          url: metaUpload.url,
-          metaUrl: metaUpload.metaUrl,
-          filename: body.filename || 'attachment',
-          mimeType,
-          size: stat.size,
-        },
+        message: 'Media uploaded to Cloudflare R2 and Meta Cloud successfully',
+        data: uploaded,
       };
     }
 
     throw new BadRequestException('No file or media payload provided');
   }
 
-  @Get('media/file/:filename')
-  async getMediaFile(@Param('filename') filename: string, @Res() res: Response) {
-    const safeFilename = path.basename(filename);
-    const legacyPath = path.resolve(process.cwd(), 'uploads', safeFilename);
-
-    if (fs.existsSync(legacyPath)) {
-      return res.sendFile(legacyPath);
+  @Delete('media')
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin', 'agent')
+  async deleteMedia(
+    @Req() req: AuthenticatedRequest,
+    @Query('key') key: string,
+  ) {
+    this.assertApiKeyScope(req, 'send');
+    const workspaceId = req.workspaceId as string;
+    if (!key) {
+      throw new BadRequestException('Media storage key query parameter is required');
     }
-    throw new NotFoundException('Requested media file not found');
+    const result = await this.messagesService.deleteMediaByKey(workspaceId, key);
+    return {
+      message: 'Media deleted from R2 and workspace storage quota updated',
+      data: result,
+    };
+  }
+
+  @Get('media/signed/:mediaId')
+  async getSignedProxyMedia(
+    @Param('mediaId') mediaId: string,
+    @Query('ws') ws: string | undefined,
+    @Query('exp') exp: string | undefined,
+    @Query('sig') sig: string | undefined,
+    @Query('key') key: string | undefined,
+    @Res() res: Response,
+  ) {
+    const verified = this.messagesService.verifySignedMediaToken({
+      workspaceId: ws,
+      mediaId,
+      key,
+      exp,
+      sig,
+    });
+    const mediaStream = await this.messagesService.getMediaDownloadStream(
+      verified.workspaceId,
+      mediaId,
+      verified.key,
+    );
+    res.setHeader('Content-Type', mediaStream.contentType);
+    if (mediaStream.contentLength !== undefined) {
+      res.setHeader('Content-Length', String(mediaStream.contentLength));
+    }
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    return mediaStream.stream.pipe(res);
+  }
+
+  @Get('media/file/:filename')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async getMediaFile(
+    @Req() req: AuthenticatedRequest,
+    @Param('filename') filename: string,
+    @Query('key') key: string | undefined,
+    @Res() res: Response,
+  ) {
+    this.assertApiKeyScope(req, 'read');
+    const workspaceId = req.workspaceId as string;
+    const safeFilename = path.basename(filename);
+    const mediaStream = await this.messagesService.getMediaDownloadStream(
+      workspaceId,
+      safeFilename,
+      key,
+    );
+    res.setHeader('Content-Type', mediaStream.contentType);
+    if (mediaStream.contentLength !== undefined) {
+      res.setHeader('Content-Length', String(mediaStream.contentLength));
+    }
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    return mediaStream.stream.pipe(res);
+  }
+
+  @Get('media/:mediaId/signed-url')
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async getMediaSignedUrl(
+    @Req() req: AuthenticatedRequest,
+    @Param('mediaId') mediaId: string,
+    @Query('key') key?: string,
+  ) {
+    this.assertApiKeyScope(req, 'read');
+    const workspaceId = req.workspaceId as string;
+    const signed = await this.messagesService.getMediaSignedUrl(workspaceId, mediaId, key);
+    return {
+      message: 'Signed media URL generated successfully',
+      data: signed,
+    };
   }
 
   @Get('media/:mediaId')
-  async getProxyMedia(@Param('mediaId') mediaId: string, @Res() res: Response) {
-    const isMock = process.env.MOCK_SERVICES === 'true';
-
-    // 1. Fast Cache Check: If already saved locally to disk, serve immediately!
-    const uploadDir = path.resolve(process.cwd(), 'uploads');
-    if (fs.existsSync(uploadDir)) {
-      try {
-        const files = fs.readdirSync(uploadDir);
-        const matchingFile = files.find(
-          (f) =>
-            f.startsWith(`meta_${mediaId}.`) ||
-            f.startsWith(`${mediaId}.`) ||
-            f === `meta_${mediaId}` ||
-            f === mediaId
-        );
-        if (matchingFile) {
-          const filePath = path.join(uploadDir, matchingFile);
-          res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
-          return res.sendFile(filePath);
-        }
-      } catch (err: any) {
-        console.warn('[MessagesController] Local media cache check error:', err.message);
-      }
+  @UseGuards(AuthGuard, WorkspaceGuard)
+  async getProxyMedia(
+    @Req() req: AuthenticatedRequest,
+    @Param('mediaId') mediaId: string,
+    @Query('key') key: string | undefined,
+    @Res() res: Response,
+  ) {
+    this.assertApiKeyScope(req, 'read');
+    const workspaceId = req.workspaceId as string;
+    const mediaStream = await this.messagesService.getMediaDownloadStream(workspaceId, mediaId, key);
+    res.setHeader('Content-Type', mediaStream.contentType);
+    if (mediaStream.contentLength !== undefined) {
+      res.setHeader('Content-Length', String(mediaStream.contentLength));
     }
-
-    // Mock handling for simulated environments
-    if (isMock || mediaId.startsWith('mock_')) {
-      res.setHeader('Content-Type', 'image/svg+xml');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      return res.send(`
-        <svg xmlns="http://www.w3.org/2000/svg" width="400" height="240" viewBox="0 0 400 240">
-          <rect width="100%" height="100%" fill="#0f172a" rx="8"/>
-          <circle cx="200" cy="100" r="36" fill="#22c55e" opacity="0.2"/>
-          <path d="M190 90 L210 100 L190 110 Z" fill="#22c55e"/>
-          <text x="200" y="165" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="14" font-weight="600" text-anchor="middle">
-            Meta Cloud Media Preview
-          </text>
-          <text x="200" y="190" fill="#94a3b8" font-family="monospace" font-size="11" text-anchor="middle">
-            ID: ${mediaId.slice(0, 24)}
-          </text>
-        </svg>
-      `);
-    }
-
-    if (!env.META_ACCESS_TOKEN) {
-      return res.status(404).json({ message: 'Media proxy unavailable: Meta access token not configured' });
-    }
-
-    try {
-      // 2. Fetch direct lookaside URL from Meta Graph API
-      const metaRes = await fetch(`https://graph.facebook.com/v20.0/${mediaId}`, {
-        headers: { Authorization: `Bearer ${env.META_ACCESS_TOKEN}` },
-        signal: AbortSignal.timeout(10000),
-      });
-      const data = (await metaRes.json()) as any;
-
-      if (data?.url) {
-        // 3. Stream media binary directly from Meta's lookaside storage to the client
-        const streamRes = await fetch(data.url, {
-          headers: { Authorization: `Bearer ${env.META_ACCESS_TOKEN}` },
-          signal: AbortSignal.timeout(10000),
-        });
-
-        const contentType = streamRes.headers.get('content-type') || data.mime_type || 'application/octet-stream';
-        const arrayBuf = await streamRes.arrayBuffer();
-        const buffer = Buffer.from(arrayBuf);
-
-        // 4. Save to local disk cache for instant subsequent hits
-        try {
-          if (!fs.existsSync(uploadDir)) {
-            fs.mkdirSync(uploadDir, { recursive: true });
-          }
-          let ext = '.bin';
-          if (contentType.includes('jpeg') || contentType.includes('jpg')) ext = '.jpg';
-          else if (contentType.includes('png')) ext = '.png';
-          else if (contentType.includes('webp')) ext = '.webp';
-          else if (contentType.includes('ogg')) ext = '.ogg';
-          else if (contentType.includes('mp4')) ext = '.mp4';
-          else if (contentType.includes('mp3')) ext = '.mp3';
-          else if (contentType.includes('pdf')) ext = '.pdf';
-
-          fs.writeFileSync(path.join(uploadDir, `meta_${mediaId}${ext}`), buffer);
-        } catch (cacheErr: any) {
-          console.warn('[MessagesController] Failed to cache media locally:', cacheErr.message);
-        }
-
-        res.setHeader('Content-Type', contentType);
-        res.setHeader('Cache-Control', 'public, max-age=86400, immutable'); // 24-hour browser cache
-        return res.send(buffer);
-      }
-    } catch (err: any) {
-      console.warn(`[MessagesController] Proxy media retrieval error: ${err.message}`);
-    }
-
-    return res.status(404).json({ message: 'Media not found on Meta Cloud servers' });
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    return mediaStream.stream.pipe(res);
   }
 
   @Get('conversations')
@@ -607,11 +595,13 @@ export class MessagesController {
   }
 
   @Post('conversations/:id/toggle-ai')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin', 'agent')
   async toggleAi(
     @Req() req: AuthenticatedRequest,
     @Param('id') conversationId: string,
   ) {
+    this.assertApiKeyScope(req, 'send');
     const workspaceId = req.workspaceId as string;
     const result = await this.messagesService.toggleAi(workspaceId, conversationId);
     return {
@@ -621,12 +611,14 @@ export class MessagesController {
   }
 
   @Post('conversations/:id/assign')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin', 'agent')
   async assignConversation(
     @Req() req: AuthenticatedRequest,
     @Param('id') conversationId: string,
     @Body('staffId') staffId: string | null,
   ) {
+    this.assertApiKeyScope(req, 'send');
     const workspaceId = req.workspaceId as string;
     const conv = await this.messagesService.assignConversation(workspaceId, conversationId, staffId);
     return {
@@ -636,12 +628,14 @@ export class MessagesController {
   }
 
   @Patch('conversations/:id/status')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin', 'agent')
   async updateStatus(
     @Req() req: AuthenticatedRequest,
     @Param('id') conversationId: string,
     @Body('status') status: string,
   ) {
+    this.assertApiKeyScope(req, 'send');
     const workspaceId = req.workspaceId as string;
     const conv = await this.messagesService.updateConversationStatus(workspaceId, conversationId, status);
     return {

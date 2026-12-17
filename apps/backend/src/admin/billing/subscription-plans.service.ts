@@ -5,6 +5,7 @@ import {
   ConflictException,
   BadRequestException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -14,12 +15,14 @@ import {
   CurrencyPriceEntry,
   PlanFeatures,
 } from '../../database/schemas/subscription-plan.schema.js';
+import { Workspace, WorkspaceDocument } from '../../database/schemas/workspace.schema.js';
 import { CreateSubscriptionPlanDto } from './dto/create-subscription-plan.dto.js';
 import { UpdateSubscriptionPlanDto } from './dto/update-subscription-plan.dto.js';
 import {
   DEFAULT_SUBSCRIPTION_PLANS,
   LEGACY_FEATURE_KEY_MAP,
   ENTITLEMENT_TO_LEGACY_FEATURE_MAP,
+  resolveDefaultStorageLimitBytes,
 } from './constants/subscription-plans.constant.js';
 
 export { DEFAULT_SUBSCRIPTION_PLANS };
@@ -33,6 +36,9 @@ export class SubscriptionPlansService implements OnModuleInit {
   constructor(
     @InjectModel(SubscriptionPlan.name)
     private readonly planModel: Model<SubscriptionPlanDocument>,
+    @Optional()
+    @InjectModel(Workspace.name)
+    private readonly workspaceModel?: Model<WorkspaceDocument>,
   ) {}
 
   async onModuleInit() {
@@ -213,6 +219,12 @@ export class SubscriptionPlansService implements OnModuleInit {
           modified = true;
         }
 
+        if (existing.storageLimitBytes === undefined || existing.storageLimitBytes === null) {
+          existing.storageLimitBytes =
+            planDef.storageLimitBytes ?? resolveDefaultStorageLimitBytes(planDef.planId);
+          modified = true;
+        }
+
         if (modified) {
           await existing.save();
           this.logger.log(`[SubscriptionPlans] Backfilled currencyPricing & entitlements on plan: ${planDef.planId}`);
@@ -273,6 +285,7 @@ export class SubscriptionPlansService implements OnModuleInit {
       priceMonthlyUsd: pricing.priceMonthlyUsd,
       priceYearlyInr: pricing.priceYearlyInr,
       priceYearlyUsd: pricing.priceYearlyUsd,
+      storageLimitBytes: dto.storageLimitBytes ?? resolveDefaultStorageLimitBytes(normalizedId),
       features,
       entitlements,
     });
@@ -293,6 +306,7 @@ export class SubscriptionPlansService implements OnModuleInit {
     if (dto.aiMonthlySpendCapUsd !== undefined) plan.aiMonthlySpendCapUsd = dto.aiMonthlySpendCapUsd;
     if (dto.maxContacts !== undefined) plan.maxContacts = dto.maxContacts;
     if (dto.maxCampaignsMonthly !== undefined) plan.maxCampaignsMonthly = dto.maxCampaignsMonthly;
+    if (dto.storageLimitBytes !== undefined) plan.storageLimitBytes = dto.storageLimitBytes;
     if (dto.isActive !== undefined) plan.isActive = dto.isActive;
     if (dto.isPublic !== undefined) plan.isPublic = dto.isPublic;
 
@@ -359,5 +373,51 @@ export class SubscriptionPlansService implements OnModuleInit {
       .find({ isActive: true, isPublic: true })
       .sort({ priceMonthlyInr: 1 })
       .exec();
+  }
+
+  /**
+   * Sets or clears a SuperAdmin per-workspace storage quota override (in bytes).
+   */
+  async setWorkspaceStorageOverride(
+    workspaceId: string,
+    storageLimitOverrideBytes: number | null,
+  ): Promise<{
+    workspaceId: string;
+    storageLimitOverrideBytes: number | null;
+    storageUsedBytes: number;
+  }> {
+    if (!this.workspaceModel) {
+      throw new BadRequestException('Workspace model is unavailable.');
+    }
+    if (
+      storageLimitOverrideBytes !== null &&
+      (!Number.isFinite(storageLimitOverrideBytes) || storageLimitOverrideBytes < 0)
+    ) {
+      throw new BadRequestException('storageLimitOverrideBytes must be a non-negative number or null.');
+    }
+
+    const updated = await this.workspaceModel
+      .findByIdAndUpdate(
+        workspaceId,
+        { $set: { storageLimitOverrideBytes } },
+        { new: true },
+      )
+      .exec();
+
+    if (!updated) {
+      throw new NotFoundException(`Workspace '${workspaceId}' not found.`);
+    }
+
+    this.logger.log(
+      `[SubscriptionPlans] Set storage override for workspace '${workspaceId}' to ${
+        storageLimitOverrideBytes === null ? 'plan default (null)' : `${storageLimitOverrideBytes} bytes`
+      }`,
+    );
+
+    return {
+      workspaceId: updated._id.toString(),
+      storageLimitOverrideBytes: updated.storageLimitOverrideBytes ?? null,
+      storageUsedBytes: updated.storageUsedBytes ?? 0,
+    };
   }
 }

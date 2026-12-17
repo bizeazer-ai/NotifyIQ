@@ -14,6 +14,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { SubscriptionPlansService } from './subscription-plans.service.js';
 import { CreateSubscriptionPlanDto } from './dto/create-subscription-plan.dto.js';
 import { UpdateSubscriptionPlanDto } from './dto/update-subscription-plan.dto.js';
+import { UpdateWorkspaceStorageOverrideDto } from './dto/update-workspace-storage-override.dto.js';
 import { AdminAuthGuard } from '../../common/guards/admin-auth.guard.js';
 import { AdminRbacGuard } from '../../common/guards/admin-rbac.guard.js';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator.js';
@@ -89,6 +90,23 @@ export class SubscriptionPlansController {
     return {
       message: `Subscription plan ${plan.isActive ? 'activated' : 'deactivated'} successfully`,
       data: plan,
+    };
+  }
+
+  @Patch('workspaces/:workspaceId/storage-override')
+  @RequirePermissions('billing:credits')
+  @ApiOperation({ summary: 'Set or clear a per-workspace storage quota override (bytes)' })
+  async setWorkspaceStorageOverride(
+    @Param('workspaceId') workspaceId: string,
+    @Body() dto: UpdateWorkspaceStorageOverrideDto,
+  ) {
+    const result = await this.plansService.setWorkspaceStorageOverride(
+      workspaceId,
+      dto.storageLimitOverrideBytes ?? null,
+    );
+    return {
+      message: 'Workspace storage limit override updated successfully',
+      data: result,
     };
   }
 }

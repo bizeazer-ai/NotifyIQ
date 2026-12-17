@@ -3,6 +3,7 @@ import { getModelToken } from '@nestjs/mongoose';
 import {
   ForbiddenException,
   NotFoundException,
+  PayloadTooLargeException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { SubscriptionLockService, PlatformFeature } from './subscription-lock.service.js';
@@ -62,6 +63,8 @@ describe('SubscriptionLockService', () => {
   beforeEach(async () => {
     workspaceModel = {
       findById: jest.fn(),
+      findOneAndUpdate: jest.fn(),
+      findByIdAndUpdate: jest.fn(),
     };
 
     planModel = {
@@ -357,6 +360,154 @@ describe('SubscriptionLockService', () => {
 
       const allowed = await service.hasFeatureAccess('ws_missing', PlatformFeature.BROADCASTING);
       expect(allowed).toBe(false);
+    });
+  });
+
+  describe('storage quota locks, reservations, and usage tracking', () => {
+    it('returns accurate storage summary using plan storageLimitBytes and override', async () => {
+      workspaceModel.findById.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({
+          _id: 'ws_growth',
+          plan: 'growth',
+          active: true,
+          storageUsedBytes: 512 * 1024 * 1024,
+          storageReservedBytes: 0,
+          storageLimitOverrideBytes: null,
+        }),
+      });
+
+      const summary = await service.getStorageSummary('ws_growth');
+      expect(summary.plan).toBe('growth');
+      expect(summary.limitBytes).toBe(2 * 1024 * 1024 * 1024);
+      expect(summary.usedBytes).toBe(512 * 1024 * 1024);
+      expect(summary.percentage).toBe(25);
+      expect(summary.isOverridden).toBe(false);
+
+      workspaceModel.findById.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({
+          _id: 'ws_growth',
+          plan: 'growth',
+          active: true,
+          storageUsedBytes: 1000,
+          storageReservedBytes: 0,
+          storageLimitOverrideBytes: 4000,
+        }),
+      });
+
+      const overridden = await service.getStorageSummary('ws_growth');
+      expect(overridden.limitBytes).toBe(4000);
+      expect(overridden.percentage).toBe(25);
+      expect(overridden.isOverridden).toBe(true);
+    });
+
+    it('atomically reserves storage quota and commits / releases / decrements usage', async () => {
+      workspaceModel.findById.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({
+          _id: 'ws_free',
+          plan: 'free',
+          active: true,
+          storageUsedBytes: 1024,
+          storageReservedBytes: 0,
+          storageLimitOverrideBytes: null,
+        }),
+      });
+
+      workspaceModel.findOneAndUpdate.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue({
+          _id: 'ws_free',
+          plan: 'free',
+          active: true,
+          storageUsedBytes: 1024,
+          storageReservedBytes: 2048,
+          storageLimitOverrideBytes: null,
+        }),
+      });
+
+      const reservation = await service.reserveStorageQuota('ws_free', 2048);
+      expect(reservation.reservedBytes).toBe(2048);
+      expect(reservation.limitBytes).toBe(100 * 1024 * 1024);
+      expect(workspaceModel.findOneAndUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          _id: 'ws_free',
+          $expr: expect.any(Object),
+        }),
+        { $inc: { storageReservedBytes: 2048 } },
+        { new: true },
+      );
+
+      // Commit reservation
+      workspaceModel.findOneAndUpdate.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue({ _id: 'ws_free' }),
+      });
+      await service.commitStorageReservation('ws_free', 2048);
+      expect(workspaceModel.findOneAndUpdate).toHaveBeenLastCalledWith(
+        { _id: 'ws_free', storageReservedBytes: { $gte: 2048 } },
+        { $inc: { storageReservedBytes: -2048, storageUsedBytes: 2048 } },
+        { new: true },
+      );
+
+      // Release reservation fallback clamps to 0 if reserved < bytes
+      workspaceModel.findOneAndUpdate.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue(null),
+      });
+      workspaceModel.findByIdAndUpdate.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue({ _id: 'ws_free', storageReservedBytes: 0 }),
+      });
+      await service.releaseStorageReservation('ws_free', 5000);
+      expect(workspaceModel.findByIdAndUpdate).toHaveBeenCalledWith(
+        'ws_free',
+        { $set: { storageReservedBytes: 0 } },
+        { new: true },
+      );
+
+      // Decrement usage clamps at 0 if used < bytes
+      workspaceModel.findOneAndUpdate.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue(null),
+      });
+      workspaceModel.findByIdAndUpdate.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue({ _id: 'ws_free', storageUsedBytes: 0 }),
+      });
+      await service.decrementStorageUsage('ws_free', 9999);
+      expect(workspaceModel.findByIdAndUpdate).toHaveBeenLastCalledWith(
+        'ws_free',
+        { $set: { storageUsedBytes: 0 } },
+        { new: true },
+      );
+    });
+
+    it('throws structured 413 PayloadTooLargeException when atomic quota reservation fails due to exceeded limit', async () => {
+      workspaceModel.findById.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({
+          _id: 'ws_free',
+          plan: 'free',
+          active: true,
+          storageUsedBytes: 99 * 1024 * 1024,
+          storageReservedBytes: 512 * 1024,
+          storageLimitOverrideBytes: null,
+        }),
+      });
+
+      workspaceModel.findOneAndUpdate.mockReturnValueOnce({
+        exec: jest.fn().mockResolvedValue(null),
+      });
+
+      try {
+        await service.reserveStorageQuota('ws_free', 2 * 1024 * 1024);
+        fail('Expected PayloadTooLargeException');
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(PayloadTooLargeException);
+        const body = err.getResponse();
+        expect(body.code).toBe('STORAGE_QUOTA_EXCEEDED');
+        expect(body.statusCode).toBe(413);
+        expect(body.details).toEqual(
+          expect.objectContaining({
+            plan: 'free',
+            requestedBytes: 2 * 1024 * 1024,
+            limitBytes: 100 * 1024 * 1024,
+            upgradeRequired: true,
+          }),
+        );
+      }
     });
   });
 });

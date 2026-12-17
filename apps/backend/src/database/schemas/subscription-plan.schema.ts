@@ -86,6 +86,10 @@ export class SubscriptionPlan {
   @Prop({ required: true, default: 0 })
   maxCampaignsMonthly: number;
 
+  /** Maximum object storage quota in bytes for workspaces on this plan */
+  @Prop({ required: true, default: 100 * 1024 * 1024, min: 0 })
+  storageLimitBytes: number;
+
   @Prop({ default: true, index: true })
   isActive: boolean;
 

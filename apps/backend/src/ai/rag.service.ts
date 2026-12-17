@@ -1,7 +1,8 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import crypto from 'crypto';
+import { Readable } from 'node:stream';
 import { GeminiService } from './gemini.service.js';
 import { DocumentParserService } from './document-parser.service.js';
 import { ChunkingService } from './chunking.service.js';
@@ -12,6 +13,38 @@ import { ExtractedLead, ExtractedLeadDocument } from '../database/schemas/extrac
 import { WorkspacesService } from '../workspaces/workspaces.service.js';
 import { MessagesService } from '../messages/messages.service.js';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
+import { R2StorageService } from '../storage/r2-storage.service.js';
+
+const EXT_TO_MIME: Record<string, string> = {
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  doc: 'application/msword',
+  yaml: 'application/x-yaml',
+  yml: 'application/x-yaml',
+  json: 'application/json',
+  csv: 'text/csv',
+  txt: 'text/plain',
+};
+
+export interface KnowledgeIngestResult {
+  docId: string;
+  totalChunks: number;
+  title: string;
+  r2Key?: string | null;
+  originalFileName?: string | null;
+  mimeType?: string | null;
+  fileSizeBytes?: number;
+  storageProvider?: 'r2' | 'inline' | 'mock';
+  duplicate?: boolean;
+}
+
+export interface KnowledgeDeleteReport {
+  deleted: boolean;
+  deletedChunks: number;
+  deletedR2Objects: number;
+  releasedBytes: number;
+  docIds: string[];
+}
 
 @Injectable()
 export class RagService {
@@ -27,72 +60,172 @@ export class RagService {
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
     @Optional() @InjectModel(Contact.name) private readonly contactModel?: Model<ContactDocument>,
     @Optional() @InjectModel(ExtractedLead.name) private readonly extractedLeadModel?: Model<ExtractedLeadDocument>,
+    @Optional() private readonly r2StorageService?: R2StorageService,
   ) { }
 
+  private inferMimeType(fileType?: string | null, explicitMime?: string | null): string {
+    if (explicitMime && explicitMime !== 'application/octet-stream') {
+      return explicitMime;
+    }
+    const ext = (fileType || 'txt').toLowerCase().replace(/^\./, '');
+    return EXT_TO_MIME[ext] || 'application/octet-stream';
+  }
+
+  private normalizeFileType(fileType?: string, fileName?: string): string {
+    const raw = (fileType || fileName?.split('.').pop() || 'txt').toLowerCase().replace(/^\./, '');
+    if (raw === 'yml') return 'yaml';
+    if (raw === 'doc') return 'docx';
+    if (['pdf', 'docx', 'yaml', 'json', 'csv', 'txt'].includes(raw)) return raw;
+    return 'txt';
+  }
 
   /**
-   * Parses, chunks, vectorizes, and indexes multi-format documents (.pdf, .docx, .yaml, .json, .csv, .txt)
+   * Parses, stores original file in Cloudflare R2 (with atomic quota reservation),
+   * chunks, vectorizes, and indexes multi-format documents (.pdf, .docx, .yaml, .json, .csv, .txt).
    */
   async ingestDocument(
     workspaceId: string,
     fileBuffer: Buffer,
     fileName: string,
     fileType: string,
-  ): Promise<{ docId: string; totalChunks: number; title: string }> {
+    mimeType?: string,
+  ): Promise<KnowledgeIngestResult> {
     if (this.subscriptionLockService) {
       await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.AI_FEATURES);
     }
 
+    if (!fileBuffer || fileBuffer.length === 0) {
+      throw new BadRequestException('Uploaded knowledge document cannot be empty.');
+    }
+
     const docId = `doc_${crypto.randomBytes(8).toString('hex')}`;
-    const ext = (fileType || fileName.split('.').pop() || 'txt').toLowerCase();
+    const ext = this.normalizeFileType(fileType, fileName);
+    const resolvedMimeType = this.inferMimeType(ext, mimeType);
+    const fileSizeBytes = fileBuffer.length;
 
-    this.logger.log(`[RagService] Ingesting multi-format document "${fileName}" (Type: ${ext}) for workspace: ${workspaceId}`);
+    this.logger.log(`[RagService] Ingesting multi-format document "${fileName}" (Type: ${ext}, ${fileSizeBytes} bytes) for workspace: ${workspaceId}`);
 
-    // 1. Extract raw text from file buffer
+    // 1. Extract raw text from file buffer and chunk into 500-token overlapping blocks
     const fullText = await this.documentParserService.parseDocument(fileBuffer, fileName, ext);
-
-    // 2. Chunk document text into overlapping 500-token blocks
     const chunks = this.chunkingService.splitText(fullText, 500, 50);
 
-    this.logger.log(`[RagService] Document split into ${chunks.length} chunks. Generating Gemini 768-dim embeddings...`);
-
-    // 3. Generate embeddings and store unique chunks (prevent duplicate chunk ingestion)
-    let ingestedCount = 0;
+    // Filter duplicate chunks prior to reserving storage / uploading to R2
+    const uniqueChunks: Array<{ chunkIndex: number; content: string; contentHash: string }> = [];
+    let existingDuplicateDocId: string | undefined;
     for (const chunk of chunks) {
-      const existing = await this.knowledgeModel.findOne({
+      const existingQuery = this.knowledgeModel.findOne({
         workspaceId,
         contentHash: chunk.contentHash,
-      }).select('_id').lean();
+      });
+      const existing = await (typeof existingQuery?.select === 'function'
+        ? existingQuery.select('_id docId').lean()
+        : existingQuery);
 
       if (existing) {
         this.logger.debug(`[RagService] Skipping duplicate chunk hash ${chunk.contentHash} for "${fileName}"`);
+        if (!existingDuplicateDocId && (existing as any).docId) {
+          existingDuplicateDocId = (existing as any).docId;
+        }
         continue;
       }
-
-      const embedding = await this.geminiService.generateEmbedding(chunk.content, { workspaceId, feature: 'embedding' });
-
-      await this.knowledgeModel.create({
-        workspaceId,
-        docId,
-        title: fileName,
-        fileType: ext,
-        chunkIndex: chunk.chunkIndex,
-        content: chunk.content,
-        contentHash: chunk.contentHash,
-        embedding,
-      });
-      ingestedCount++;
+      uniqueChunks.push(chunk);
     }
 
-    return {
-      docId,
-      totalChunks: ingestedCount,
-      title: fileName,
-    };
+    if (uniqueChunks.length === 0) {
+      return {
+        docId: existingDuplicateDocId || docId,
+        totalChunks: 0,
+        title: fileName,
+        originalFileName: fileName,
+        mimeType: resolvedMimeType,
+        fileSizeBytes: 0,
+        storageProvider: 'inline',
+        duplicate: true,
+      };
+    }
+
+    // 2. Atomically reserve workspace storage quota before uploading to R2
+    let reserved = false;
+    if (this.subscriptionLockService && typeof this.subscriptionLockService.reserveStorageQuota === 'function') {
+      await this.subscriptionLockService.reserveStorageQuota(workspaceId, fileSizeBytes);
+      reserved = true;
+    }
+
+    let r2Key: string | null = null;
+    let storageProvider: 'r2' | 'inline' | 'mock' = 'inline';
+
+    try {
+      // 3. Upload original file to Cloudflare R2
+      if (this.r2StorageService) {
+        r2Key = this.r2StorageService.buildObjectKey(workspaceId, 'knowledge', fileName, docId);
+        const uploadRes = await this.r2StorageService.uploadObject({
+          key: r2Key,
+          body: fileBuffer,
+          contentType: resolvedMimeType,
+          contentLength: fileSizeBytes,
+          metadata: {
+            workspaceId,
+            docId,
+            originalFileName: fileName,
+          },
+        });
+        storageProvider = uploadRes.provider;
+      }
+
+      this.logger.log(`[RagService] Document split into ${uniqueChunks.length} new chunks. Generating Gemini 768-dim embeddings...`);
+
+      // 4. Generate embeddings and store chunks linked to docId + R2 metadata
+      let ingestedCount = 0;
+      for (const chunk of uniqueChunks) {
+        const embedding = await this.geminiService.generateEmbedding(chunk.content, { workspaceId, feature: 'embedding' });
+
+        await this.knowledgeModel.create({
+          workspaceId,
+          docId,
+          title: fileName,
+          fileType: ext,
+          chunkIndex: chunk.chunkIndex,
+          content: chunk.content,
+          contentHash: chunk.contentHash,
+          embedding,
+          r2Key,
+          originalFileName: fileName,
+          mimeType: resolvedMimeType,
+          fileSizeBytes,
+          storageProvider,
+        });
+        ingestedCount++;
+      }
+
+      if (reserved && this.subscriptionLockService && typeof this.subscriptionLockService.commitStorageReservation === 'function') {
+        await this.subscriptionLockService.commitStorageReservation(workspaceId, fileSizeBytes);
+      }
+
+      return {
+        docId,
+        totalChunks: ingestedCount,
+        title: fileName,
+        r2Key,
+        originalFileName: fileName,
+        mimeType: resolvedMimeType,
+        fileSizeBytes,
+        storageProvider,
+      };
+    } catch (err) {
+      if (r2Key && this.r2StorageService) {
+        await this.r2StorageService.deleteObject(r2Key).catch((cleanupErr: any) =>
+          this.logger.warn(`[RagService] Failed rolling back R2 object ${r2Key}: ${cleanupErr?.message}`),
+        );
+      }
+      if (reserved && this.subscriptionLockService && typeof this.subscriptionLockService.releaseStorageReservation === 'function') {
+        await this.subscriptionLockService.releaseStorageReservation(workspaceId, fileSizeBytes).catch(() => {});
+      }
+      throw err;
+    }
   }
 
   /**
-   * Uploads raw text string as a document
+   * Uploads raw text string as a document (stored in R2 and counted against quota when available)
    */
   async uploadKnowledgeDoc(workspaceId: string, title: string, content: string): Promise<Knowledge> {
     if (this.subscriptionLockService) {
@@ -110,22 +243,73 @@ export class RagService {
     }
 
     const docId = `doc_${crypto.randomBytes(8).toString('hex')}`;
-    const embedding = await this.geminiService.generateEmbedding(content, { workspaceId, feature: 'embedding' });
+    const safeTitle = (title || 'knowledge-note').trim();
+    const originalFileName = safeTitle.endsWith('.txt') ? safeTitle : `${safeTitle}.txt`;
+    const fileBuffer = Buffer.from(content || '', 'utf8');
+    const fileSizeBytes = fileBuffer.length;
 
-    return this.knowledgeModel.create({
-      workspaceId,
-      docId,
-      title,
-      fileType: 'txt',
-      chunkIndex: 0,
-      content,
-      contentHash,
-      embedding,
-    });
+    let reserved = false;
+    if (this.subscriptionLockService && typeof this.subscriptionLockService.reserveStorageQuota === 'function') {
+      await this.subscriptionLockService.reserveStorageQuota(workspaceId, fileSizeBytes);
+      reserved = true;
+    }
+
+    let r2Key: string | null = null;
+    let storageProvider: 'r2' | 'inline' | 'mock' = 'inline';
+
+    try {
+      if (this.r2StorageService) {
+        r2Key = this.r2StorageService.buildObjectKey(workspaceId, 'knowledge', originalFileName, docId);
+        const uploadRes = await this.r2StorageService.uploadObject({
+          key: r2Key,
+          body: fileBuffer,
+          contentType: 'text/plain; charset=utf-8',
+          contentLength: fileSizeBytes,
+          metadata: {
+            workspaceId,
+            docId,
+            originalFileName,
+          },
+        });
+        storageProvider = uploadRes.provider;
+      }
+
+      const embedding = await this.geminiService.generateEmbedding(content, { workspaceId, feature: 'embedding' });
+
+      const created = await this.knowledgeModel.create({
+        workspaceId,
+        docId,
+        title: safeTitle,
+        fileType: 'txt',
+        chunkIndex: 0,
+        content,
+        contentHash,
+        embedding,
+        r2Key,
+        originalFileName,
+        mimeType: 'text/plain',
+        fileSizeBytes,
+        storageProvider,
+      });
+
+      if (reserved && this.subscriptionLockService && typeof this.subscriptionLockService.commitStorageReservation === 'function') {
+        await this.subscriptionLockService.commitStorageReservation(workspaceId, fileSizeBytes);
+      }
+
+      return created;
+    } catch (err) {
+      if (r2Key && this.r2StorageService) {
+        await this.r2StorageService.deleteObject(r2Key).catch(() => {});
+      }
+      if (reserved && this.subscriptionLockService && typeof this.subscriptionLockService.releaseStorageReservation === 'function') {
+        await this.subscriptionLockService.releaseStorageReservation(workspaceId, fileSizeBytes).catch(() => {});
+      }
+      throw err;
+    }
   }
 
   /**
-   * Retrieves the entire knowledge base for a workspace
+   * Retrieves the entire knowledge base chunks for a workspace
    */
   async getKnowledgeBase(workspaceId: string): Promise<KnowledgeDocument[]> {
     this.logger.log(`[RagService] Fetching knowledge base for workspace: ${workspaceId}`);
@@ -133,26 +317,305 @@ export class RagService {
     return this.knowledgeModel
       .find({ workspaceId })
       .sort({ docId: 1, chunkIndex: 1 })
-      .select(" -embedding")
+      .select(' -embedding')
       .exec();
+  }
+
+  /**
+   * Retrieves unique Knowledge Base documents grouped by docId with R2 metadata & download endpoint.
+   */
+  async getKnowledgeDocuments(workspaceId: string): Promise<
+    Array<{
+      docId: string;
+      id: string;
+      title: string;
+      originalFileName: string;
+      fileType: string;
+      mimeType: string;
+      fileSizeBytes: number;
+      r2Key: string | null;
+      storageProvider: string;
+      chunkCount: number;
+      preview: string;
+      downloadUrl: string;
+      createdAt: Date | string | null;
+    }>
+  > {
+    const chunks = await this.getKnowledgeBase(workspaceId);
+    const grouped = new Map<string, any>();
+
+    for (const chunk of chunks as any[]) {
+      const key = chunk.docId || String(chunk._id);
+      const existing = grouped.get(key);
+      if (!existing) {
+        grouped.set(key, {
+          docId: key,
+          id: String(chunk._id),
+          title: chunk.title,
+          originalFileName: chunk.originalFileName || chunk.title,
+          fileType: chunk.fileType || 'txt',
+          mimeType: chunk.mimeType || this.inferMimeType(chunk.fileType),
+          fileSizeBytes: Number(chunk.fileSizeBytes ?? 0),
+          r2Key: chunk.r2Key ?? null,
+          storageProvider: chunk.storageProvider || 'inline',
+          chunkCount: 1,
+          preview: String(chunk.content || '').slice(0, 200),
+          downloadUrl: `/api/ai/knowledge/${encodeURIComponent(key)}/download`,
+          createdAt: chunk.createdAt || null,
+        });
+      } else {
+        existing.chunkCount += 1;
+        if (!existing.r2Key && chunk.r2Key) existing.r2Key = chunk.r2Key;
+        if (!existing.fileSizeBytes && chunk.fileSizeBytes) {
+          existing.fileSizeBytes = Number(chunk.fileSizeBytes);
+        }
+      }
+    }
+
+    return Array.from(grouped.values());
+  }
+
+  private buildDocOrChunkFilter(workspaceId: string, id: string): Record<string, any> {
+    const filter: Record<string, any> = { workspaceId };
+    if (Types.ObjectId.isValid(id)) {
+      filter.$or = [{ _id: id }, { docId: id }];
+    } else {
+      filter.docId = id;
+    }
+    return filter;
+  }
+
+  /**
+   * Resolves either a presigned R2 URL or an authenticated file stream for a knowledge document.
+   */
+  async getKnowledgeDownload(
+    workspaceId: string,
+    id: string,
+    options: { mode?: 'stream' | 'url'; expiresInSeconds?: number } = {},
+  ): Promise<
+    | {
+        mode: 'url';
+        downloadUrl: string;
+        expiresInSeconds: number;
+        filename: string;
+        mimeType: string;
+        fileSizeBytes: number;
+        storageProvider: 'r2' | 'inline' | 'mock';
+        docId: string;
+      }
+    | {
+        mode: 'stream';
+        stream: Readable;
+        filename: string;
+        mimeType: string;
+        contentLength?: number;
+        docId: string;
+      }
+  > {
+    const filter = this.buildDocOrChunkFilter(workspaceId, id);
+    const matches = await this.knowledgeModel
+      .find(filter)
+      .sort({ chunkIndex: 1 })
+      .select('-embedding')
+      .exec();
+
+    if (!matches || matches.length === 0) {
+      throw new NotFoundException('Knowledge document not found');
+    }
+
+    const primary = matches[0] as any;
+    const docId = primary.docId || String(primary._id);
+    const filename =
+      primary.originalFileName ||
+      (primary.title?.includes('.') ? primary.title : `${primary.title || docId}.${primary.fileType || 'txt'}`);
+    const mimeType = primary.mimeType || this.inferMimeType(primary.fileType);
+    const fileSizeBytes = Number(primary.fileSizeBytes ?? 0);
+    const expiresInSeconds = options.expiresInSeconds ?? 900;
+
+    if (options.mode === 'url') {
+      if (primary.r2Key && this.r2StorageService) {
+        try {
+          const signed = await this.r2StorageService.getSignedDownloadUrl(primary.r2Key, {
+            expiresInSeconds,
+            downloadFilename: filename,
+            contentType: mimeType,
+          });
+          if (signed.provider === 'r2' && signed.url) {
+            return {
+              mode: 'url',
+              downloadUrl: signed.url,
+              expiresInSeconds: signed.expiresInSeconds,
+              filename,
+              mimeType,
+              fileSizeBytes,
+              storageProvider: 'r2',
+              docId,
+            };
+          }
+        } catch (err: any) {
+          this.logger.warn(`[RagService] Could not generate signed URL for ${primary.r2Key}: ${err?.message}`);
+        }
+      }
+
+      return {
+        mode: 'url',
+        downloadUrl: `/api/ai/knowledge/${encodeURIComponent(docId)}/download?mode=stream`,
+        expiresInSeconds,
+        filename,
+        mimeType,
+        fileSizeBytes,
+        storageProvider: (primary.storageProvider as any) || 'inline',
+        docId,
+      };
+    }
+
+    if (primary.r2Key && this.r2StorageService) {
+      try {
+        const streamRes = await this.r2StorageService.getObjectStream(primary.r2Key);
+        return {
+          mode: 'stream',
+          stream: streamRes.stream,
+          filename,
+          mimeType: streamRes.contentType || mimeType,
+          contentLength: fileSizeBytes || streamRes.contentLength,
+          docId,
+        };
+      } catch (err: any) {
+        this.logger.warn(`[RagService] R2 stream fallback to DB chunks for docId=${docId}: ${err?.message}`);
+      }
+    }
+
+    const allDocChunks = await this.knowledgeModel
+      .find({ workspaceId, docId })
+      .sort({ chunkIndex: 1 })
+      .select('-embedding')
+      .exec();
+
+    const fullText = (allDocChunks.length > 0 ? allDocChunks : matches)
+      .map((c: any) => c.content)
+      .join('\n\n');
+    const buf = Buffer.from(fullText, 'utf8');
+
+    return {
+      mode: 'stream',
+      stream: Readable.from(buf),
+      filename,
+      mimeType: 'text/plain; charset=utf-8',
+      contentLength: buf.length,
+      docId,
+    };
+  }
+
+  /**
+   * Deletes knowledge chunks/document by ID or docId, removes orphaned R2 objects,
+   * and decrements workspace storageUsedBytes.
+   */
+  async deleteKnowledgeDocWithReport(workspaceId: string, id: string): Promise<KnowledgeDeleteReport> {
+    if (this.subscriptionLockService) {
+      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.AI_FEATURES);
+    }
+    this.logger.log(`[RagService] Deleting knowledge document: ${id} in workspace: ${workspaceId}`);
+    const filter = this.buildDocOrChunkFilter(workspaceId, id);
+
+    // Collect metadata of chunks being deleted prior to deleteMany
+    let chunksToDelete: any[] = [];
+    try {
+      const findQuery = this.knowledgeModel.find(filter);
+      if (findQuery && typeof findQuery.sort === 'function') {
+        chunksToDelete = await findQuery.sort({ chunkIndex: 1 }).select('-embedding').exec();
+      }
+    } catch {
+      chunksToDelete = [];
+    }
+
+    const res = await this.knowledgeModel.deleteMany(filter);
+    const deletedChunks = res.deletedCount || 0;
+    if (deletedChunks === 0) {
+      return {
+        deleted: false,
+        deletedChunks: 0,
+        deletedR2Objects: 0,
+        releasedBytes: 0,
+        docIds: [],
+      };
+    }
+
+    const docIdsSet = new Set<string>();
+    const r2Targets = new Map<string, number>();
+    const inlineDocSizes = new Map<string, number>();
+
+    for (const chunk of chunksToDelete) {
+      const docId = chunk?.docId || String(chunk?._id || '');
+      if (docId) docIdsSet.add(docId);
+      const size = Math.max(0, Number(chunk?.fileSizeBytes ?? 0));
+      if (chunk?.r2Key) {
+        if (!r2Targets.has(chunk.r2Key)) {
+          r2Targets.set(chunk.r2Key, size);
+        }
+      } else if (docId && size > 0 && !inlineDocSizes.has(docId)) {
+        inlineDocSizes.set(docId, size);
+      }
+    }
+
+    let deletedR2Objects = 0;
+    let releasedBytes = 0;
+
+    for (const [r2Key, sizeBytes] of r2Targets.entries()) {
+      const remaining =
+        typeof this.knowledgeModel.countDocuments === 'function'
+          ? await this.knowledgeModel.countDocuments({ workspaceId, r2Key })
+          : 0;
+      if (remaining === 0) {
+        if (this.r2StorageService) {
+          try {
+            await this.r2StorageService.deleteObject(r2Key);
+            deletedR2Objects++;
+          } catch (err: any) {
+            this.logger.warn(`[RagService] Failed deleting R2 object ${r2Key}: ${err?.message}`);
+          }
+        }
+        if (
+          sizeBytes > 0 &&
+          this.subscriptionLockService &&
+          typeof this.subscriptionLockService.decrementStorageUsage === 'function'
+        ) {
+          await this.subscriptionLockService.decrementStorageUsage(workspaceId, sizeBytes);
+          releasedBytes += sizeBytes;
+        }
+      }
+    }
+
+    for (const [docId, sizeBytes] of inlineDocSizes.entries()) {
+      const remaining =
+        typeof this.knowledgeModel.countDocuments === 'function'
+          ? await this.knowledgeModel.countDocuments({ workspaceId, docId })
+          : 0;
+      if (
+        remaining === 0 &&
+        sizeBytes > 0 &&
+        this.subscriptionLockService &&
+        typeof this.subscriptionLockService.decrementStorageUsage === 'function'
+      ) {
+        await this.subscriptionLockService.decrementStorageUsage(workspaceId, sizeBytes);
+        releasedBytes += sizeBytes;
+      }
+    }
+
+    return {
+      deleted: true,
+      deletedChunks,
+      deletedR2Objects,
+      releasedBytes,
+      docIds: Array.from(docIdsSet),
+    };
   }
 
   /**
    * Deletes a knowledge document by ID or docId
    */
   async deleteKnowledgeDoc(workspaceId: string, id: string): Promise<boolean> {
-    if (this.subscriptionLockService) {
-      await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.AI_FEATURES);
-    }
-    this.logger.log(`[RagService] Deleting knowledge document: ${id} in workspace: ${workspaceId}`);
-    let filter: any = { workspaceId };
-    if (Types.ObjectId.isValid(id)) {
-      filter.$or = [{ _id: id }, { docId: id }];
-    } else {
-      filter.docId = id;
-    }
-    const res = await this.knowledgeModel.deleteMany(filter);
-    return (res.deletedCount || 0) > 0;
+    const report = await this.deleteKnowledgeDocWithReport(workspaceId, id);
+    return report.deleted;
   }
 
   /**
@@ -173,7 +636,7 @@ export class RagService {
     let historyContextText = '';
     if (conversationId) {
       try {
-        const conversation = await this.conversationModel.findById(conversationId);
+        const conversation = await this.conversationModel.findOne({ _id: conversationId, workspaceId });
         const userSummary = conversation?.summary;
         const recentMsgs = await this.messageService.getMessageHistory(workspaceId, conversationId);
         const last10 = recentMsgs.slice(-10);
@@ -247,11 +710,14 @@ export class RagService {
     if (contextDocs.length === 0) {
       this.logger.warn(`[RagService] No relevant knowledge documents passed similarity threshold for query: "${query}"`);
       if (conversationId) {
-        await this.conversationModel.findByIdAndUpdate(conversationId, {
-          isHumanTakeover: true,
-          needsHumanIntervention: true,
-          status: 'open',
-        }).catch((err: any) => this.logger.warn(`[RagService] Could not escalate conversation ${conversationId}: ${err.message}`));
+        await this.conversationModel.findOneAndUpdate(
+          { _id: conversationId, workspaceId },
+          {
+            isHumanTakeover: true,
+            needsHumanIntervention: true,
+            status: 'open',
+          },
+        ).catch((err: any) => this.logger.warn(`[RagService] Could not escalate conversation ${conversationId}: ${err.message}`));
       }
       return {
         answer: "I apologize, but I do not have verified information in our knowledge base to answer your question accurately. I have routed your inquiry to our support team, and an agent will follow up with you shortly.",
@@ -278,7 +744,14 @@ export class RagService {
         const [startH, startM] = (operatingHours.startTime || '09:00').split(':').map(Number);
         const [endH, endM] = (operatingHours.endTime || '18:00').split(':').map(Number);
         const isWorkDay = Array.isArray(operatingHours.workDays) ? operatingHours.workDays.includes(currentDay) : true;
-        const isWithinHours = isWorkDay && currentTimeMinutes >= ((startH || 9) * 60 + (startM || 0)) && currentTimeMinutes < ((endH || 18) * 60 + (endM || 0));
+        const resolvedStartH = Number.isFinite(startH) ? startH : 9;
+        const resolvedStartM = Number.isFinite(startM) ? startM : 0;
+        const resolvedEndH = Number.isFinite(endH) ? endH : 18;
+        const resolvedEndM = Number.isFinite(endM) ? endM : 0;
+        const isWithinHours =
+          isWorkDay &&
+          currentTimeMinutes >= resolvedStartH * 60 + resolvedStartM &&
+          currentTimeMinutes < resolvedEndH * 60 + resolvedEndM;
 
         businessTimeContext = `Current Business Time: ${dayStr} ${timeStr} (${tz})\nBusiness Operating Status: ${isWithinHours ? 'OPEN' : 'CLOSED'} (Operating Hours: ${operatingHours.startTime} - ${operatingHours.endTime})`;
       } catch (_) {}
@@ -329,11 +802,14 @@ If no lead details are detected, return a normal concise reply.`;
     } catch (err: any) {
       this.logger.error(`[RagService] Gemini completion failed: ${err.message}`);
       if (conversationId) {
-        await this.conversationModel.findByIdAndUpdate(conversationId, {
-          isHumanTakeover: true,
-          needsHumanIntervention: true,
-          status: 'open',
-        }).catch((e: any) => this.logger.warn(`[RagService] Could not escalate conversation ${conversationId}: ${e.message}`));
+        await this.conversationModel.findOneAndUpdate(
+          { _id: conversationId, workspaceId },
+          {
+            isHumanTakeover: true,
+            needsHumanIntervention: true,
+            status: 'open',
+          },
+        ).catch((e: any) => this.logger.warn(`[RagService] Could not escalate conversation ${conversationId}: ${e.message}`));
       }
       return {
         answer: "I apologize, but I am unable to process your request with verified accuracy right now. I have escalated this conversation to our support team for personal assistance.",
