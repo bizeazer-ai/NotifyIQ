@@ -267,39 +267,9 @@ export default function DashboardLayout() {
               />
             )}
           </div>
-
-          {/* Collapse / Expand Button Inside Sidebar Header */}
-          <button
-            type="button"
-            className="sidebar-collapse-btn desktop-sidebar-toggle"
-            onClick={toggleSidebarCollapsed}
-            aria-label={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
-            title={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
-            onMouseEnter={(e) => showCollapsedTooltip('Expand Sidebar', e.currentTarget)}
-            onMouseLeave={hideCollapsedTooltip}
-          >
-            <Icon name={sidebarCollapsed ? 'panel-left-open' : 'panel-left-close'} size={16} />
-          </button>
         </div>
 
-        {sidebarCollapsed ? (
-          <div
-            className="workspace-collapsed-pill"
-            onMouseEnter={(e) =>
-              showCollapsedTooltip(
-                `${currentWorkspace?.name || 'Workspace'} • ${isConnected ? 'META API ONLINE' : t('mockActive')}`,
-                e.currentTarget
-              )
-            }
-            onMouseLeave={hideCollapsedTooltip}
-            title={`${currentWorkspace?.name || 'Workspace'} (${isConnected ? 'Online' : 'Offline'})`}
-          >
-            <span className="ws-collapsed-monogram">
-              {(currentWorkspace?.name || 'WS').substring(0, 2).toUpperCase()}
-            </span>
-            <span className={`ws-collapsed-dot ${isConnected ? 'online' : 'offline'}`} />
-          </div>
-        ) : (
+        {!sidebarCollapsed && (
           <div className="workspace-badge">
             <div className="ws-label">{t('workspace')}</div>
             <div className="ws-name">
@@ -575,41 +545,32 @@ export default function DashboardLayout() {
           </div>
         )}
 
-        {/* User profile & Logout */}
+        {/* Sidebar Footer: Sign Out & Collapse Toggle */}
         <div className="user-profile">
-          <Link
-            to="/profile"
-            onClick={() => setMobileMenuOpen(false)}
-            style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}
-            title="Manage Profile, Password & Settings"
-            onMouseEnter={(e) =>
-              showCollapsedTooltip(`${user?.name || user?.email?.split('@')[0] || 'User'} (Profile)`, e.currentTarget)
-            }
-            onMouseLeave={hideCollapsedTooltip}
-          >
-            <div className="user-profile-row" style={{ cursor: 'pointer' }}>
-              <div className="avatar">{getInitials(user?.email)}</div>
-              <div className="user-info" style={{ flex: 1 }}>
-                <div className="name">
-                  {user?.name || (user?.email ? user.email.split('@')[0] : 'User')}
-                </div>
-                <div className="role">
-                  {user?.role === 'admin' ? 'Workspace Admin' : 'Agent User'}
-                </div>
-              </div>
-            </div>
-          </Link>
-          <button
-            className="logout-btn"
-            onClick={handleLogout}
-            title="Sign Out"
-            aria-label="Sign Out"
-            onMouseEnter={(e) => showCollapsedTooltip('Sign Out', e.currentTarget)}
-            onMouseLeave={hideCollapsedTooltip}
-          >
-            <Icon name="logout" size={15} />
-            <span>Sign Out</span>
-          </button>
+          <div className="sidebar-footer-actions">
+            <button
+              className="logout-btn"
+              onClick={handleLogout}
+              title="Sign Out"
+              aria-label="Sign Out"
+              onMouseEnter={(e) => showCollapsedTooltip('Sign Out', e.currentTarget)}
+              onMouseLeave={hideCollapsedTooltip}
+            >
+              <Icon name="logout" size={15} />
+              <span>Sign Out</span>
+            </button>
+            <button
+              type="button"
+              className="sidebar-collapse-btn desktop-sidebar-toggle"
+              onClick={toggleSidebarCollapsed}
+              aria-label={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+              title={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+              onMouseEnter={(e) => showCollapsedTooltip(sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar', e.currentTarget)}
+              onMouseLeave={hideCollapsedTooltip}
+            >
+              <Icon name={sidebarCollapsed ? 'panel-left-open' : 'panel-left-close'} size={16} />
+            </button>
+          </div>
         </div>
       </aside>
 
