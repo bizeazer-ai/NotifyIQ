@@ -100,23 +100,25 @@ export default function KnowledgeBasePage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiClient.get<{ data: KnowledgeDoc[] }>('/api/ai/knowledge/documents');
-      if (Array.isArray(res?.data)) {
-        setDocuments(res.data);
-        return;
+      try {
+        const res = await apiClient.get<{ data: KnowledgeDoc[] }>('/api/ai/knowledge/documents');
+        if (Array.isArray(res?.data)) {
+          setDocuments(res.data);
+          return;
+        }
+      } catch {
+        // Fall back to chunk list endpoint
       }
-    } catch {
-      // Fall back to chunk list endpoint
-    }
 
-    try {
-      const res = await apiClient.get<{ data: KnowledgeDoc[] }>('/api/ai/knowledge');
-      if (res?.data) {
-        setDocuments(res.data);
+      try {
+        const res = await apiClient.get<{ data: KnowledgeDoc[] }>('/api/ai/knowledge');
+        if (res?.data) {
+          setDocuments(res.data);
+        }
+      } catch (err: any) {
+        setError(err?.message || 'Failed to fetch knowledge base documents from backend.');
+        setDocuments([]);
       }
-    } catch (err: any) {
-      setError(err?.message || 'Failed to fetch knowledge base documents from backend.');
-      setDocuments([]);
     } finally {
       setLoading(false);
     }
