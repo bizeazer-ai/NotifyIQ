@@ -359,8 +359,6 @@ export class BillingController {
   ) {
     const isMock = process.env.MOCK_SERVICES === 'true';
     let verifiedPayload = req.body;
-    // console.log("VerifiedPayload", req.body);
-    console.log("ISMOCK", isMock, "process.env.MOCK_SERVICES", process.env.MOCK_SERVICES, "env webhook", env.STRIPE_WEBHOOK_SECRET);
     if (!isMock) {
       const webhookSecret = env.STRIPE_WEBHOOK_SECRET;
       if (!webhookSecret) {
@@ -392,8 +390,6 @@ export class BillingController {
     }
 
     const event = verifiedPayload?.type;
-    console.log("RAW PAYLOAD: ", req.body);
-    console.log("VERIFIED PAYLOAD: ", verifiedPayload);
     await this.billingService.handleStripeWebhook(event, verifiedPayload);
 
     return { success: true };

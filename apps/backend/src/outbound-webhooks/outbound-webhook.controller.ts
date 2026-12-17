@@ -13,11 +13,12 @@ import {
 } from '@nestjs/common';
 import { OutboundWebhooksService } from './outbound-webhook.service.js';
 import { RegisterWebhookDto, UpdateWebhookDto, SUPPORTED_EVENTS } from './dto/webhook.dto.js';
-import { AuthGuard, WorkspaceGuard, RequireScopes } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, WorkspaceRolesGuard, RequireScopes } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
+import { WorkspaceRoles } from '../common/decorators/workspace-roles.decorator.js';
 
 @Controller('api/webhooks')
-@UseGuards(AuthGuard, WorkspaceGuard)
+@UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
 export class OutboundWebhooksController {
   constructor(private readonly service: OutboundWebhooksService) {}
 
@@ -70,6 +71,7 @@ export class OutboundWebhooksController {
    * Returns the plaintext HMAC secret ONE TIME — store it securely.
    */
   @Post()
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('webhook')
   async register(@Req() req: AuthenticatedRequest, @Body() dto: RegisterWebhookDto) {
     const workspaceId = req.workspaceId as string;
@@ -85,6 +87,7 @@ export class OutboundWebhooksController {
    * Update URL, events, description, or active status.
    */
   @Patch(':id')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('webhook')
   async update(
     @Req() req: AuthenticatedRequest,
@@ -104,6 +107,7 @@ export class OutboundWebhooksController {
    * Permanently remove a webhook endpoint.
    */
   @Delete(':id')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('webhook')
   @HttpCode(HttpStatus.OK)
   async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
@@ -118,6 +122,7 @@ export class OutboundWebhooksController {
    * Returns the new plaintext secret ONE TIME.
    */
   @Post(':id/rotate-secret')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('webhook')
   async rotateSecret(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;
@@ -133,6 +138,7 @@ export class OutboundWebhooksController {
    * Send a test message.inbound payload to verify endpoint connectivity.
    */
   @Post(':id/test')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('webhook')
   async test(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;

@@ -19,6 +19,7 @@ import { Workspace, WorkspaceDocument } from '../database/schemas/workspace.sche
 import { User, UserDocument } from '../database/schemas/user.schema.js';
 import { AuditLog, AuditLogDocument } from '../database/schemas/audit-log.schema.js';
 import { EmailService } from '../email/email.service.js';
+import { resolveWorkspaceBrandingDoc } from '../workspaces/branding.util.js';
 import {
   VerifyEmailDto,
   ResendVerificationDto,
@@ -47,26 +48,61 @@ export class AuthService implements OnModuleInit {
     }
   }
 
+  private async resolveWorkspaceUsersByEmail(
+    emailLower: string,
+    workspaceId?: string,
+    workspaceSlug?: string,
+  ): Promise<UserDocument[]> {
+    if (workspaceId) {
+      const user = await this.userModel.findOne({ email: emailLower, workspaceId });
+      return user ? [user] : [];
+    }
+    if (workspaceSlug) {
+      const ws = await this.workspaceModel.findOne?.({ slug: workspaceSlug.toLowerCase().trim() });
+      if (!ws) return [];
+      const user = await this.userModel.findOne({ email: emailLower, workspaceId: ws._id.toString() });
+      return user ? [user] : [];
+    }
+    if (typeof (this.userModel as any).find === 'function') {
+      const candidates = await (this.userModel as any).find({ email: emailLower });
+      if (Array.isArray(candidates) && candidates.length > 0) {
+        return candidates;
+      }
+    }
+    const single = await this.userModel.findOne({ email: emailLower });
+    return single ? [single] : [];
+  }
+
   async register(
     dto: RegisterPayload,
   ): Promise<{ requiresVerification: boolean; email: string; message: string }> {
     const emailLower = dto.email.toLowerCase().trim();
     const rawPassword = dto.password || dto.passwordLegacy || '';
 
-    // Check if user already exists
-    const existingUser = await this.userModel.findOne({ email: emailLower });
-    if (existingUser) {
+    // Allow staff/invited agents to register their own workspace while preventing duplicate owner/admin accounts
+    const existingOwner = await this.userModel.findOne({
+      email: emailLower,
+      role: { $in: ['owner', 'admin'] },
+    });
+    if (existingOwner) {
       throw new ConflictException('User with this email already registered');
     }
 
-    // 1. Create Workspace
-    const slug = dto.workspaceName
+    // 1. Create Workspace (ensure unique slug)
+    const baseSlug = dto.workspaceName
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/(^-|-$)/g, '');
+    let slug = baseSlug || `ws-${Date.now()}`;
+    if (typeof (this.workspaceModel as any).findOne === 'function') {
+      const slugCollision = await (this.workspaceModel as any).findOne({ slug });
+      if (slugCollision) {
+        slug = `${slug}-${crypto.randomBytes(3).toString('hex')}`;
+      }
+    }
     const workspace = await this.workspaceModel.create({
       name: dto.workspaceName.trim(),
-      slug: slug || `ws-${Date.now()}`,
+      slug,
       plan: 'free',
       currency: 'USD',
       active: true,
@@ -159,6 +195,8 @@ export class AuthService implements OnModuleInit {
       { expiresIn: '7d' },
     );
 
+    const branding = await resolveWorkspaceBrandingDoc(workspace, this.workspaceModel);
+
     this.logger.log(`Email verified successfully for user: ${user.email}`);
 
     return {
@@ -175,6 +213,7 @@ export class AuthService implements OnModuleInit {
         name: workspace.name,
         slug: workspace.slug,
         referralSource: workspace.referralSource,
+        branding,
       },
       message: 'Email verified successfully! Welcome to NotifyIQ.',
     };
@@ -182,9 +221,9 @@ export class AuthService implements OnModuleInit {
 
   async resendVerification(dto: ResendVerificationDto): Promise<{ success: boolean; message: string }> {
     const emailLower = dto.email.toLowerCase().trim();
-    const user = await this.userModel.findOne({ email: emailLower });
+    const users = await this.resolveWorkspaceUsersByEmail(emailLower, dto.workspaceId, dto.workspaceSlug);
 
-    if (!user) {
+    if (users.length === 0) {
       // Security standard: generic message prevents email enumeration
       return {
         success: true,
@@ -192,19 +231,22 @@ export class AuthService implements OnModuleInit {
       };
     }
 
-    if (user.isEmailVerified) {
+    const unverifiedUsers = users.filter((u) => !u.isEmailVerified);
+    if (unverifiedUsers.length === 0) {
       return {
         success: true,
         message: 'This email is already verified. You can sign in directly.',
       };
     }
 
-    const emailVerificationToken = crypto.randomBytes(32).toString('hex');
-    user.emailVerificationToken = emailVerificationToken;
-    user.emailVerificationExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    await user.save();
+    for (const user of unverifiedUsers) {
+      const emailVerificationToken = crypto.randomBytes(32).toString('hex');
+      user.emailVerificationToken = emailVerificationToken;
+      user.emailVerificationExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      await user.save();
 
-    await this.emailService.sendVerificationEmail(user.email, user.name, emailVerificationToken);
+      await this.emailService.sendVerificationEmail(user.email, user.name, emailVerificationToken);
+    }
 
     return {
       success: true,
@@ -214,9 +256,9 @@ export class AuthService implements OnModuleInit {
 
   async forgotPassword(dto: ForgotPasswordDto): Promise<{ success: boolean; message: string }> {
     const emailLower = dto.email.toLowerCase().trim();
-    const user = await this.userModel.findOne({ email: emailLower });
+    const users = await this.resolveWorkspaceUsersByEmail(emailLower, dto.workspaceId, dto.workspaceSlug);
 
-    if (!user) {
+    if (users.length === 0) {
       // Security standard: generic message prevents email enumeration
       return {
         success: true,
@@ -224,12 +266,14 @@ export class AuthService implements OnModuleInit {
       };
     }
 
-    const passwordResetToken = crypto.randomBytes(32).toString('hex');
-    user.passwordResetToken = passwordResetToken;
-    user.passwordResetExpires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-    await user.save();
+    for (const user of users) {
+      const passwordResetToken = crypto.randomBytes(32).toString('hex');
+      user.passwordResetToken = passwordResetToken;
+      user.passwordResetExpires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+      await user.save();
 
-    await this.emailService.sendPasswordResetEmail(user.email, user.name, passwordResetToken);
+      await this.emailService.sendPasswordResetEmail(user.email, user.name, passwordResetToken);
+    }
 
     return {
       success: true,
@@ -369,6 +413,8 @@ export class AuthService implements OnModuleInit {
       { expiresIn: '7d' },
     );
 
+    const branding = await resolveWorkspaceBrandingDoc(workspace, this.workspaceModel);
+
     return {
       token,
       user: {
@@ -383,6 +429,7 @@ export class AuthService implements OnModuleInit {
         name: workspace.name,
         slug: workspace.slug,
         referralSource: workspace.referralSource,
+        branding,
       },
     };
   }
@@ -394,6 +441,9 @@ export class AuthService implements OnModuleInit {
     }
 
     const workspace = await this.workspaceModel.findById(user.workspaceId);
+    const branding = workspace
+      ? await resolveWorkspaceBrandingDoc(workspace, this.workspaceModel)
+      : null;
 
     return {
       id: user._id.toString(),
@@ -410,6 +460,7 @@ export class AuthService implements OnModuleInit {
           slug: workspace.slug,
           plan: workspace.plan,
           currency: workspace.currency,
+          branding,
         }
         : null,
     };

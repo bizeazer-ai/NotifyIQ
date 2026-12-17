@@ -9,7 +9,8 @@ import { WorkspacesService } from './workspaces.service.js';
 import { Workspace } from '../database/schemas/workspace.schema.js';
 import { AuditLog } from '../database/schemas/audit-log.schema.js';
 import { User } from '../database/schemas/user.schema.js';
-import { NotFoundException, ConflictException } from '@nestjs/common';
+import { NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
+import dns from 'dns';
 
 describe('WorkspacesService Whitelabel Architecture', () => {
   let service: WorkspacesService;
@@ -118,6 +119,23 @@ describe('WorkspacesService Whitelabel Architecture', () => {
       expect(branding.logoUrl).toBe('https://agency.com/logo.png');
       expect(branding.parentAgencyName).toBe('Master Agency');
     });
+
+    it('should preserve workspace themeMode and accentColor even when brandName/logoUrl/brandColor are unset', async () => {
+      mockWorkspaceModel.findById.mockResolvedValueOnce({
+        _id: 'ws_theme_only',
+        name: 'Theme Only WS',
+        whitelabel: {
+          themeMode: 'dark',
+          accentColor: '#10b981',
+        },
+      });
+
+      const branding = await service.resolveBranding('ws_theme_only');
+      expect(branding.themeMode).toBe('dark');
+      expect(branding.accentColor).toBe('#10b981');
+      expect(branding.brandName).toBe('Theme Only WS');
+      expect(branding.isSubAccountFallback).toBe(false);
+    });
   });
 
   describe('resolveByDomain', () => {
@@ -151,6 +169,22 @@ describe('WorkspacesService Whitelabel Architecture', () => {
         }),
       );
     });
+
+    it('should reject unanchored evil domain CNAME and DNS lookup failure outside mock mode', async () => {
+      process.env.MOCK_SERVICES = 'false';
+      mockWorkspaceModel.findById.mockResolvedValue(mockSubWorkspace);
+      const spy = jest.spyOn(dns.promises, 'resolveCname').mockResolvedValueOnce(['notifyiq.app.evil.com']);
+
+      await expect(
+        service.verifyCustomDomainCname('sub_ws_456', 'evil.client.com'),
+      ).rejects.toThrow(BadRequestException);
+
+      spy.mockRejectedValueOnce(new Error('ENOTFOUND'));
+      await expect(
+        service.verifyCustomDomainCname('sub_ws_456', 'fake.console.app'),
+      ).rejects.toThrow(BadRequestException);
+      spy.mockRestore();
+    });
   });
 
   describe('getMembers', () => {
@@ -169,6 +203,27 @@ describe('WorkspacesService Whitelabel Architecture', () => {
       });
       const res = await service.findById('sub_ws_456');
       expect(res).toBe(mockSubWorkspace);
+    });
+
+    it('should redact WABA secrets in getSanitizedWorkspace', async () => {
+      mockWorkspaceModel.findById.mockReturnValue({
+        exec: jest.fn().mockResolvedValue({
+          _id: 'ws_sec',
+          name: 'Secure WS',
+          waba: {
+            phoneNumberId: '123',
+            accessToken: 'secret-token',
+            webhookSecret: 'secret-wh',
+            flowPrivateKey: 'secret-key',
+          },
+        }),
+      });
+      const res = await service.getSanitizedWorkspace('ws_sec');
+      expect(res.waba.accessToken).toBeUndefined();
+      expect(res.waba.webhookSecret).toBeUndefined();
+      expect(res.waba.flowPrivateKey).toBeUndefined();
+      expect(res.waba.hasAccessToken).toBe(true);
+      expect(res.waba.hasFlowKey).toBe(true);
     });
   });
 });

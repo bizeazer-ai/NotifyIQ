@@ -1,11 +1,13 @@
 import { Controller, Get, Post, Delete, Body, Param, UseGuards, Req } from '@nestjs/common';
-import { AuthGuard, WorkspaceGuard, RequireScopes } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, WorkspaceRolesGuard, RequireScopes } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
+import { WorkspaceRoles } from '../common/decorators/workspace-roles.decorator.js';
 import { ApiKeysService } from './api-keys.service.js';
 import { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 
 @Controller('api/api-keys')
-@UseGuards(AuthGuard, WorkspaceGuard)
+@UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+@WorkspaceRoles('owner', 'admin')
 export class ApiKeysController {
   constructor(private readonly apiKeysService: ApiKeysService) {}
 

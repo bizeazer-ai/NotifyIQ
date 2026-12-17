@@ -164,6 +164,21 @@ describe('AuthService', () => {
         service.resetPassword({ token: 'invalid-token', newPassword: 'newPassword123' }),
       ).rejects.toThrow(BadRequestException);
     });
+
+    it('should handle forgotPassword across multiple workspace accounts when workspaceId is provided or omitted', async () => {
+      const user1 = { email: 'multi@corp.com', name: 'U1', workspaceId: 'ws1', save: jest.fn().mockResolvedValue(true) };
+      const user2 = { email: 'multi@corp.com', name: 'U2', workspaceId: 'ws2', save: jest.fn().mockResolvedValue(true) };
+      mockUserModel.find = jest.fn().mockResolvedValue([user1, user2]);
+      mockUserModel.findOne.mockResolvedValue(user2);
+
+      await service.forgotPassword({ email: 'multi@corp.com', workspaceId: 'ws2' });
+      expect(mockUserModel.findOne).toHaveBeenCalledWith({ email: 'multi@corp.com', workspaceId: 'ws2' });
+      expect(mockEmailService.sendPasswordResetEmail).toHaveBeenCalledTimes(1);
+
+      mockEmailService.sendPasswordResetEmail.mockClear();
+      await service.forgotPassword({ email: 'multi@corp.com' });
+      expect(mockEmailService.sendPasswordResetEmail).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('login verification check', () => {
@@ -210,6 +225,8 @@ describe('AuthService', () => {
         workspaceId: 'ws_target',
       });
       expect(res.workspace.id).toBe('ws_target');
+      expect(res.workspace.branding).toBeDefined();
+      expect(res.workspace.branding.brandName).toBe('Target Workspace');
     });
 
     it('should prompt workspace selection when multiple workspaces share credentials', async () => {

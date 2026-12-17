@@ -40,7 +40,7 @@ import { Conversation } from '../database/schemas/conversation.schema.js';
 import { Message } from '../database/schemas/message.schema.js';
 import { AuditLog } from '../database/schemas/audit-log.schema.js';
 import { Workspace } from '../database/schemas/workspace.schema.js';
-import { NotFoundException } from '@nestjs/common';
+import { NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 
 describe('ComplianceService (DPDP & GDPR)', () => {
   let service: ComplianceService;
@@ -145,6 +145,25 @@ describe('ComplianceService (DPDP & GDPR)', () => {
           action: 'compliance.export',
         }),
       );
+    });
+  });
+
+  describe('resolveAuthorizedExportFile', () => {
+    it('should reject path traversal and non-zip filenames', async () => {
+      await expect(
+        service.resolveAuthorizedExportFile('ws_123', '../secret.zip', 'test-workspace'),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.resolveAuthorizedExportFile('ws_123', 'report.txt', 'test-workspace'),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should reject cross-workspace export download when audit record and slug do not match', async () => {
+      (mockAuditLogModel as any).findOne = jest.fn().mockResolvedValue(null);
+      await expect(
+        service.resolveAuthorizedExportFile('ws_123', 'other-tenant_export_123.zip', 'test-workspace'),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });

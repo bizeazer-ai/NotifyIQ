@@ -23,6 +23,7 @@ import { MessagesService } from '../messages/messages.service.js';
 import { SocketGateway } from '../socket/socket.gateway.js';
 import { RedisService } from '../common/services/redis.service.js';
 import { OutboundWebhookDispatcher } from '../outbound-webhooks/outbound-webhook.dispatcher.js';
+import { assertSafeExternalUrl } from '../outbound-webhooks/url-safety.js';
 import { FlowExecutionEngine } from './flow-execution.engine.js';
 
 @Injectable()
@@ -384,6 +385,9 @@ export class CampaignFlowService {
       answer: answerValue,
       answeredAt: new Date(),
     };
+    if (typeof (session as any).markModified === 'function') {
+      (session as any).markModified('collectedAnswers');
+    }
 
     // Update stepHistory
     const lastHistory = session.stepHistory[session.stepHistory.length - 1];
@@ -820,35 +824,6 @@ export class CampaignFlowService {
     });
   }
 
-  private assertSafeExternalUrl(rawUrl: string): URL {
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl);
-    } catch {
-      throw new Error(`Invalid URL: ${rawUrl}`);
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error(`Unsupported URL protocol: ${parsed.protocol}`);
-    }
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '0.0.0.0' ||
-      host === '::1' ||
-      host === '[::1]' ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal') ||
-      /^127\./.test(host) ||
-      /^10\./.test(host) ||
-      /^192\.168\./.test(host) ||
-      /^169\.254\./.test(host) ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
-    ) {
-      throw new Error(`Blocked private/loopback host in external API URL: ${host}`);
-    }
-    return parsed;
-  }
-
   /**
    * Executes an external API operation configured on a campaign flow step
    * (delegates to FlowExecutionEngine.executeApiCallConfig when available, with SSRF-safe fallback).
@@ -899,7 +874,7 @@ export class CampaignFlowService {
         result = await (this.flowExecutionEngine as any).executeApiCallConfig(normalizedApiCall, contextVars);
       } else {
         const interpolatedUrl = this.interpolateText(apiCall.url, ctx);
-        this.assertSafeExternalUrl(interpolatedUrl);
+        await assertSafeExternalUrl(interpolatedUrl);
 
         const headers: Record<string, string> = { Accept: 'application/json' };
         if (apiCall.headers && typeof apiCall.headers === 'object') {

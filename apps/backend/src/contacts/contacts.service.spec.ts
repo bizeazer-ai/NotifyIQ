@@ -58,6 +58,16 @@ describe('ContactsService', () => {
       );
       expect(contacts).toEqual([mockContact]);
     });
+
+    it('should escape regex metacharacters when searching phone numbers like +91', async () => {
+      await expect(service.getContacts('ws_123', '+91(98)*?')).resolves.toEqual([mockContact]);
+      expect(mockContactModel.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: 'ws_123',
+          $or: expect.any(Array),
+        }),
+      );
+    });
   });
 
   describe('createContact', () => {

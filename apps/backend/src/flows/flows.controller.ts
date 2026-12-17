@@ -10,11 +10,12 @@ import {
   TriggerFlowDto,
   TestApiCallDto,
 } from './dto/index.js';
-import { AuthGuard, WorkspaceGuard, RequireScopes } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, WorkspaceRolesGuard, RequireScopes } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
+import { WorkspaceRoles } from '../common/decorators/workspace-roles.decorator.js';
 
 @Controller('api/flows')
-@UseGuards(AuthGuard, WorkspaceGuard)
+@UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
 export class FlowsController {
   constructor(
     private readonly flowsService: FlowsService,
@@ -23,6 +24,7 @@ export class FlowsController {
   ) {}
 
   @Post()
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async create(
     @Req() req: AuthenticatedRequest,
@@ -88,6 +90,7 @@ export class FlowsController {
   }
 
   @Post('test-api-call')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows', 'send')
   async testApiCall(@Body() dto: TestApiCallDto) {
     const result = await this.flowExecutionEngine.testApiCall(dto);
@@ -98,6 +101,7 @@ export class FlowsController {
   }
 
   @Post('test-simulation')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows', 'send')
   async testSimulation(
     @Req() req: AuthenticatedRequest,
@@ -167,6 +171,7 @@ export class FlowsController {
   }
 
   @Post(':flowId/test-simulation')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows', 'send')
   async testFlowSimulation(
     @Req() req: AuthenticatedRequest,
@@ -219,6 +224,7 @@ export class FlowsController {
   }
 
   @Post(':flowId/trigger')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows', 'send')
   async triggerFlow(
     @Req() req: AuthenticatedRequest,
@@ -254,6 +260,7 @@ export class FlowsController {
   }
 
   @Post(':flowId/execute')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows', 'send')
   async executeFlow(
     @Req() req: AuthenticatedRequest,
@@ -264,6 +271,7 @@ export class FlowsController {
   }
 
   @Put(':flowId')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async update(
     @Req() req: AuthenticatedRequest,
@@ -279,6 +287,7 @@ export class FlowsController {
   }
 
   @Patch(':flowId/toggle')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async toggleActive(
     @Req() req: AuthenticatedRequest,
@@ -294,6 +303,7 @@ export class FlowsController {
   }
 
   @Post(':flowId/cancel')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async cancelFlow(
     @Req() req: AuthenticatedRequest,
@@ -308,6 +318,7 @@ export class FlowsController {
   }
 
   @Post('sessions/:sessionId/cancel')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async cancelCampaignFlowSession(
     @Req() req: AuthenticatedRequest,
@@ -322,6 +333,7 @@ export class FlowsController {
   }
 
   @Post(':flowId/duplicate')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async duplicate(
     @Req() req: AuthenticatedRequest,
@@ -336,6 +348,7 @@ export class FlowsController {
   }
 
   @Delete(':flowId')
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async remove(
     @Req() req: AuthenticatedRequest,

@@ -67,7 +67,7 @@ describe('WebhookWorker Auto-Reply Engine', () => {
     },
   };
 
-  const mockConversation = { _id: 'conv_123', save: jest.fn() };
+  const mockConversation: any = { _id: 'conv_123', needsHumanIntervention: false, save: jest.fn() };
   const mockContact = { _id: 'contact_123', phone: '+919876543210' };
 
   const mockWorkspaceModel = { findOne: jest.fn().mockResolvedValue(mockWorkspace) };
@@ -141,6 +141,7 @@ describe('WebhookWorker Auto-Reply Engine', () => {
         'Complex query',
       );
 
+      expect(mockConversation.needsHumanIntervention).toBe(true);
       expect(mockSocketGateway.emitToWorkspace).toHaveBeenCalledWith(
         'ws_123',
         'escalation.alert',

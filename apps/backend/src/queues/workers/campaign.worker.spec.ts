@@ -438,5 +438,25 @@ describe('CampaignWorker', () => {
         process.env.MOCK_SERVICES = 'true';
       }
     });
+
+    it('should skip contacts belonging to a different workspace', async () => {
+      mockContactModel.findById.mockResolvedValueOnce({
+        ...mockContact,
+        _id: 'contact_other_ws',
+        workspaceId: 'ws_other',
+      });
+
+      const result = await processor({
+        data: {
+          campaignId: 'camp_cross_tenant',
+          workspaceId: 'ws_123',
+          templateName: 'hello_world',
+          contactIds: ['contact_other_ws'],
+        },
+      });
+
+      expect(result.successCount).toBe(0);
+      expect(result.skipCount).toBe(1);
+    });
   });
 });

@@ -791,7 +791,7 @@ describe('CampaignFlowService', () => {
       );
 
       expect(result.ok).toBe(false);
-      expect(result.error).toContain('Blocked private/loopback host');
+      expect(result.error).toContain('SSRF_BLOCKED');
     });
 
     it('should integrate real CampaignFlowService + real FlowExecutionEngine end-to-end with responseMappings', async () => {

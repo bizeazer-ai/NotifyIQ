@@ -1,7 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import { WorkspaceDocument } from '../../../database/schemas/workspace.schema.js';
+import { Workspace, WorkspaceDocument } from '../../../database/schemas/workspace.schema.js';
 import { Contact, ContactDocument } from '../../../database/schemas/contact.schema.js';
 import { Conversation, ConversationDocument } from '../../../database/schemas/conversation.schema.js';
 import { Message, MessageDocument } from '../../../database/schemas/message.schema.js';
@@ -67,6 +67,7 @@ export class InboundMessageListener {
     @Optional() private readonly campaignFlowService?: CampaignFlowService,
     @Optional() private readonly whatsappFlowsService?: WhatsappFlowsService,
     @Optional() @InjectModel(Campaign.name) private readonly campaignModel?: Model<CampaignDocument>,
+    @Optional() @InjectModel(Workspace.name) private readonly workspaceModel?: Model<WorkspaceDocument>,
   ) {}
 
   /**
@@ -530,9 +531,19 @@ export class InboundMessageListener {
     this.logger.log(`[InboundMessage] Debounce fired for ${convId}: "${combinedBody.substring(0, 80)}"`);
 
     try {
+      // Re-fetch latest conversation & workspace to pick up mid-debounce toggles (e.g. isHumanTakeover, autoReplySettings)
+      const latestConv =
+        typeof (this.conversationModel as any).findById === 'function'
+          ? (await (this.conversationModel as any).findById(convId)) || conversation
+          : conversation;
+      const latestWorkspace =
+        this.workspaceModel && typeof (this.workspaceModel as any).findById === 'function'
+          ? (await (this.workspaceModel as any).findById(workspaceId)) || workspace
+          : workspace;
+
       // ── A. Sentiment Analysis & Unified Token Consolidation ────────
-      let sentiment: string = conversation.sentiment || 'neutral';
-      if (workspace.aiSettings?.sentimentAnalysisEnabled !== false) {
+      let sentiment: string = latestConv.sentiment || 'neutral';
+      if (latestWorkspace.aiSettings?.sentimentAnalysisEnabled !== false) {
         sentiment = await this.sentimentService.analyzeConversationSentiment(
           workspaceId,
           convId,
@@ -551,7 +562,7 @@ export class InboundMessageListener {
 
       const canAutoReply = this.subscriptionLockService
         ? await this.subscriptionLockService.hasFeatureAccess(workspaceId, PlatformFeature.AUTO_REPLY)
-        : (workspace.plan !== 'free');
+        : (latestWorkspace.plan !== 'free');
 
       if (!canAutoReply) {
         this.logger.log(`[InboundMessage] Free workspace ${workspaceId}: automatic flows and auto-replies locked.`);
@@ -561,7 +572,7 @@ export class InboundMessageListener {
       // ── B. Flow Engine ─────────────────────────────────────────
       const flowResult = await this.flowExecutionEngine.executeFlowForInboundMessage(
         workspaceId,
-        conversation,
+        latestConv,
         contact,
         combinedBody,
         sentiment,
@@ -602,20 +613,22 @@ export class InboundMessageListener {
         // Dispatch: human.handover if flow included human_handoff action
         const hadHumanHandoff = flowResult.actionsTaken?.some((a) => a.startsWith('human_handoff'));
         if (hadHumanHandoff) {
-          conversation.needsHumanIntervention = true;
-          await conversation.save().catch(() => {});
+          latestConv.needsHumanIntervention = true;
+          if (typeof latestConv.save === 'function') {
+            await Promise.resolve(latestConv.save()).catch(() => {});
+          }
           this.dispatcher.dispatchEvent(workspaceId, 'human.handover', {
             reason: 'flow_escalation',
             triggeredBy: 'flow_engine',
             flowId: flowResult.flowId,
             flowName: flowResult.flowName,
             contact: { id: contact._id.toString(), phone: contact.phone, name: contact.name },
-            conversation: { id: convId, sentiment: conversation.sentiment },
+            conversation: { id: convId, sentiment: latestConv.sentiment },
           }).catch((err) => this.logger.error(`[InboundMessage] Dispatcher (human.handover) error: ${err.message}`));
         }
-      } else if (workspace.autoReplySettings?.enabled) {
+      } else if (latestWorkspace.autoReplySettings?.enabled) {
         // ── C. AI Auto-reply fallback ──────────────────────────
-        await this.runAutoReply(workspace, conversation, contact, combinedBody);
+        await this.runAutoReply(latestWorkspace, latestConv, contact, combinedBody);
       }
     } catch (err: any) {
       this.logger.error(`[InboundMessage] Debounce execution error for ${convId}: ${err.message}`);
@@ -706,10 +719,14 @@ export class InboundMessageListener {
         const currentMinute = nowInTz.getMinutes();
         const currentTimeMinutes = currentHour * 60 + currentMinute;
 
-        const [startH, startM] = (operatingHours.startTime || '09:00').split(':').map(Number);
-        const [endH, endM] = (operatingHours.endTime || '18:00').split(':').map(Number);
-        const startTotal = (startH || 9) * 60 + (startM || 0);
-        const endTotal = (endH || 18) * 60 + (endM || 0);
+        const [rawStartH, rawStartM] = (operatingHours.startTime || '09:00').split(':').map(Number);
+        const [rawEndH, rawEndM] = (operatingHours.endTime || '18:00').split(':').map(Number);
+        const startH = Number.isFinite(rawStartH) ? rawStartH : 9;
+        const startM = Number.isFinite(rawStartM) ? rawStartM : 0;
+        const endH = Number.isFinite(rawEndH) ? rawEndH : 18;
+        const endM = Number.isFinite(rawEndM) ? rawEndM : 0;
+        const startTotal = startH * 60 + startM;
+        const endTotal = endH * 60 + endM;
 
         const isWorkDay = Array.isArray(operatingHours.workDays) ? operatingHours.workDays.includes(currentDay) : true;
         const isWithinHours = isWorkDay && currentTimeMinutes >= startTotal && currentTimeMinutes < endTotal;
@@ -736,7 +753,7 @@ export class InboundMessageListener {
       userQuery,
       conversation._id.toString(),
     );
-    const threshold = settings.confidenceThreshold || 0.70;
+    const threshold = settings.confidenceThreshold ?? 0.70;
 
     // Automatically parse & persist extracted lead attributes if detected
     if (ragResult.userDetails) {
@@ -774,6 +791,11 @@ export class InboundMessageListener {
 
     } else if (settings.fallbackToHuman) {
       this.logger.warn(`[InboundMessage] AI confidence ${ragResult.confidenceScore} < ${threshold}. Escalating to human.`);
+
+      conversation.needsHumanIntervention = true;
+      if (typeof conversation.save === 'function') {
+        await Promise.resolve(conversation.save()).catch(() => {});
+      }
 
       this.socketGateway.emitToWorkspace(workspaceId, 'escalation.alert', {
         messageId: conversation._id.toString(),

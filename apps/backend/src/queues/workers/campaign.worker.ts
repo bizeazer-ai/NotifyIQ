@@ -78,7 +78,6 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
 
         let decryptedToken = '';
         try {
-          console.log("workspace access token : ", workspace.waba.accessToken)
           if (workspace.waba.accessToken?.includes(':')) {
             decryptedToken = decrypt(workspace.waba.accessToken);
           } else {
@@ -120,8 +119,26 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
           if (!this.campaignModel || !campaignId || !/^[0-9a-fA-F]{24}$/.test(campaignId)) {
             return false;
           }
-          const latest = await this.campaignModel.findById(campaignId).select('status').lean();
+          const query: any = this.campaignModel.findById(campaignId);
+          const latest =
+            typeof query?.select === 'function'
+              ? await query.select('status').lean()
+              : typeof query?.exec === 'function'
+                ? await query.exec()
+                : await query;
           return latest?.status === 'cancelled';
+        };
+
+        const findScopedContact = async (contactId: string): Promise<ContactDocument | null> => {
+          const contact =
+            typeof (this.contactModel as any).findOne === 'function'
+              ? await (this.contactModel as any).findOne({ _id: contactId, workspaceId })
+              : await this.contactModel.findById(contactId);
+          if (!contact) return null;
+          if ((contact as any).workspaceId && String((contact as any).workspaceId) !== String(workspaceId)) {
+            return null;
+          }
+          return contact;
         };
 
         const mergedTargetWebhookIds = Array.from(
@@ -185,7 +202,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
               console.log(`[CampaignWorker] WhatsApp Flow Campaign ${campaignId} cancelled mid-batch after ${successCount} sent.`);
               break;
             }
-            const contact = await this.contactModel.findById(contactId);
+            const contact = await findScopedContact(contactId);
             if (!contact || contact.optedOut || contact.deletionRequestedAt) {
               skipCount++;
               continue;
@@ -299,7 +316,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
               console.log(`[CampaignWorker] WhatsApp Flow Campaign ${campaignId} cancelled mid-batch after ${successCount} sent.`);
               break;
             }
-            const contact = await this.contactModel.findById(contactId);
+            const contact = await findScopedContact(contactId);
             if (!contact || contact.optedOut || contact.deletionRequestedAt) {
               skipCount++;
               continue;
@@ -402,7 +419,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
             console.log(`[CampaignWorker] Broadcast Campaign ${campaignId} cancelled mid-batch after ${successCount} sent.`);
             break;
           }
-          const contact = await this.contactModel.findById(contactId);
+          const contact = await findScopedContact(contactId);
 
           // Skip if contact opted out or deletion is pending (DPDP Compliance check)
           if (!contact || contact.optedOut || contact.deletionRequestedAt) {

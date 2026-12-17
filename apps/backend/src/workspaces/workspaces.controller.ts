@@ -101,7 +101,7 @@ export class WorkspacesController {
   @UseGuards(AuthGuard, WorkspaceGuard)
   async getCurrent(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
-    const workspace = await this.workspacesService.findById(workspaceId);
+    const workspace = await this.workspacesService.getSanitizedWorkspace(workspaceId);
     return {
       message: 'Workspace profile retrieved successfully',
       data: workspace,

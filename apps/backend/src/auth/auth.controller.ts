@@ -7,8 +7,8 @@ import {
   ResendVerificationDto,
   ForgotPasswordDto,
   ResetPasswordDto,
-  type ChangePasswordDto,
-  type UpdateProfileDto,
+  ChangePasswordDto,
+  UpdateProfileDto,
 } from './dto/index.js';
 import { AuthGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';

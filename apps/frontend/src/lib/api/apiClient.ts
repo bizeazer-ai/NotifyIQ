@@ -74,6 +74,10 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
     if (!response.ok) {
       if (response.status === 401) {
         localStorage.removeItem('notifyiq_token');
+        localStorage.removeItem('notifyiq_workspace');
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('notifyiq:unauthorized'));
+        }
       }
       throw new ApiError(
         response.status,

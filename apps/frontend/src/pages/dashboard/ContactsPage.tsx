@@ -120,27 +120,47 @@ export default function ContactsPage() {
 
   const [isExportingDpdp, setIsExportingDpdp] = useState(false);
 
+  const getAuthHeaders = (): Record<string, string> => {
+    const ws = JSON.parse(localStorage.getItem('notifyiq_workspace') || '{}');
+    const wsId = ws.id || ws._id || '';
+    const token = localStorage.getItem('notifyiq_token') || '';
+    return {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(wsId ? { 'x-workspace-id': wsId } : {}),
+    };
+  };
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  };
+
   const handleExportCsv = async () => {
     try {
-      const ws = JSON.parse(localStorage.getItem('notifyiq_workspace') || '{}');
-      const wsId = ws.id || ws._id || '';
       const response = await fetch(`${config.apiUrl}/api/contacts/export`, {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('notifyiq_token')}`,
-          'x-workspace-id': wsId,
-        },
+        headers: getAuthHeaders(),
       });
 
+      if (!response.ok) {
+        let errorMessage = `Export failed (${response.status})`;
+        const contentType = response.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const errJson = await response.json().catch(() => null);
+          if (errJson?.message) errorMessage = errJson.message;
+        }
+        throw new Error(errorMessage);
+      }
+
       const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'contacts_export.csv';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      triggerBlobDownload(blob, 'contacts_export.csv');
     } catch (err: any) {
-      toast.error(err.message, 'Export Failed');
+      toast.error(err.message || 'Failed to export contacts CSV', 'Export Failed');
     }
   };
 
@@ -149,11 +169,28 @@ export default function ContactsPage() {
     try {
       const res = await apiClient.post<{ data: { downloadUrl: string; expiresAt: string } }>('/api/compliance/export');
       if (res.data?.downloadUrl) {
-        let finalUrl = res.data.downloadUrl;
-        if (finalUrl.startsWith('/')) {
-          finalUrl = `${config.apiUrl}${finalUrl}`;
+        const rawUrl = res.data.downloadUrl;
+        const isLocalComplianceEndpoint =
+          rawUrl.startsWith('/api/compliance/download/') || rawUrl.includes('/api/compliance/download/');
+
+        if (isLocalComplianceEndpoint) {
+          const finalUrl = rawUrl.startsWith('/') ? `${config.apiUrl}${rawUrl}` : rawUrl;
+          const dlRes = await fetch(finalUrl, { headers: getAuthHeaders() });
+          if (!dlRes.ok) {
+            let errorMessage = `Download failed (${dlRes.status})`;
+            const contentType = dlRes.headers.get('content-type') || '';
+            if (contentType.includes('application/json')) {
+              const errJson = await dlRes.json().catch(() => null);
+              if (errJson?.message) errorMessage = errJson.message;
+            }
+            throw new Error(errorMessage);
+          }
+          const fileName = decodeURIComponent(rawUrl.split('/').pop() || 'compliance_export.zip');
+          const blob = await dlRes.blob();
+          triggerBlobDownload(blob, fileName);
+        } else {
+          window.open(rawUrl, '_blank', 'noopener,noreferrer');
         }
-        window.open(finalUrl, '_blank');
         toast.success('DPDP Compliance archive generated successfully! Download initiated.');
       }
     } catch (err: any) {
