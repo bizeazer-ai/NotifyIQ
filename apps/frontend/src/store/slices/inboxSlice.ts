@@ -192,6 +192,30 @@ export const assignConversationStaff = createAsyncThunk(
   }
 );
 
+const reconcileOutboundMessage = (list: Message[], message: Message) => {
+  const existingIdx = list.findIndex(
+    (m) =>
+      m._id === message._id ||
+      (Boolean(message.waMessageId) && m.waMessageId === message.waMessageId),
+  );
+  const optIdx = list.findIndex((m) => m._id.startsWith('optimistic_'));
+
+  if (existingIdx !== -1) {
+    // Socket event already inserted the persisted message; update it and drop lingering optimistic placeholder
+    list[existingIdx] = message;
+    if (optIdx !== -1 && optIdx !== existingIdx) {
+      list.splice(optIdx, 1);
+    }
+    return;
+  }
+
+  if (optIdx !== -1) {
+    list[optIdx] = message;
+  } else {
+    list.push(message);
+  }
+};
+
 const inboxSlice = createSlice({
   name: 'inbox',
   initialState,
@@ -237,13 +261,30 @@ const inboxSlice = createSlice({
       const { message, conversation } = action.payload;
       const convId = conversation._id;
 
-      // 1. Append message to logs if already loaded
+      // 1. Append or reconcile message in logs if already loaded
       if (state.messagesByConversationId[convId]) {
-        const exists = state.messagesByConversationId[convId].some(
-          (m) => m._id === message._id || m.waMessageId === message.waMessageId
+        const list = state.messagesByConversationId[convId];
+        const exists = list.some(
+          (m) =>
+            m._id === message._id ||
+            (Boolean(message.waMessageId) && m.waMessageId === message.waMessageId),
         );
         if (!exists) {
-          state.messagesByConversationId[convId].push(message);
+          if (message.direction === 'outbound') {
+            const optIdx = list.findIndex(
+              (m) =>
+                m._id.startsWith('optimistic_') &&
+                m.direction === 'outbound' &&
+                (!message.body || !m.body || m.body === message.body),
+            );
+            if (optIdx !== -1) {
+              list[optIdx] = message;
+            } else {
+              list.push(message);
+            }
+          } else {
+            list.push(message);
+          }
         }
       }
 
@@ -337,14 +378,8 @@ const inboxSlice = createSlice({
       .addCase(sendMessage.fulfilled, (state, action) => {
         const message = action.payload;
         const convId = message.conversationId || state.activeConversationId;
-        
         if (convId && state.messagesByConversationId[convId]) {
-          const idx = state.messagesByConversationId[convId].findIndex((m) => m._id.startsWith('optimistic_'));
-          if (idx !== -1) {
-            state.messagesByConversationId[convId][idx] = message;
-          } else {
-            state.messagesByConversationId[convId].push(message);
-          }
+          reconcileOutboundMessage(state.messagesByConversationId[convId], message);
         }
       })
       .addCase(sendMessage.rejected, (state, action) => {
@@ -361,12 +396,7 @@ const inboxSlice = createSlice({
         const message = action.payload;
         const convId = message.conversationId || state.activeConversationId;
         if (convId && state.messagesByConversationId[convId]) {
-          const idx = state.messagesByConversationId[convId].findIndex((m) => m._id.startsWith('optimistic_'));
-          if (idx !== -1) {
-            state.messagesByConversationId[convId][idx] = message;
-          } else {
-            state.messagesByConversationId[convId].push(message);
-          }
+          reconcileOutboundMessage(state.messagesByConversationId[convId], message);
         }
       })
       .addCase(sendMediaMessage.rejected, (state, action) => {
@@ -383,12 +413,7 @@ const inboxSlice = createSlice({
         const message = action.payload;
         const convId = message.conversationId || state.activeConversationId;
         if (convId && state.messagesByConversationId[convId]) {
-          const idx = state.messagesByConversationId[convId].findIndex((m) => m._id.startsWith('optimistic_'));
-          if (idx !== -1) {
-            state.messagesByConversationId[convId][idx] = message;
-          } else {
-            state.messagesByConversationId[convId].push(message);
-          }
+          reconcileOutboundMessage(state.messagesByConversationId[convId], message);
         }
       })
       .addCase(sendTemplateMessage.rejected, (state, action) => {

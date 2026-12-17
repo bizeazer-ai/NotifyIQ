@@ -4,11 +4,14 @@ import { apiClient } from '../../lib/api/apiClient';
 
 interface Workspace {
   id: string;
+  _id?: string;
   name: string;
   slug?: string;
   plan?: string;
   wabaId?: string;
   role?: string;
+  storageUsedBytes?: number;
+  storageLimitBytes?: number;
 }
 
 interface WorkspaceState {
@@ -70,8 +73,12 @@ const workspaceSlice = createSlice({
       state.error = action.payload;
     },
     setCurrentWorkspace(state, action: PayloadAction<Workspace>) {
-      state.currentWorkspace = action.payload;
-      localStorage.setItem('notifyiq_workspace', JSON.stringify(action.payload));
+      const normalized = {
+        ...action.payload,
+        id: action.payload.id || action.payload._id || '',
+      };
+      state.currentWorkspace = normalized;
+      localStorage.setItem('notifyiq_workspace', JSON.stringify(normalized));
     },
     clearWorkspaceState(state) {
       state.workspaces = [];

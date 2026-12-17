@@ -1,5 +1,7 @@
-import { useEffect, useState, type FormEvent, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ChangeEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { apiClient } from '../../lib/api/apiClient';
+import { config } from '../../app/config';
 import { Icon } from '../../components/ui/Icon';
 import { LoadingState } from '../../components/ui/LoadingState';
 import { ErrorAlert } from '../../components/ui/ErrorAlert';
@@ -7,13 +9,32 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { toast, swal } from '../../lib/alerts';
 
 interface KnowledgeDoc {
-  _id: string;
+  _id?: string;
+  id?: string;
   docId?: string;
   title: string;
+  originalFileName?: string;
   fileType: string;
-  content: string;
-  chunkIndex?: number;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  r2Key?: string;
+  storageProvider?: string;
+  chunkCount?: number;
+  preview?: string;
+  content?: string;
+  downloadUrl?: string;
   createdAt: string;
+}
+
+interface StorageSummary {
+  usedBytes: number;
+  reservedBytes?: number;
+  limitBytes: number;
+  remainingBytes: number;
+  percentage: number;
+  plan: string;
+  planName: string;
+  isOverridden?: boolean;
 }
 
 interface QueryResult {
@@ -22,8 +43,18 @@ interface QueryResult {
   confidenceScore: number;
 }
 
+function formatBytes(bytes?: number | null): string {
+  const val = Number(bytes || 0);
+  if (!Number.isFinite(val) || val <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const idx = Math.min(units.length - 1, Math.floor(Math.log(val) / Math.log(1024)));
+  const scaled = val / Math.pow(1024, idx);
+  return `${scaled >= 10 || idx === 0 ? scaled.toFixed(0) : scaled.toFixed(1)} ${units[idx]}`;
+}
+
 export default function KnowledgeBasePage() {
   const [documents, setDocuments] = useState<KnowledgeDoc[]>([]);
+  const [storage, setStorage] = useState<StorageSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'upload' | 'playground'>('upload');
@@ -34,21 +65,53 @@ export default function KnowledgeBasePage() {
   const [uploadingText, setUploadingText] = useState(false);
 
   // File Upload State
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
+  const [statusError, setStatusError] = useState(false);
 
   // RAG Playground State
   const [testQuery, setTestQuery] = useState('');
   const [querying, setQuerying] = useState(false);
   const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
 
+  const loadStorageSummary = async () => {
+    try {
+      const res = await apiClient.get<{ data: StorageSummary }>('/api/ai/knowledge/storage');
+      if (res?.data) {
+        setStorage(res.data);
+      }
+    } catch {
+      try {
+        const fallback = await apiClient.get<{ data: StorageSummary }>('/api/messages/storage');
+        if (fallback?.data) {
+          setStorage(fallback.data);
+        }
+      } catch {
+        // Storage endpoint optional if backend not upgraded
+      }
+    }
+  };
+
   const loadDocuments = async () => {
     setLoading(true);
     setError(null);
     try {
+      const res = await apiClient.get<{ data: KnowledgeDoc[] }>('/api/ai/knowledge/documents');
+      if (Array.isArray(res?.data)) {
+        setDocuments(res.data);
+        return;
+      }
+    } catch {
+      // Fall back to chunk list endpoint
+    }
+
+    try {
       const res = await apiClient.get<{ data: KnowledgeDoc[] }>('/api/ai/knowledge');
-      if (res.data) {
+      if (res?.data) {
         setDocuments(res.data);
       }
     } catch (err: any) {
@@ -59,29 +122,49 @@ export default function KnowledgeBasePage() {
     }
   };
 
+  const refreshAll = async () => {
+    await Promise.all([loadDocuments(), loadStorageSummary()]);
+  };
+
   useEffect(() => {
-    loadDocuments();
+    void refreshAll();
   }, []);
+
+  const isStorageLocked = Boolean(
+    storage && (storage.limitBytes <= 0 || storage.remainingBytes <= 0 || storage.percentage >= 100),
+  );
 
   const handleRawSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!rawTitle.trim() || !rawContent.trim()) return;
+    if (isStorageLocked) {
+      toast.error('Storage limit reached. Delete old files or upgrade your plan.');
+      return;
+    }
 
     setUploadingText(true);
-    setStatusMessage('Indexing raw document text into Gemini 768-dim vector space...');
+    setStatusError(false);
+    setStatusMessage('Indexing raw document text into Gemini vector space...');
     try {
       await apiClient.post('/api/ai/knowledge', {
-        title: rawTitle,
+        title: rawTitle.trim(),
         content: rawContent,
       });
 
       setStatusMessage('Document text indexed successfully!');
       setRawTitle('');
       setRawContent('');
-      loadDocuments();
-      setTimeout(() => setStatusMessage(''), 3000);
+      await refreshAll();
+      setTimeout(() => setStatusMessage(''), 3500);
     } catch (err: any) {
-      setStatusMessage(`Indexing failed: ${err.message || 'Error uploading document'}`);
+      const isQuota = err?.status === 413 || err?.data?.code === 'STORAGE_QUOTA_EXCEEDED';
+      setStatusError(true);
+      setStatusMessage(
+        isQuota
+          ? err?.data?.message || 'Workspace storage limit reached. Delete files or upgrade your plan.'
+          : `Indexing failed: ${err?.message || 'Error uploading document'}`,
+      );
+      await loadStorageSummary();
     } finally {
       setUploadingText(false);
     }
@@ -97,45 +180,155 @@ export default function KnowledgeBasePage() {
     e.preventDefault();
     if (!selectedFile) return;
 
+    if (isStorageLocked) {
+      toast.error('Storage limit reached. Delete unused files or upgrade your plan.');
+      return;
+    }
+
+    if (storage && selectedFile.size > storage.remainingBytes) {
+      const msg = `File "${selectedFile.name}" (${formatBytes(selectedFile.size)}) exceeds remaining workspace storage (${formatBytes(storage.remainingBytes)}).`;
+      setStatusError(true);
+      setStatusMessage(msg);
+      toast.error(msg);
+      return;
+    }
+
     setUploadingFile(true);
-    setStatusMessage(`Parsing, chunking, and embedding "${selectedFile.name}"...`);
+    setStatusError(false);
+    setStatusMessage(`Uploading "${selectedFile.name}" to R2 storage & embedding chunks...`);
 
     try {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const textContent = (reader.result as string) || '';
-        await apiClient.post('/api/ai/knowledge', {
-          title: selectedFile.name,
-          content: textContent,
-          fileType: selectedFile.name.split('.').pop(),
-        });
+      const formData = new FormData();
+      formData.append('file', selectedFile);
+      formData.append('title', selectedFile.name);
 
-        setStatusMessage(`Successfully processed "${selectedFile.name}" (Parsed, 500-token chunked & Gemini vectorized)!`);
-        setSelectedFile(null);
-        loadDocuments();
-        setTimeout(() => setStatusMessage(''), 4000);
-      };
-      reader.readAsText(selectedFile);
+      await apiClient.post('/api/ai/knowledge/upload', formData);
+
+      setStatusMessage(`Successfully uploaded "${selectedFile.name}" to Cloudflare R2 & indexed for Gemini RAG!`);
+      setSelectedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+      await refreshAll();
+      toast.success(`"${selectedFile.name}" uploaded and indexed!`);
+      setTimeout(() => setStatusMessage(''), 4000);
     } catch (err: any) {
-      setStatusMessage(`File upload failed: ${err.message || 'Processing error'}`);
+      const isQuota = err?.status === 413 || err?.status === 403 || err?.data?.code === 'STORAGE_QUOTA_EXCEEDED';
+      const errMsg = isQuota
+        ? err?.data?.message || err?.message || 'Storage quota exceeded. Please delete files or upgrade your plan.'
+        : `File upload failed: ${err?.message || 'Processing error'}`;
+      setStatusError(true);
+      setStatusMessage(errMsg);
+      toast.error(errMsg);
+      await loadStorageSummary();
     } finally {
       setUploadingFile(false);
     }
   };
 
-  const handleDeleteDocument = async (id: string, title: string) => {
+  const getDocTargetId = (doc: KnowledgeDoc) => doc.docId || doc.id || doc._id || '';
+
+  const handleDownloadDocument = async (doc: KnowledgeDoc) => {
+    const targetId = getDocTargetId(doc);
+    if (!targetId) return;
+
+    setDownloadingId(targetId);
+    try {
+      const res = await apiClient.get<{
+        data: {
+          mode?: string;
+          downloadUrl?: string;
+          filename?: string;
+        };
+      }>(`/api/ai/knowledge/${encodeURIComponent(targetId)}/download?mode=url`);
+
+      const downloadUrl = res?.data?.downloadUrl;
+      const filename = res?.data?.filename || doc.originalFileName || doc.title || 'knowledge-document';
+
+      if (downloadUrl && (downloadUrl.startsWith('https://') || downloadUrl.startsWith('http://'))) {
+        const a = document.createElement('a');
+        a.href = downloadUrl;
+        a.download = filename;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        toast.success(`Downloading "${filename}"`);
+        return;
+      }
+
+      // Stream fallback with auth headers
+      const streamEndpoint =
+        downloadUrl && downloadUrl.startsWith('/')
+          ? `${config.apiUrl}${downloadUrl}`
+          : `${config.apiUrl}/api/ai/knowledge/${encodeURIComponent(targetId)}/download?mode=stream`;
+
+      const headers: Record<string, string> = {};
+      const token = localStorage.getItem('notifyiq_token');
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const wsString = localStorage.getItem('notifyiq_workspace');
+      if (wsString) {
+        try {
+          const ws = JSON.parse(wsString);
+          const wsId = ws?.id || ws?._id;
+          if (wsId) headers['x-workspace-id'] = wsId;
+        } catch {
+          // Ignore parse error
+        }
+      }
+
+      const resp = await fetch(streamEndpoint, { headers });
+      if (!resp.ok) {
+        throw new Error(`Download failed (${resp.status})`);
+      }
+
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+      toast.success(`Downloaded "${filename}"`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to download knowledge document');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleDeleteDocument = async (doc: KnowledgeDoc) => {
+    const targetId = getDocTargetId(doc);
+    if (!targetId) return;
+
+    const displayTitle = doc.originalFileName || doc.title;
     const confirmed = await swal.confirm(
       'Delete Document?',
-      `Are you sure you want to delete "${title}" from the knowledge base? This will immediately remove it from Gemini RAG indexing.`,
+      `Are you sure you want to delete "${displayTitle}"? This removes the file from R2 storage, deletes its Gemini RAG vectors, and frees workspace storage.`,
+      'Delete File',
     );
     if (!confirmed) return;
 
+    setDeletingId(targetId);
     try {
-      await apiClient.delete(`/api/ai/knowledge/${id}`);
-      toast.success('Knowledge document deleted successfully');
-      setDocuments((prev) => prev.filter((d) => d._id !== id));
+      const res = await apiClient.delete<{ data?: { releasedBytes?: number } }>(
+        `/api/ai/knowledge/${encodeURIComponent(targetId)}`,
+      );
+      const released = res?.data?.releasedBytes;
+      toast.success(
+        released && released > 0
+          ? `Deleted "${displayTitle}" (${formatBytes(released)} freed)`
+          : `Deleted "${displayTitle}"`,
+      );
+      setDocuments((prev) => prev.filter((d) => getDocTargetId(d) !== targetId));
+      await loadStorageSummary();
     } catch (err: any) {
-      toast.error(err.message || 'Failed to delete knowledge document');
+      toast.error(err?.message || 'Failed to delete knowledge document');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -161,13 +354,23 @@ export default function KnowledgeBasePage() {
     }
   };
 
+  const pct = Math.min(100, Math.max(0, storage?.percentage ?? 0));
+  const barColor =
+    isStorageLocked || pct >= 95
+      ? 'var(--color-error)'
+      : pct >= 75
+      ? 'var(--color-warning)'
+      : 'var(--color-primary)';
+
   return (
     <div style={{ flex: 1, padding: '32px', boxSizing: 'border-box', overflowY: 'auto', backgroundColor: 'var(--bg-primary)' }}>
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '28px' }}>
+      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px', marginBottom: '22px' }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: '24px', fontWeight: 'bold' }}>RAG Knowledge Base Control</h1>
+          <h1 style={{ margin: 0, fontSize: '24px', fontWeight: 'bold', color: 'var(--color-foreground)' }}>
+            RAG Knowledge Base &amp; R2 Storage
+          </h1>
           <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: 'var(--text-secondary)' }}>
-            Upload Word (.docx), PDF (.pdf), YAML, JSON, CSV, or Text files. Gemini gemini-embedding-001 vectors ground auto-replies.
+            Store Word (.docx), PDF (.pdf), YAML, JSON, CSV, or Text files in Cloudflare R2. Gemini vectors ground AI auto-replies.
           </p>
         </div>
 
@@ -176,7 +379,7 @@ export default function KnowledgeBasePage() {
             onClick={() => setActiveTab('upload')}
             className={`tab-item ${activeTab === 'upload' ? 'active' : ''}`}
           >
-            Upload Documents
+            Files &amp; Ingestion
           </button>
           <button
             onClick={() => setActiveTab('playground')}
@@ -187,49 +390,161 @@ export default function KnowledgeBasePage() {
         </div>
       </header>
 
+      {/* Workspace Storage Quota Card */}
+      {storage && (
+        <div
+          className="section-card"
+          style={{
+            padding: '16px 20px',
+            marginBottom: '20px',
+            borderColor: isStorageLocked ? 'var(--color-error)' : 'var(--color-border)',
+            backgroundColor: isStorageLocked ? 'var(--color-error-muted)' : 'var(--color-surface)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '10px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-foreground)' }}>
+                Workspace R2 Storage Quota
+              </span>
+              <span className="badge badge-primary">
+                {storage.planName || storage.plan} Plan
+              </span>
+              {storage.isOverridden && (
+                <span className="badge badge-info">Custom Limit</span>
+              )}
+              {isStorageLocked && (
+                <span className="badge badge-error" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <Icon name="lock" size={11} />
+                  <span>Storage Limit Reached</span>
+                </span>
+              )}
+            </div>
+
+            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--color-foreground)' }}>
+              {formatBytes(storage.usedBytes)} / {formatBytes(storage.limitBytes)}{' '}
+              <span style={{ color: 'var(--color-foreground-muted)', fontWeight: 600 }}>
+                ({pct.toFixed(1)}% used • {formatBytes(storage.remainingBytes)} free)
+              </span>
+            </div>
+          </div>
+
+          <div
+            style={{
+              width: '100%',
+              height: '8px',
+              borderRadius: '999px',
+              backgroundColor: 'var(--color-surface-secondary)',
+              overflow: 'hidden',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            <div
+              style={{
+                width: `${pct}%`,
+                height: '100%',
+                backgroundColor: barColor,
+                transition: 'width 250ms ease, background-color 200ms ease',
+              }}
+            />
+          </div>
+
+          {isStorageLocked && (
+            <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <div style={{ fontSize: '12.5px', color: 'var(--color-error)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Icon name="lock" size={14} />
+                <span>
+                  Storage limit reached for your {storage.planName || storage.plan} plan. Delete unused documents below or upgrade your plan to upload more files.
+                </span>
+              </div>
+              <Link to="/billing" className="btn btn-primary btn-sm">
+                Upgrade Plan
+              </Link>
+            </div>
+          )}
+        </div>
+      )}
+
       {statusMessage && (
-        <div style={{ marginBottom: '20px', padding: '12px 16px', borderRadius: '10px', backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--accent)', color: 'var(--text-primary)', fontSize: '13px' }}>
+        <div
+          style={{
+            marginBottom: '20px',
+            padding: '12px 16px',
+            borderRadius: '10px',
+            backgroundColor: statusError ? 'var(--color-error-muted)' : 'var(--bg-secondary)',
+            border: `1px solid ${statusError ? 'var(--color-error)' : 'var(--accent)'}`,
+            color: statusError ? 'var(--color-error)' : 'var(--text-primary)',
+            fontSize: '13px',
+            fontWeight: 500,
+          }}
+        >
           {statusMessage}
         </div>
       )}
 
       {activeTab === 'upload' ? (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '32px', alignItems: 'start' }}>
-          {/* Multi-Format Ingestion Form */}
-          <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '24px' }}>
-            <h3 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '28px', alignItems: 'start' }}>
+          {/* Multi-Format R2 Ingestion Form */}
+          <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '24px', minWidth: 0 }}>
+            <h3 style={{ margin: '0 0 12px 0', fontSize: '16px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Icon name="attachment" style={{ color: 'var(--accent)' }} />
-              <span>Multi-Format File Dropzone</span>
+              <span>Cloudflare R2 File Upload</span>
             </h3>
             <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '16px', lineHeight: 1.5 }}>
-              Accepted extensions: <code>.docx</code>, <code>.pdf</code>, <code>.yaml</code>, <code>.json</code>, <code>.csv</code>, <code>.txt</code>. Automatically split into 500-token chunks with 50-token overlap.
+              Accepted extensions: <code>.docx</code>, <code>.pdf</code>, <code>.yaml</code>, <code>.json</code>, <code>.csv</code>, <code>.txt</code> (Max 25MB). Stored securely in Cloudflare R2 and split into 500-token RAG chunks.
             </p>
 
             <form onSubmit={handleFileUpload} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div style={{ border: '2px dashed var(--border-color)', borderRadius: '10px', padding: '28px', textAlign: 'center', backgroundColor: 'var(--bg-tertiary)' }}>
+              <div
+                style={{
+                  border: `2px dashed ${isStorageLocked ? 'var(--color-error)' : 'var(--border-color)'}`,
+                  borderRadius: '10px',
+                  padding: '28px',
+                  textAlign: 'center',
+                  backgroundColor: 'var(--bg-tertiary)',
+                  opacity: isStorageLocked ? 0.6 : 1,
+                }}
+              >
                 <input
+                  ref={fileInputRef}
                   type="file"
                   id="kb-file-input"
                   accept=".pdf,.docx,.doc,.yaml,.yml,.json,.csv,.txt"
                   onChange={handleFileChange}
+                  disabled={isStorageLocked || uploadingFile}
                   style={{ display: 'none' }}
                 />
-                <label htmlFor="kb-file-input" style={{ cursor: 'pointer', display: 'block' }}>
-                  <Icon name="attachment" style={{ fontSize: '28px', color: 'var(--accent)', marginBottom: '8px' }} />
-                  <div style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-primary)' }}>
-                    {selectedFile ? selectedFile.name : 'Click to select file'}
+                <label
+                  htmlFor="kb-file-input"
+                  style={{ cursor: isStorageLocked ? 'not-allowed' : 'pointer', display: 'block' }}
+                >
+                  <Icon
+                    name={isStorageLocked ? 'lock' : 'attachment'}
+                    style={{ fontSize: '28px', color: isStorageLocked ? 'var(--color-error)' : 'var(--accent)', marginBottom: '8px' }}
+                  />
+                  <div style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-primary)', wordBreak: 'normal', overflowWrap: 'anywhere' }}>
+                    {isStorageLocked
+                      ? 'Uploads Locked — Storage Limit Reached'
+                      : selectedFile
+                      ? `${selectedFile.name} (${formatBytes(selectedFile.size)})`
+                      : 'Click to select file'}
                   </div>
-                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>PDF, Word, YAML, JSON, CSV, TXT (Max 15MB)</span>
+                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                    PDF, Word, YAML, JSON, CSV, TXT (Max 25MB)
+                  </span>
                 </label>
               </div>
 
               <button
                 type="submit"
                 className="btn btn-primary"
-                disabled={!selectedFile || uploadingFile}
+                disabled={isStorageLocked || !selectedFile || uploadingFile}
                 style={{ width: '100%' }}
               >
-                {uploadingFile ? 'Parsing & Chunking File...' : 'Parse & Embed File Document'}
+                {isStorageLocked
+                  ? 'Storage Limit Reached'
+                  : uploadingFile
+                  ? 'Uploading to R2 & Embedding...'
+                  : 'Upload to R2 & Embed Document'}
               </button>
             </form>
 
@@ -242,7 +557,8 @@ export default function KnowledgeBasePage() {
                 placeholder="Document Title (e.g. Return Policy v2)"
                 value={rawTitle}
                 onChange={(e) => setRawTitle(e.target.value)}
-                style={{ width: '100%', padding: '10px', background: 'var(--bg-tertiary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', borderRadius: '8px', fontSize: '13px' }}
+                disabled={isStorageLocked || uploadingText}
+                style={{ width: '100%', padding: '10px', background: 'var(--bg-tertiary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', borderRadius: '8px', fontSize: '13px', boxSizing: 'border-box' }}
                 required
               />
               <textarea
@@ -250,12 +566,13 @@ export default function KnowledgeBasePage() {
                 placeholder="Paste raw text content here..."
                 value={rawContent}
                 onChange={(e) => setRawContent(e.target.value)}
-                style={{ width: '100%', padding: '10px', background: 'var(--bg-tertiary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', borderRadius: '8px', fontSize: '13px', resize: 'vertical' }}
+                disabled={isStorageLocked || uploadingText}
+                style={{ width: '100%', padding: '10px', background: 'var(--bg-tertiary)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', borderRadius: '8px', fontSize: '13px', resize: 'vertical', boxSizing: 'border-box' }}
                 required
               />
               <button
                 type="submit"
-                disabled={uploadingText}
+                disabled={isStorageLocked || uploadingText}
                 className="btn btn-secondary"
                 style={{ width: '100%' }}
               >
@@ -264,17 +581,23 @@ export default function KnowledgeBasePage() {
             </form>
           </div>
 
-          {/* Indexed Chunks List */}
-          <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '24px' }}>
-            <h3 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Icon name="brain" style={{ color: 'var(--accent)' }} />
-              <span>Indexed Knowledge Chunks ({documents.length})</span>
-            </h3>
+          {/* Stored Documents & R2 Files List */}
+          <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '24px', minWidth: 0 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', gap: '8px' }}>
+              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Icon name="brain" style={{ color: 'var(--accent)' }} />
+                <span>Stored Knowledge Documents ({documents.length})</span>
+              </h3>
+              <button type="button" className="btn btn-ghost btn-xs" onClick={() => void refreshAll()}>
+                <Icon name="refresh" size={12} />
+                <span>Refresh</span>
+              </button>
+            </div>
 
             {loading ? (
-              <LoadingState message="Loading indexed knowledge base documents..." />
+              <LoadingState message="Loading knowledge base documents..." />
             ) : error ? (
-              <ErrorAlert message={error} onRetry={loadDocuments} title="Knowledge Base Error" />
+              <ErrorAlert message={error} onRetry={refreshAll} title="Knowledge Base Error" />
             ) : documents.length === 0 ? (
               <EmptyState
                 title="No Knowledge Documents"
@@ -283,41 +606,78 @@ export default function KnowledgeBasePage() {
               />
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {documents.map((doc) => (
-                  <div
-                    key={doc._id}
-                    style={{
-                      padding: '14px',
-                      borderRadius: '8px',
-                      background: 'var(--bg-tertiary)',
-                      border: '1px solid var(--border-color)',
-                      fontSize: '12px',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                      <span style={{ fontWeight: 'bold', color: 'var(--accent-light)', textTransform: 'uppercase' }}>
-                        [{doc.fileType}] {doc.title}
-                      </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-                          {new Date(doc.createdAt).toLocaleDateString()}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-xs"
-                          onClick={() => handleDeleteDocument(doc._id, doc.title)}
-                          title="Delete from knowledge base"
-                          style={{ padding: '2px 6px', color: 'var(--color-danger)' }}
-                        >
-                          <Icon name="trash" size={12} />
-                        </button>
+                {documents.map((doc) => {
+                  const targetId = getDocTargetId(doc);
+                  const displayTitle = doc.originalFileName || doc.title;
+                  const previewText = doc.preview || doc.content || '';
+                  const isDownloading = downloadingId === targetId;
+                  const isDeleting = deletingId === targetId;
+
+                  return (
+                    <div
+                      key={targetId || doc.title}
+                      style={{
+                        padding: '14px',
+                        borderRadius: '8px',
+                        background: 'var(--bg-tertiary)',
+                        border: '1px solid var(--border-color)',
+                        fontSize: '12px',
+                        minWidth: 0,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px', marginBottom: '6px' }}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontWeight: 'bold', color: 'var(--color-primary)', wordBreak: 'normal', overflowWrap: 'anywhere' }}>
+                            [{(doc.fileType || 'txt').toUpperCase()}] {displayTitle}
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '4px', fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                            {doc.fileSizeBytes !== undefined && doc.fileSizeBytes > 0 && (
+                              <span>{formatBytes(doc.fileSizeBytes)}</span>
+                            )}
+                            {doc.chunkCount !== undefined && (
+                              <span>• {doc.chunkCount} chunk{doc.chunkCount === 1 ? '' : 's'}</span>
+                            )}
+                            {doc.storageProvider && (
+                              <span>• {doc.storageProvider.toUpperCase()}</span>
+                            )}
+                            <span>• {new Date(doc.createdAt).toLocaleDateString()}</span>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            onClick={() => void handleDownloadDocument(doc)}
+                            disabled={isDownloading || isDeleting}
+                            title="Download original document"
+                            style={{ padding: '4px 8px' }}
+                          >
+                            <Icon name={isDownloading ? 'spinner' : 'download'} size={12} className={isDownloading ? 'spin' : undefined} />
+                            <span>{isDownloading ? 'Downloading...' : 'Download'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-xs"
+                            onClick={() => void handleDeleteDocument(doc)}
+                            disabled={isDeleting || isDownloading}
+                            title="Delete file from R2 and knowledge base"
+                            style={{ padding: '4px 8px' }}
+                          >
+                            <Icon name="trash" size={12} />
+                            <span>{isDeleting ? 'Deleting...' : 'Delete'}</span>
+                          </button>
+                        </div>
                       </div>
+
+                      {previewText && (
+                        <div style={{ color: 'var(--text-secondary)', lineHeight: 1.45, wordBreak: 'normal', overflowWrap: 'anywhere' }}>
+                          &ldquo;{previewText.substring(0, 160)}{previewText.length > 160 ? '...' : ''}&rdquo;
+                        </div>
+                      )}
                     </div>
-                    <div style={{ color: 'var(--text-secondary)', lineHeight: 1.4, wordBreak: 'break-word' }}>
-                      "{doc.content.substring(0, 160)}..."
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -390,4 +750,3 @@ export default function KnowledgeBasePage() {
     </div>
   );
 }
-

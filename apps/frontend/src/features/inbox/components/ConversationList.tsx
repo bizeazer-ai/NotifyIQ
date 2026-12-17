@@ -9,9 +9,10 @@ import { Icon } from '../../../components/ui/Icon';
 
 interface ConversationListProps {
   onSelectConversation?: () => void;
+  onToggleCollapse?: () => void;
 }
 
-export default function ConversationList({ onSelectConversation }: ConversationListProps) {
+export default function ConversationList({ onSelectConversation, onToggleCollapse }: ConversationListProps) {
   const dispatch = useAppDispatch();
   const { t } = useTranslation();
 
@@ -46,14 +47,28 @@ export default function ConversationList({ onSelectConversation }: ConversationL
   return (
     <section className="chat-list-panel">
       <header className="panel-header" style={{ padding: 'var(--space-4)', borderBottom: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-3)' }}>
-          <h2 className="panel-title" style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: 'var(--color-foreground)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-3)', gap: '8px' }}>
+          <h2 className="panel-title" style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: 'var(--color-foreground)', display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
             <Icon name="chats" style={{ color: 'var(--color-primary)' }} />
-            <span>{t('conversations')}</span>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t('conversations')}</span>
           </h2>
-          <span className="badge badge-primary" style={{ borderRadius: 'var(--radius-full)', padding: '2px 8px', fontSize: '11px' }}>
-            {conversations.length} Active
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+            <span className="badge badge-primary" style={{ borderRadius: 'var(--radius-full)', padding: '2px 8px', fontSize: '11px' }}>
+              {conversations.length} Active
+            </span>
+            {onToggleCollapse && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs desktop-sidebar-toggle"
+                onClick={onToggleCollapse}
+                title="Collapse Contact List"
+                aria-label="Collapse Contact List"
+                style={{ padding: '4px 6px' }}
+              >
+                <Icon name="chevron-left" size={14} />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Search Input */}

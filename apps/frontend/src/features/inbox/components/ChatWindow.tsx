@@ -6,6 +6,7 @@ import {
   sendTemplateMessage,
   addOptimisticMessage,
   toggleConversationAi,
+  fetchConversations,
   fetchOlderMessages,
   updateConversationStatusAsync,
   assignConversationStaff,
@@ -74,6 +75,8 @@ function isNewDay(prevMsg?: Message, currMsg?: Message): boolean {
 
 interface ChatWindowProps {
   onBackToList?: () => void;
+  isContactListCollapsed?: boolean;
+  onToggleContactList?: () => void;
 }
 
 interface TemplateModalData {
@@ -103,7 +106,63 @@ function renderTemplateMessageBody(body: string | null, wabaTemplates: any[]): s
   return body;
 }
 
-export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
+function renderInteractiveFlowContent(body: string | null) {
+  const text = body || '';
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, any>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const entries = Object.entries(parsed).filter(([k]) => k !== 'flow_token');
+        if (entries.length > 0) {
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0, maxWidth: '100%' }}>
+              {entries.map(([key, val]) => (
+                <div
+                  key={key}
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '4px 8px',
+                    fontSize: '12.5px',
+                    lineHeight: 1.4,
+                    padding: '4px 8px',
+                    borderRadius: '6px',
+                    backgroundColor: 'rgba(15, 23, 42, 0.05)',
+                    border: '1px solid rgba(148, 163, 184, 0.25)',
+                    minWidth: 0,
+                    maxWidth: '100%',
+                  }}
+                >
+                  <span style={{ fontWeight: 700, opacity: 0.8, wordBreak: 'normal', overflowWrap: 'anywhere' }}>
+                    {key}:
+                  </span>
+                  <span style={{ wordBreak: 'normal', overflowWrap: 'anywhere', minWidth: 0 }}>
+                    {typeof val === 'string' ? val : JSON.stringify(val)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          );
+        }
+      }
+    } catch {
+      // Fall back to plain text rendering
+    }
+  }
+
+  return (
+    <div style={{ fontSize: '13.5px', lineHeight: 1.45, whiteSpace: 'pre-wrap', wordBreak: 'normal', overflowWrap: 'anywhere', maxWidth: '100%', minWidth: 0 }}>
+      {text}
+    </div>
+  );
+}
+
+export default function ChatWindow({
+  onBackToList,
+  isContactListCollapsed = false,
+  onToggleContactList,
+}: ChatWindowProps = {}) {
   const dispatch = useAppDispatch();
   const { t } = useTranslation();
 
@@ -149,6 +208,41 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
   const [mediaType, setMediaType] = useState<'image' | 'video' | 'document' | 'audio'>('image');
   const [mediaCaption, setMediaCaption] = useState('');
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [signedMediaMap, setSignedMediaMap] = useState<Record<string, string>>({});
+  const requestedMediaRef = useRef<Set<string>>(new Set());
+
+  // Resolve authenticated media URLs (/api/messages/media/:mediaId) to signed URLs
+  useEffect(() => {
+    const urls = activeMessages
+      .map((m) => m.mediaUrl)
+      .filter((u): u is string => Boolean(u));
+
+    urls.forEach((rawUrl) => {
+      const match = rawUrl.match(/\/api\/messages\/media\/([^/?#]+)$/);
+      if (!match || rawUrl.includes('/api/messages/media/signed/') || rawUrl.includes('/api/messages/media/file/')) {
+        return;
+      }
+      if (requestedMediaRef.current.has(rawUrl)) return;
+      requestedMediaRef.current.add(rawUrl);
+
+      const mediaId = match[1];
+      apiClient
+        .get<{ data?: { url?: string } }>(`/api/messages/media/${encodeURIComponent(mediaId)}/signed-url`)
+        .then((res) => {
+          if (res?.data?.url) {
+            setSignedMediaMap((prev) => ({ ...prev, [rawUrl]: res.data!.url! }));
+          }
+        })
+        .catch(() => {
+          // Keep original URL fallback
+        });
+    });
+  }, [activeMessages]);
+
+  const getMediaSrc = (url?: string | null) => {
+    if (!url) return '';
+    return resolveMediaUrl(signedMediaMap[url] || url);
+  };
 
   const isBotActive = !activeConv?.isHumanTakeover;
   const isWindowActive = activeConv?.windowExpiresAt
@@ -649,13 +743,17 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
       const formData = new FormData();
       formData.append('file', file);
 
-      const res = await apiClient.post<{ data: { url: string } }>('/api/messages/upload', formData);
-      if (res.data?.url) {
-        setTemplateModalData({ ...templateModalData, headerUrl: res.data.url });
+      const res = await apiClient.post<{ data: { url: string; signedUrl?: string } }>('/api/messages/upload', formData);
+      const uploadedUrl = res.data?.signedUrl || res.data?.url;
+      if (uploadedUrl) {
+        setTemplateModalData({ ...templateModalData, headerUrl: uploadedUrl });
       }
     } catch (err: any) {
-      const is413 = err?.response?.status === 413 || (typeof err?.message === 'string' && err.message.includes('too large'));
-      const msg = is413
+      const isQuota = err?.data?.code === 'STORAGE_QUOTA_EXCEEDED' || err?.data?.error === 'STORAGE_QUOTA_EXCEEDED';
+      const is413 = err?.status === 413 || err?.response?.status === 413 || (typeof err?.message === 'string' && err.message.includes('too large'));
+      const msg = isQuota
+        ? err?.data?.message || 'Workspace storage limit reached. Delete old files or upgrade your plan.'
+        : is413
         ? 'File exceeds the maximum allowed upload size. WhatsApp limits: 5MB for images, 16MB for audio/video, 25MB for documents.'
         : (err?.response?.data?.message || err?.message || 'Upload error');
       toast.error(`Failed to upload header media: ${msg}`);
@@ -672,12 +770,12 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
       const formData = new FormData();
       formData.append('file', mediaFile);
 
-      const uploadRes = await apiClient.post<{ data: { url: string; filename: string } }>(
+      const uploadRes = await apiClient.post<{ data: { url: string; signedUrl?: string; filename: string } }>(
         '/api/messages/upload',
         formData
       );
 
-      const serverMediaUrl = uploadRes.data?.url || mediaPreviewUrl;
+      const serverMediaUrl = uploadRes.data?.signedUrl || uploadRes.data?.url || mediaPreviewUrl;
 
       // 2. Optimistic message
       const optimisticMsg: Message = {
@@ -708,8 +806,11 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
       setMediaPreviewUrl('');
       setMediaCaption('');
     } catch (err: any) {
-      const is413 = err?.response?.status === 413 || (typeof err?.message === 'string' && err.message.includes('too large'));
-      const errorMsg = is413
+      const isQuota = err?.data?.code === 'STORAGE_QUOTA_EXCEEDED' || err?.data?.error === 'STORAGE_QUOTA_EXCEEDED';
+      const is413 = err?.status === 413 || err?.response?.status === 413 || (typeof err?.message === 'string' && err.message.includes('too large'));
+      const errorMsg = isQuota
+        ? err?.data?.message || 'Workspace storage limit reached. Delete old files or upgrade your plan.'
+        : is413
         ? 'File exceeds the maximum allowed upload size. WhatsApp allows up to 5MB for images, 16MB for audio/video, and 25MB for documents.'
         : (err?.response?.data?.message || err?.message || err || 'Failed to send media');
       toast.error(`Failed to send media message: ${errorMsg}`);
@@ -718,33 +819,107 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
     }
   };
 
-  const handleExportData = () => {
-    toast.info('Processing GDPR Article 20 request: Compiling chat logs. Download link will be ready shortly.');
+  const handleExportData = async () => {
+    try {
+      toast.info('Compiling GDPR Article 20 compliance export...');
+      const res = await apiClient.post<{ data: { downloadUrl: string; expiresAt?: string } }>('/api/compliance/export');
+      const downloadUrl = res?.data?.downloadUrl;
+      if (!downloadUrl) {
+        toast.error('Export completed, but no download URL was returned.');
+        return;
+      }
+
+      if (downloadUrl.startsWith('http://') || downloadUrl.startsWith('https://')) {
+        window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+        toast.success('Compliance data export ready!');
+        return;
+      }
+
+      const token = localStorage.getItem('notifyiq_token');
+      const wsString = localStorage.getItem('notifyiq_workspace');
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      if (wsString) {
+        try {
+          const ws = JSON.parse(wsString);
+          const wsId = ws?.id || ws?._id;
+          if (wsId) headers['x-workspace-id'] = wsId;
+        } catch {
+          // Ignore parse error
+        }
+      }
+
+      const fullUrl = downloadUrl.startsWith('/') ? `${config.apiUrl}${downloadUrl}` : `${config.apiUrl}/${downloadUrl}`;
+      const resp = await fetch(fullUrl, { headers });
+      if (!resp.ok) {
+        throw new Error(`Export download failed (${resp.status})`);
+      }
+
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = downloadUrl.split('/').pop() || `compliance-export-${Date.now()}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+      toast.success('GDPR compliance archive downloaded!');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to export compliance data');
+    }
   };
 
   const handleEraseContact = async () => {
+    if (!activeConv) return;
     const confirmed = await swal.confirm(
       'DPDP Act Section 11 Right to Erasure',
-      'Proceed with Right to Erasure? This permanently purges all conversations and audit metadata.',
+      `Proceed with Right to Erasure for ${activeConv.contactName}? This permanently purges all conversations and audit metadata.`,
       'Yes, Purge Contact',
     );
-    if (confirmed) {
+    if (!confirmed) return;
+
+    if (!activeConv.contactId) {
+      toast.error('Contact identifier is missing for this conversation.');
+      return;
+    }
+
+    try {
+      await apiClient.delete(`/api/compliance/contacts/${activeConv.contactId}`);
       toast.success('Contact purged. Associated records cascade-deleted.');
+      dispatch(fetchConversations());
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to erase contact');
     }
   };
 
   if (!activeConv) {
     return (
-      <section className="chat-window" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-foreground-muted)', flex: 1, padding: '24px' }}>
-        <div style={{ textAlign: 'center' }}>
-          <Icon name="chats" size={48} style={{ color: 'var(--color-border-strong)', marginBottom: '12px' }} />
-          <div style={{ fontWeight: 700, fontSize: '16px', color: 'var(--color-foreground)' }}>{t('selectConversation')}</div>
-          <div style={{ fontSize: '13px', marginTop: '6px', color: 'var(--color-foreground-secondary)' }}>Choose a contact from the list to view chat logs and start messaging</div>
-          {onBackToList && (
-            <button className="btn btn-primary btn-sm" onClick={onBackToList} style={{ marginTop: '16px' }}>
-              <span>← View Conversations</span>
+      <section className="chat-window" style={{ display: 'flex', flexDirection: 'column', color: 'var(--color-foreground-muted)', flex: 1, position: 'relative' }}>
+        {onToggleContactList && isContactListCollapsed && (
+          <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface)', display: 'flex', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm desktop-sidebar-toggle"
+              onClick={onToggleContactList}
+              title="Expand Contact List"
+            >
+              <Icon name="chevron-right" size={14} />
+              <span>Show Contacts</span>
             </button>
-          )}
+          </div>
+        )}
+        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px' }}>
+          <div style={{ textAlign: 'center' }}>
+            <Icon name="chats" size={48} style={{ color: 'var(--color-border-strong)', marginBottom: '12px' }} />
+            <div style={{ fontWeight: 700, fontSize: '16px', color: 'var(--color-foreground)' }}>{t('selectConversation')}</div>
+            <div style={{ fontSize: '13px', marginTop: '6px', color: 'var(--color-foreground-secondary)' }}>Choose a contact from the list to view chat logs and start messaging</div>
+            {onBackToList && (
+              <button className="btn btn-primary btn-sm" onClick={onBackToList} style={{ marginTop: '16px' }}>
+                <span>← View Conversations</span>
+              </button>
+            )}
+          </div>
         </div>
       </section>
     );
@@ -755,10 +930,23 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
       {/* Active Header */}
       <header className="chat-header" style={{ padding: '12px 16px', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', height: 'auto', minHeight: '64px' }}>
         <div className="active-contact-info" style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 auto', minWidth: 0 }}>
+          {onToggleContactList && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm desktop-sidebar-toggle"
+              onClick={onToggleContactList}
+              style={{ padding: '6px 8px', display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}
+              title={isContactListCollapsed ? 'Expand Contact List' : 'Collapse Contact List'}
+              aria-label={isContactListCollapsed ? 'Expand Contact List' : 'Collapse Contact List'}
+            >
+              <Icon name={isContactListCollapsed ? 'chevron-right' : 'chevron-left'} size={15} />
+              {isContactListCollapsed && <span style={{ fontSize: '11.5px', fontWeight: 600 }}>Contacts</span>}
+            </button>
+          )}
           {onBackToList && (
             <button
               type="button"
-              className="btn btn-ghost btn-sm"
+              className="btn btn-ghost btn-sm mobile-nav-toggle"
               onClick={onBackToList}
               style={{ padding: '6px 10px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
               title="Back to conversations list"
@@ -987,33 +1175,31 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                       flexDirection: 'column',
                       alignItems: msg.direction === 'outbound' ? 'flex-end' : 'flex-start',
                       marginBottom: '8px',
-                      maxWidth: '100%',
+                      maxWidth: '75%',
                       minWidth: 0,
                     }}
                   >
                     <div
                       className="message-bubble"
                       style={{
-                        maxWidth: '75%',
+                        width: 'fit-content',
+                        maxWidth: '100%',
                         minWidth: 0,
-                        padding: msg.type === 'template' ? '12px 14px' : '9px 13px',
-                        borderRadius: msg.direction === 'outbound' ? '14px 14px 3px 14px' : '14px 14px 14px 3px',
-                        backgroundColor: msg.direction === 'outbound' ? '#E7FCE8' : 'var(--color-surface)',
-                        color: msg.direction === 'outbound' ? '#111827' : 'var(--color-foreground)',
-                        border: msg.direction === 'outbound' ? '1px solid #C8F3CA' : '1px solid var(--color-border)',
-                        boxShadow: '0 1px 2px rgba(0,0,0,0.05)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'center',
+                        padding: msg.type === 'template' || msg.type === 'interactive' ? '11px 14px' : '9px 14px',
                         fontSize: '13.5px',
-                        lineHeight: '1.45',
-                        wordBreak: 'auto-phrase',
-                        overflowWrap: 'normal',
-                        // wordWrap: '',
+                        lineHeight: 1.45,
+                        wordBreak: 'normal',
+                        overflowWrap: 'anywhere',
                         boxSizing: 'border-box',
                       }}
                     >
                       {/* 1. Audio Message */}
                       {msg.type === 'audio' ? (
                         <div className="audio-player-wrapper" style={{ minWidth: '220px', maxWidth: '100%' }}>
-                          <audio controls src={resolveMediaUrl(msg.mediaUrl)} style={{ width: '100%' }} />
+                          <audio controls src={getMediaSrc(msg.mediaUrl)} style={{ width: '100%' }} />
                           {msg.transcript && (
                             <div className="voice-transcript" style={{ fontSize: '11px', marginTop: '6px', opacity: 0.9 }}>
                               <strong>{t('whisperTranscript')}:</strong> {msg.transcript}
@@ -1024,9 +1210,9 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                         msg.type === 'image' ? (
                           <div className="image-message-wrapper" style={{ maxWidth: '100%' }}>
                             {msg.mediaUrl && (
-                              <a href={resolveMediaUrl(msg.mediaUrl)} target="_blank" rel="noopener noreferrer">
+                              <a href={getMediaSrc(msg.mediaUrl)} target="_blank" rel="noopener noreferrer">
                                 <img
-                                  src={resolveMediaUrl(msg.mediaUrl)}
+                                  src={getMediaSrc(msg.mediaUrl)}
                                   alt="Shared media"
                                   style={{
                                     maxWidth: '100%',
@@ -1040,7 +1226,7 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                               </a>
                             )}
                             {msg.body && msg.body !== '[Image]' && (
-                              <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'normal', whiteSpace: 'pre-wrap' }}>
+                              <div style={{ fontSize: '13.5px', lineHeight: 1.45, wordBreak: 'normal', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
                                 {msg.body}
                               </div>
                             )}
@@ -1051,19 +1237,19 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                               {msg.mediaUrl && (
                                 <video
                                   controls
-                                  src={resolveMediaUrl(msg.mediaUrl)}
+                                  src={getMediaSrc(msg.mediaUrl)}
                                   style={{ maxWidth: '100%', maxHeight: '280px', borderRadius: '8px', display: 'block', marginBottom: '6px' }}
                                 />
                               )}
                               {msg.body && msg.body !== '[Video]' && (
-                                <div style={{ fontSize: '13.5px', wordBreak: 'auto-phrase', overflowWrap: 'normal', whiteSpace: 'pre-wrap' }}>
+                                <div style={{ fontSize: '13.5px', lineHeight: 1.45, wordBreak: 'normal', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
                                   {msg.body}
                                 </div>
                               )}
                             </div>
                           ) : /* 4. Document Message */
                             msg.type === 'document' ? (
-                              <div className="document-message-wrapper" style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: '180px' }}>
+                              <div className="document-message-wrapper" style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: '180px', maxWidth: '100%' }}>
                                 <div style={{ width: '36px', height: '36px', borderRadius: '6px', backgroundColor: msg.direction === 'outbound' ? 'rgba(0,0,0,0.06)' : 'var(--color-primary-muted)', color: msg.direction === 'outbound' ? '#047857' : 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                                   <Icon name="document" size={20} />
                                 </div>
@@ -1075,7 +1261,7 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                                 </div>
                                 {msg.mediaUrl && (
                                   <a
-                                    href={resolveMediaUrl(msg.mediaUrl)}
+                                    href={getMediaSrc(msg.mediaUrl)}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     download
@@ -1088,36 +1274,34 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                               </div>
                             ) : /* 5. WhatsApp Template Message */
                               msg.type === 'template' ? (
-                                <div className="template-message-card" style={{ maxWidth: '100%' }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '10.5px', fontWeight: 700, opacity: 0.85, marginBottom: '6px', letterSpacing: '0.4px', textTransform: 'uppercase' }}>
+                                <div className="template-message-card" style={{ maxWidth: '100%', minWidth: 0, overflow: 'hidden' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '5px', fontSize: '10.5px', fontWeight: 700, opacity: 0.85, marginBottom: '6px', letterSpacing: '0.4px', textTransform: 'uppercase' }}>
                                     <span className="badge badge-neutral" style={{ fontSize: '9.5px', padding: '1px 5px' }}>TEMPLATE</span>
                                     <span>Meta Approved Format</span>
                                   </div>
                                   {msg.mediaUrl && (
                                     <img
-                                      src={resolveMediaUrl(msg.mediaUrl)}
+                                      src={getMediaSrc(msg.mediaUrl)}
                                       alt="Template Header"
                                       style={{ width: '100%', maxHeight: '200px', objectFit: 'cover', borderRadius: '6px', marginBottom: '8px' }}
                                     />
                                   )}
-                                  <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'normal' }}>
+                                  <div style={{ fontSize: '13.5px', lineHeight: 1.45, whiteSpace: 'pre-wrap', wordBreak: 'normal', overflowWrap: 'anywhere' }}>
                                     {renderTemplateMessageBody(msg.body, wabaTemplates)}
                                   </div>
                                 </div>
                               ) : msg.type === 'interactive' ? (
                                 /* 6. Interactive / WhatsApp Flow Submission Card */
-                                <div className="interactive-flow-card" style={{ maxWidth: '100%' }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '10.5px', fontWeight: 700, opacity: 0.85, marginBottom: '6px', letterSpacing: '0.4px', textTransform: 'uppercase' }}>
+                                <div className="interactive-flow-card" style={{ maxWidth: '100%', minWidth: 0, overflow: 'hidden' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '5px', fontSize: '10.5px', fontWeight: 700, opacity: 0.88, marginBottom: '6px', letterSpacing: '0.4px', textTransform: 'uppercase' }}>
                                     <span className="badge badge-success" style={{ fontSize: '9.5px', padding: '1px 5px' }}>WHATSAPP FLOW</span>
                                     <span>{msg.direction === 'inbound' ? 'Form Submission' : 'Interactive Form'}</span>
                                   </div>
-                                  <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'normal' }}>
-                                    {msg.body}
-                                  </div>
+                                  {renderInteractiveFlowContent(msg.body)}
                                 </div>
                               ) : (
-                                /* 7. Standard Text Message (with full break-word wrapping) */
-                                <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'auto-phrase', overflowWrap: 'normal' }}>
+                                /* 7. Standard Text Message */
+                                <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'normal', overflowWrap: 'anywhere', lineHeight: 1.45 }}>
                                   {msg.body}
                                 </div>
                               )}
@@ -1716,10 +1900,10 @@ export default function ChatWindow({ onBackToList }: ChatWindowProps = {}) {
                     Select Flow
                   </label>
                   <select
-                    className="form-select-styled"
+                    className="form-select"
                     value={selectedWhatsappFlowId}
                     onChange={(e) => setSelectedWhatsappFlowId(e.target.value)}
-                    style={{ width: '100%' }}
+                    style={{ width: '100%', padding: '8px 12px', fontSize: '13px' }}
                   >
                     {whatsappFlows.map((wf) => (
                       <option key={wf._id} value={wf._id}>
