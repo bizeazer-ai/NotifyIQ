@@ -1,17 +1,16 @@
-import { Controller, Get, Post, Delete, Param, UseGuards, Req, Res, HttpStatus, NotFoundException } from '@nestjs/common';
+import { Controller, Get, Post, Delete, Param, UseGuards, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import path from 'path';
-import fs from 'fs';
 import { ComplianceService } from './compliance.service.js';
-import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, WorkspaceRolesGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
+import { WorkspaceRoles } from '../common/decorators/workspace-roles.decorator.js';
 
 @Controller('api/compliance')
+@UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
 export class ComplianceController {
   constructor(private readonly complianceService: ComplianceService) {}
 
   @Get('contacts')
-  @UseGuards(AuthGuard, WorkspaceGuard)
   async getContacts(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
     const contacts = await this.complianceService.getContacts(workspaceId);
@@ -23,7 +22,7 @@ export class ComplianceController {
   }
 
   @Delete('contacts/:contactId')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @WorkspaceRoles('owner', 'admin')
   async deleteContact(
     @Req() req: AuthenticatedRequest,
     @Param('contactId') contactId: string,
@@ -44,7 +43,7 @@ export class ComplianceController {
   }
 
   @Post('export')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @WorkspaceRoles('owner', 'admin')
   async exportData(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
     const userId = req.user?.userId;
@@ -58,20 +57,23 @@ export class ComplianceController {
   }
 
   @Get('download/:fileName')
+  @WorkspaceRoles('owner', 'admin')
   async downloadFile(
+    @Req() req: AuthenticatedRequest,
     @Param('fileName') fileName: string,
     @Res() res: Response,
   ) {
-    console.log(`[ComplianceController] Local file download requested: ${fileName}`);
-    
-    const filePath = path.join(process.cwd(), 'temp', 'exports', fileName);
-    if (!fs.existsSync(filePath)) {
-      throw new NotFoundException('Requested export file does not exist or has expired');
-    }
+    const workspaceId = req.workspaceId as string;
+    const workspaceSlug = req.workspace?.slug;
+    const { safeName, filePath } = await this.complianceService.resolveAuthorizedExportFile(
+      workspaceId,
+      fileName,
+      workspaceSlug,
+    );
 
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename=${fileName}`);
-    
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+
     return res.sendFile(filePath);
   }
 }

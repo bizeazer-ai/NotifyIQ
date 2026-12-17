@@ -7,6 +7,8 @@ import { AdminAuditLog, AdminAuditLogDocument } from '../../database/schemas/adm
 import { Contact, ContactDocument } from '../../database/schemas/contact.schema.js';
 import { Message, MessageDocument } from '../../database/schemas/message.schema.js';
 
+import { escapeRegExp } from '../../common/utils/regex.util.js';
+
 @Injectable()
 export class AdminComplianceService {
   constructor(
@@ -65,7 +67,7 @@ export class AdminComplianceService {
   async getAuditLogs(entity?: string, page = 1, limit = 20) {
     const filter: Record<string, any> = {};
     if (entity) {
-      filter.targetEntity = new RegExp(entity, 'i');
+      filter.targetEntity = new RegExp(escapeRegExp(entity), 'i');
     }
 
     const skip = (page - 1) * limit;
@@ -82,7 +84,7 @@ export class AdminComplianceService {
 
   async exportAuditLogs(entity?: string) {
     const filter: Record<string, any> = {};
-    if (entity) filter.targetEntity = new RegExp(entity, 'i');
+    if (entity) filter.targetEntity = new RegExp(escapeRegExp(entity), 'i');
 
     const logs = await this.adminAuditLogModel.find(filter).sort({ createdAt: -1 }).limit(1000).exec();
 

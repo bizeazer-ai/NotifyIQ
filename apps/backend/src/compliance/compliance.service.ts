@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, InternalServerErrorException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import fs from 'fs';
@@ -210,6 +210,48 @@ export class ComplianceService {
 
   async getContacts(workspaceId: string): Promise<ContactDocument[]> {
     return this.contactModel.find({ workspaceId }).sort({ createdAt: -1 }).exec();
+  }
+
+  /**
+   * Resolves and verifies ownership of a local compliance export archive.
+   */
+  async resolveAuthorizedExportFile(
+    workspaceId: string,
+    rawFileName: string,
+    workspaceSlug?: string,
+  ): Promise<{ safeName: string; filePath: string }> {
+    const safeName = path.basename(rawFileName || '');
+    if (
+      !safeName ||
+      safeName !== rawFileName ||
+      safeName.includes('..') ||
+      !/^[a-zA-Z0-9._-]+\.zip$/.test(safeName)
+    ) {
+      throw new BadRequestException('Invalid export file name');
+    }
+
+    const auditRecord = await this.auditLogModel.findOne({
+      workspaceId,
+      action: 'compliance.export',
+      'details.zipFileName': safeName,
+    });
+    const matchesSlugPrefix = Boolean(workspaceSlug && safeName.startsWith(`${workspaceSlug}_export_`));
+
+    if (!auditRecord && !matchesSlugPrefix) {
+      throw new ForbiddenException('Access denied to this compliance export');
+    }
+
+    const exportsDir = path.resolve(process.cwd(), 'temp', 'exports');
+    const resolvedPath = path.resolve(exportsDir, safeName);
+    if (!resolvedPath.startsWith(exportsDir + path.sep)) {
+      throw new BadRequestException('Invalid export file path');
+    }
+
+    if (!fs.existsSync(resolvedPath)) {
+      throw new NotFoundException('Requested export file does not exist or has expired');
+    }
+
+    return { safeName, filePath: resolvedPath };
   }
 
   /**

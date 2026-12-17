@@ -68,7 +68,11 @@ export class AuthGuard implements CanActivate {
 
     try {
       let decoded: any;
-      if (token === 'mock-jwt-token-admin-notifyiq') {
+      if (
+        process.env.MOCK_SERVICES === 'true' &&
+        process.env.NODE_ENV !== 'production' &&
+        token === 'mock-jwt-token-admin-notifyiq'
+      ) {
         decoded = {
           userId: 'usr_mock_admin',
           workspaceId: 'ws_mock_default',

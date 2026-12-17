@@ -6,6 +6,7 @@ import { Contact, ContactDocument } from '../database/schemas/contact.schema.js'
 import { SocketGateway } from '../socket/socket.gateway.js';
 import { OutboundWebhookDispatcher } from '../outbound-webhooks/outbound-webhook.dispatcher.js';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
+import { escapeRegExp } from '../common/utils/regex.util.js';
 
 export interface UserDetailsDto {
   name?: string;
@@ -183,7 +184,7 @@ export class LeadExtractionService {
       filter.category = query.category;
     }
     if (query?.search) {
-      const regex = new RegExp(query.search, 'i');
+      const regex = new RegExp(escapeRegExp(query.search), 'i');
       filter.$or = [
         { name: regex },
         { contactPhone: regex },

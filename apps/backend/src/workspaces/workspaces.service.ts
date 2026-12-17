@@ -5,6 +5,7 @@ import dns from 'dns';
 import { Workspace, WorkspaceDocument } from '../database/schemas/workspace.schema.js';
 import { AuditLog, AuditLogDocument } from '../database/schemas/audit-log.schema.js';
 import { User, UserDocument } from '../database/schemas/user.schema.js';
+import { resolveWorkspaceBrandingDoc } from './branding.util.js';
 
 @Injectable()
 export class WorkspacesService {
@@ -31,6 +32,20 @@ export class WorkspacesService {
     const ws = await this.workspaceModel.findById(workspaceId).exec();
     if (!ws) throw new NotFoundException('Workspace not found');
     return ws;
+  }
+
+  async getSanitizedWorkspace(workspaceId: string) {
+    const ws = await this.findById(workspaceId);
+    const obj: any = typeof (ws as any).toObject === 'function' ? (ws as any).toObject() : { ...(ws as any) };
+    if (obj.waba) {
+      const { accessToken, webhookSecret, verifyToken, flowPrivateKey, flowPublicKey, ...safeWaba } = obj.waba;
+      obj.waba = {
+        ...safeWaba,
+        hasAccessToken: Boolean(accessToken),
+        hasFlowKey: Boolean(flowPrivateKey),
+      };
+    }
+    return obj;
   }
 
   async getAutoReplySettings(workspaceId: string) {
@@ -142,71 +157,7 @@ export class WorkspacesService {
       throw new NotFoundException('Workspace not found');
     }
 
-    if (
-      workspace.whitelabel &&
-      (workspace.whitelabel.logoUrl ||
-        workspace.whitelabel.brandColor ||
-        workspace.whitelabel.brandName ||
-        workspace.whitelabel.customDomain)
-    ) {
-      return {
-        brandName: workspace.whitelabel.brandName || workspace.name,
-        logoUrl: workspace.whitelabel.logoUrl || null,
-        faviconUrl: workspace.whitelabel.faviconUrl || null,
-        brandColor: workspace.whitelabel.brandColor || '#2563EB',
-        accentColor: workspace.whitelabel.accentColor || '#EA580C',
-        themeMode: workspace.whitelabel.themeMode || 'light',
-        customCss: workspace.whitelabel.customCss || null,
-        customDomain: workspace.whitelabel.customDomain || null,
-        cnameTarget: workspace.whitelabel.cnameTarget || 'console.notifyiq.app',
-        domainStatus: workspace.whitelabel.domainStatus || (workspace.whitelabel.customDomain ? 'verified' : 'unconfigured'),
-        domainVerifiedAt: workspace.whitelabel.domainVerifiedAt || null,
-        supportUrl: workspace.whitelabel.supportUrl || null,
-        copyrightText: workspace.whitelabel.copyrightText || null,
-        isSubAccountFallback: false,
-      };
-    }
-
-    const parentAgencyId = workspace.whitelabel?.parentAgencyId;
-    if (parentAgencyId) {
-      const parent = await this.workspaceModel.findById(parentAgencyId);
-      if (parent && parent.whitelabel) {
-        return {
-          brandName: parent.whitelabel.brandName || parent.name,
-          logoUrl: parent.whitelabel.logoUrl || null,
-          faviconUrl: parent.whitelabel.faviconUrl || null,
-          brandColor: parent.whitelabel.brandColor || '#2563EB',
-          accentColor: parent.whitelabel.accentColor || '#EA580C',
-          themeMode: parent.whitelabel.themeMode || 'light',
-          customCss: parent.whitelabel.customCss || null,
-          customDomain: parent.whitelabel.customDomain || null,
-          cnameTarget: parent.whitelabel.cnameTarget || 'console.notifyiq.app',
-          domainStatus: parent.whitelabel.domainStatus || (parent.whitelabel.customDomain ? 'verified' : 'unconfigured'),
-          domainVerifiedAt: parent.whitelabel.domainVerifiedAt || null,
-          supportUrl: parent.whitelabel.supportUrl || null,
-          copyrightText: parent.whitelabel.copyrightText || null,
-          isSubAccountFallback: true,
-          parentAgencyName: parent.name,
-        };
-      }
-    }
-
-    return {
-      brandName: workspace.name,
-      logoUrl: null,
-      faviconUrl: null,
-      brandColor: '#2563EB',
-      accentColor: '#EA580C',
-      themeMode: 'light',
-      customCss: null,
-      customDomain: null,
-      cnameTarget: 'console.notifyiq.app',
-      domainStatus: 'unconfigured',
-      domainVerifiedAt: null,
-      supportUrl: null,
-      copyrightText: null,
-      isSubAccountFallback: false,
-    };
+    return resolveWorkspaceBrandingDoc(workspace, this.workspaceModel);
   }
 
   /**
@@ -268,18 +219,14 @@ export class WorkspacesService {
     if (!isMock) {
       try {
         resolvedCnames = await dns.promises.resolveCname(cleanDomain);
-        console.log(resolvedCnames);
-        const targetPattern = /console\.notifyiq\.app|cname\.notifyiq\.app|notifyiq\.app/i;
-        success = resolvedCnames.some((target) => targetPattern.test(target));
+        const allowedTargets = new Set(['console.notifyiq.app', 'cname.notifyiq.app', 'notifyiq.app']);
+        success = resolvedCnames.some((rawTarget) => {
+          const target = rawTarget.toLowerCase().replace(/\.+$/, '');
+          return allowedTargets.has(target) || target.endsWith('.notifyiq.app');
+        });
       } catch (err: any) {
         console.warn(`[WorkspacesService] DNS CNAME resolution failed for ${cleanDomain}:`, err.message);
-        // Fallback: If testing with console.app or localhost or in development
-        if (cleanDomain.includes('console.app') || cleanDomain.includes('localhost') || cleanDomain.includes('notifyiq')) {
-          success = true;
-          resolvedCnames = ['console.notifyiq.app'];
-        } else {
-          success = false;
-        }
+        success = false;
       }
     } else {
       success = true;

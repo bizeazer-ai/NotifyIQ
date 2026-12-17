@@ -104,22 +104,34 @@ export class AdminAuthService {
 
     // Verify TOTP code or Backup code
     let isValidCode = false;
+    const isCompletingSetup = Boolean(!admin.totpSecret && admin.pendingTotpSecret);
 
-    if (admin.totpSecret || admin.pendingTotpSecret) {
-      const isValid = await verify({ token: dto.code, secret: admin.totpSecret || admin.pendingTotpSecret || "" });
+    if (isCompletingSetup && admin.pendingTotpSetupExpiresAt && new Date(admin.pendingTotpSetupExpiresAt) < new Date()) {
+      admin.pendingTotpSecret = null;
+      admin.pendingTotpSetupExpiresAt = null;
+      admin.pendingBackupCodes = null;
+      await admin.save();
+      throw new UnauthorizedException('2FA setup session has expired. Please restart 2FA setup.');
+    }
+
+    const activeSecret = admin.totpSecret || admin.pendingTotpSecret || '';
+    if (activeSecret) {
+      const isValid = await verify({ token: dto.code, secret: activeSecret });
       isValidCode = isValid.valid;
     }
 
     // Check backup codes if TOTP fails
-    if (!isValidCode && admin.backupCodes && admin.backupCodes.length > 0) {
-      for (let i = 0; i < admin.backupCodes.length; i++) {
-        const match = await bcrypt.compare(dto.code, admin.backupCodes[i]);
-        if (match) {
-          isValidCode = true;
-          // Consume used backup code
-          admin.backupCodes.splice(i, 1);
-          await admin.save();
-          break;
+    if (!isValidCode) {
+      const backupList = isCompletingSetup ? admin.pendingBackupCodes : admin.backupCodes;
+      if (backupList && backupList.length > 0) {
+        for (let i = 0; i < backupList.length; i++) {
+          const match = await bcrypt.compare(dto.code, backupList[i]);
+          if (match) {
+            isValidCode = true;
+            // Consume used backup code
+            backupList.splice(i, 1);
+            break;
+          }
         }
       }
     }
@@ -129,10 +141,15 @@ export class AdminAuthService {
     }
 
     admin.lastLoginAt = new Date();
-    admin.totpSecret = admin.pendingTotpSecret;
-    admin.pendingTotpSecret = null;
-    admin.pendingTotpSetupExpiresAt = null;
-    admin.pendingBackupCodes = null;
+    if (isCompletingSetup && admin.pendingTotpSecret) {
+      admin.totpSecret = admin.pendingTotpSecret;
+      admin.backupCodes = Array.isArray(admin.pendingBackupCodes)
+        ? [...admin.pendingBackupCodes]
+        : admin.backupCodes || [];
+      admin.pendingTotpSecret = null;
+      admin.pendingTotpSetupExpiresAt = null;
+      admin.pendingBackupCodes = null;
+    }
     admin.isTotpEnabled = true;
     await admin.save();
 
@@ -207,21 +224,30 @@ export class AdminAuthService {
     // ---------------------------------------------------------
 
     if (admin.pendingTotpSecret) {
-      const issuer = 'NotifyIQ Admin';
+      const isExpired =
+        admin.pendingTotpSetupExpiresAt && new Date(admin.pendingTotpSetupExpiresAt) < new Date();
+      if (!isExpired) {
+        const issuer = 'NotifyIQ Admin';
 
-      const otpauthUrl = generateURI({
-        label: admin.email,
-        issuer,
-        secret: admin.pendingTotpSecret,
-      });
+        const otpauthUrl = generateURI({
+          label: admin.email,
+          issuer,
+          secret: admin.pendingTotpSecret,
+        });
 
-      const qrCodeDataUrl = await QRCode.toDataURL(otpauthUrl);
+        const qrCodeDataUrl = await QRCode.toDataURL(otpauthUrl);
 
-      return {
-        secret: admin.pendingTotpSecret,
-        qrCode: qrCodeDataUrl,
-        backupCodes: admin.pendingBackupCodes ?? [],
-      };
+        return {
+          secret: admin.pendingTotpSecret,
+          qrCode: qrCodeDataUrl,
+          backupCodes: [],
+        };
+      }
+      // Clear expired pending setup so a fresh secret and backup codes can be generated
+      await this.superAdminModel.updateOne(
+        { _id: adminId, isTotpEnabled: false },
+        { $set: { pendingTotpSecret: null, pendingBackupCodes: null, pendingTotpSetupExpiresAt: null } },
+      );
     }
 
     // ---------------------------------------------------------
@@ -291,7 +317,6 @@ export class AdminAuthService {
     // Don't return an error to the frontend.
     // Fetch the setup that actually won and return it.
     // ---------------------------------------------------------
-    console.log("adminid: ", adminId, updatedAdmin);
     if (!updatedAdmin) {
       const existingAdmin = await this.superAdminModel.findById(adminId);
 
@@ -321,11 +346,8 @@ export class AdminAuthService {
       return {
         secret: existingAdmin.pendingTotpSecret,
         qrCode: existingQrCodeDataUrl,
-
-        // IMPORTANT:
-        // These are the backup codes belonging to the setup
-        // that actually won the race.
-        backupCodes: existingAdmin.pendingBackupCodes ?? [],
+        // Never leak bcrypt-hashed pendingBackupCodes in concurrent race fallback
+        backupCodes: [],
       };
     }
 

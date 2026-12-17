@@ -1,8 +1,9 @@
 import { Controller, Get, Post, Delete, Body, Param, UseGuards, Req } from '@nestjs/common';
 import { MetaService } from './meta.service.js';
 import { ConnectWabaDto, WabaProfileDto, CreateTemplateDto, RegisterPhoneNumberDto, RegisterCloudPhoneDto } from './dto/index.js';
-import { AuthGuard, WorkspaceGuard } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, WorkspaceRolesGuard } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
+import { WorkspaceRoles } from '../common/decorators/workspace-roles.decorator.js';
 
 
 @Controller('api/waba')
@@ -10,7 +11,8 @@ export class MetaController {
   constructor(private readonly metaService: MetaService) {}
 
   @Post('connect')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async connectWaba(
     @Req() req: AuthenticatedRequest,
     @Body() body: Omit<ConnectWabaDto, 'workspaceId'>,
@@ -32,7 +34,8 @@ export class MetaController {
   }
 
   @Post('disconnect')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async disconnectWaba(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
     const userId = req.user?.userId;
@@ -45,7 +48,8 @@ export class MetaController {
   }
 
   @Post('subscribe-webhooks')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async subscribeWabaWebhooks(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
     const result = await this.metaService.subscribeWabaWebhooks(workspaceId);
@@ -57,7 +61,8 @@ export class MetaController {
 
 
   @Post('embedded-signup/callback')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async handleEmbeddedSignupCallback(
     @Req() req: AuthenticatedRequest,
     @Body()
@@ -108,7 +113,8 @@ export class MetaController {
   }
 
   @Post('phone-numbers')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async registerPhoneNumber(
     @Req() req: AuthenticatedRequest,
     @Body() body: RegisterPhoneNumberDto,
@@ -123,7 +129,8 @@ export class MetaController {
   }
 
   @Post('phone-numbers/:phoneNumberId/register')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async registerPhoneNumberToCloud(
     @Req() req: AuthenticatedRequest,
     @Param('phoneNumberId') phoneNumberId: string,
@@ -139,7 +146,8 @@ export class MetaController {
   }
 
   @Delete('phone-numbers/:phoneNumberId')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async deregisterPhoneNumber(
     @Req() req: AuthenticatedRequest,
     @Param('phoneNumberId') phoneNumberId: string,
@@ -165,7 +173,8 @@ export class MetaController {
   }
 
   @Post('select-phone-number')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async selectPhoneNumber(
     @Req() req: AuthenticatedRequest,
     @Body('phoneNumberId') phoneNumberId: string,
@@ -191,7 +200,8 @@ export class MetaController {
   }
 
   @Post('profile')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async updateProfile(
     @Req() req: AuthenticatedRequest,
     @Body() body: WabaProfileDto,
@@ -216,7 +226,8 @@ export class MetaController {
   }
 
   @Post('templates')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async createTemplate(
     @Req() req: AuthenticatedRequest,
     @Body() body: CreateTemplateDto,
@@ -230,7 +241,8 @@ export class MetaController {
   }
 
   @Delete('templates/:name')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   async deleteTemplate(
     @Req() req: AuthenticatedRequest,
     @Param('name') name: string,

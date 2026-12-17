@@ -38,7 +38,12 @@ export class WorkspaceGuard implements CanActivate {
     }
 
     let workspace = await this.workspaceModel.findById(workspaceId);
-    if (!workspace && workspaceId === 'ws_mock_default') {
+    if (
+      !workspace &&
+      process.env.MOCK_SERVICES === 'true' &&
+      process.env.NODE_ENV !== 'production' &&
+      workspaceId === 'ws_mock_default'
+    ) {
       workspace = {
         _id: 'ws_mock_default' as any,
         name: 'NotifyIQ Sandbox Workspace',

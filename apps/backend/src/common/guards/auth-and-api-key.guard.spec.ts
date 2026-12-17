@@ -183,5 +183,53 @@ describe('AuthGuard, ApiKeyGuard & WorkspaceGuard (API Key Integration)', () => 
       await expect(guard.canActivate(ctx)).rejects.toThrow(ForbiddenException);
       expect(mockWsModel.findById).not.toHaveBeenCalled();
     });
+
+    it('should reject ws_mock_default when MOCK_SERVICES is not true', async () => {
+      const prevMock = process.env.MOCK_SERVICES;
+      const prevEnv = process.env.NODE_ENV;
+      process.env.MOCK_SERVICES = 'false';
+      process.env.NODE_ENV = 'production';
+      try {
+        const mockWsModel: any = { findById: jest.fn().mockResolvedValue(null) };
+        const guard = new WorkspaceGuard(mockWsModel);
+        const req: any = { workspaceId: 'ws_mock_default', headers: {}, params: {} };
+        const ctx = {
+          switchToHttp: () => ({ getRequest: () => req }),
+        } as unknown as ExecutionContext;
+        await expect(guard.canActivate(ctx)).rejects.toThrow();
+      } finally {
+        process.env.MOCK_SERVICES = prevMock;
+        process.env.NODE_ENV = prevEnv;
+      }
+    });
+  });
+
+  describe('AuthGuard mock token gating', () => {
+    it('should reject mock-jwt-token-admin-notifyiq unless MOCK_SERVICES=true and non-production', async () => {
+      const prevMock = process.env.MOCK_SERVICES;
+      const prevEnv = process.env.NODE_ENV;
+      const guard = new AuthGuard();
+
+      try {
+        process.env.MOCK_SERVICES = 'false';
+        process.env.NODE_ENV = 'development';
+        const { ctx: ctx1 } = makeContext({ authorization: 'Bearer mock-jwt-token-admin-notifyiq' });
+        await expect(guard.canActivate(ctx1)).rejects.toThrow(UnauthorizedException);
+
+        process.env.MOCK_SERVICES = 'true';
+        process.env.NODE_ENV = 'production';
+        const { ctx: ctx2 } = makeContext({ authorization: 'Bearer mock-jwt-token-admin-notifyiq' });
+        await expect(guard.canActivate(ctx2)).rejects.toThrow(UnauthorizedException);
+
+        process.env.MOCK_SERVICES = 'true';
+        process.env.NODE_ENV = 'test';
+        const { ctx: ctx3, req: req3 } = makeContext({ authorization: 'Bearer mock-jwt-token-admin-notifyiq' });
+        await expect(guard.canActivate(ctx3)).resolves.toBe(true);
+        expect(req3.workspaceId).toBe('ws_mock_default');
+      } finally {
+        process.env.MOCK_SERVICES = prevMock;
+        process.env.NODE_ENV = prevEnv;
+      }
+    });
   });
 });

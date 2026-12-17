@@ -15,8 +15,9 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { AuthGuard, WorkspaceGuard, RequireScopes } from '../common/guards/index.js';
+import { AuthGuard, WorkspaceGuard, WorkspaceRolesGuard, RequireScopes } from '../common/guards/index.js';
 import type { AuthenticatedRequest } from '../common/guards/index.js';
+import { WorkspaceRoles } from '../common/decorators/workspace-roles.decorator.js';
 import { verifyMetaSignature } from '../lib/utils/metaSignature.js';
 import { WhatsappFlowsService } from './whatsapp-flows.service.js';
 import {
@@ -40,7 +41,8 @@ export class WhatsappFlowsController {
   constructor(private readonly whatsappFlowsService: WhatsappFlowsService) {}
 
   @Post()
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async createFlow(
     @Req() req: AuthenticatedRequest,
@@ -68,7 +70,8 @@ export class WhatsappFlowsController {
   }
 
   @Post('sync')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async syncFromMeta(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
@@ -92,7 +95,8 @@ export class WhatsappFlowsController {
   }
 
   @Post('encryption/setup')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async setupEncryption(@Req() req: AuthenticatedRequest) {
     const workspaceId = req.workspaceId as string;
@@ -136,7 +140,8 @@ export class WhatsappFlowsController {
   }
 
   @Post('test-operation')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows', 'send')
   async testOperation(
     @Req() req: AuthenticatedRequest,
@@ -165,7 +170,8 @@ export class WhatsappFlowsController {
   }
 
   @Put(':id/config')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async updateConfig(
     @Req() req: AuthenticatedRequest,
@@ -182,7 +188,8 @@ export class WhatsappFlowsController {
   }
 
   @Put(':id/assets')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async uploadAssets(
     @Req() req: AuthenticatedRequest,
@@ -199,7 +206,8 @@ export class WhatsappFlowsController {
   }
 
   @Post(':id/publish')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async publishFlow(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;
@@ -212,7 +220,8 @@ export class WhatsappFlowsController {
   }
 
   @Post(':id/clone')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async cloneFlow(
     @Req() req: AuthenticatedRequest,
@@ -229,7 +238,8 @@ export class WhatsappFlowsController {
   }
 
   @Post(':id/send')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows', 'send')
   async sendFlow(
     @Req() req: AuthenticatedRequest,
@@ -245,7 +255,8 @@ export class WhatsappFlowsController {
   }
 
   @Post(':id/send-batch')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows', 'send')
   async sendFlowBatch(
     @Req() req: AuthenticatedRequest,
@@ -261,7 +272,8 @@ export class WhatsappFlowsController {
   }
 
   @Post(':id/trigger')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows', 'send')
   async triggerFlow(
     @Req() req: AuthenticatedRequest,
@@ -277,7 +289,8 @@ export class WhatsappFlowsController {
   }
 
   @Post(':id/test-operation')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows', 'send')
   async testFlowOperation(
     @Req() req: AuthenticatedRequest,
@@ -326,7 +339,8 @@ export class WhatsappFlowsController {
   }
 
   @Delete(':id')
-  @UseGuards(AuthGuard, WorkspaceGuard)
+  @UseGuards(AuthGuard, WorkspaceGuard, WorkspaceRolesGuard)
+  @WorkspaceRoles('owner', 'admin')
   @RequireScopes('flows')
   async deleteFlow(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const workspaceId = req.workspaceId as string;

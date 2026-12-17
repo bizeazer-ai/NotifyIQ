@@ -86,6 +86,8 @@ export function parseRfc4180Csv(csvText: string): string[][] {
   return records;
 }
 
+import { escapeRegExp } from '../common/utils/regex.util.js';
+
 @Injectable()
 export class ContactsService {
   constructor(
@@ -96,7 +98,7 @@ export class ContactsService {
   async getContacts(workspaceId: string, search?: string, tag?: string) {
     const query: any = { workspaceId };
     if (search) {
-      const regex = new RegExp(search, 'i');
+      const regex = new RegExp(escapeRegExp(search), 'i');
       query.$or = [{ name: regex }, { phone: regex }];
     }
     if (tag) {

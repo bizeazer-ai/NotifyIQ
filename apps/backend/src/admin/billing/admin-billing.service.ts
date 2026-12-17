@@ -14,6 +14,8 @@ import { normalizeCurrency, toMinorUnits } from '../../common/utils/currency.uti
 import { CreateCouponDto } from './dto/create-coupon.dto.js';
 import { ProcessRefundDto } from './dto/process-refund.dto.js';
 
+import { escapeRegExp } from '../../common/utils/regex.util.js';
+
 @Injectable()
 export class AdminBillingService {
   constructor(
@@ -102,7 +104,7 @@ export class AdminBillingService {
     const filter: Record<string, any> = { action: { $regex: /^billing\./ } };
 
     if (gateway) {
-      filter['details.paymentGateway'] = new RegExp(`^${gateway}$`, 'i');
+      filter['details.paymentGateway'] = new RegExp(`^${escapeRegExp(gateway)}$`, 'i');
     }
 
     if (status === 'success') {

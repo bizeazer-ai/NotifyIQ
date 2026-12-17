@@ -1,18 +1,63 @@
-import { Controller, Post, Body, UseGuards, BadRequestException, NotFoundException, HttpCode, HttpStatus } from '@nestjs/common';
+import {
+  Controller,
+  Post,
+  Body,
+  UseGuards,
+  BadRequestException,
+  NotFoundException,
+  UnauthorizedException,
+  ServiceUnavailableException,
+  CanActivate,
+  ExecutionContext,
+  Injectable,
+  HttpCode,
+  HttpStatus,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
 import { env } from '@notifyiq/config';
-import { ApiKeyGuard } from '../common/guards/api-key.guard.js';
 import { Workspace, WorkspaceDocument } from '../database/schemas/workspace.schema.js';
 import { User, UserDocument } from '../database/schemas/user.schema.js';
 import { AuditLog, AuditLogDocument } from '../database/schemas/audit-log.schema.js';
 import { ProvisionWorkspaceDto, ActionWorkspaceDto } from './dto/index.js';
 
+@Injectable()
+export class WhmcsPartnerGuard implements CanActivate {
+  canActivate(context: ExecutionContext): boolean {
+    const req = context.switchToHttp().getRequest<any>();
+    const expectedSecret = (process.env.WHMCS_PARTNER_SECRET || (env as any).WHMCS_PARTNER_SECRET || '').trim();
+    if (!expectedSecret) {
+      throw new ServiceUnavailableException('WHMCS partner integration is not configured');
+    }
+
+    const headerRaw = req.headers?.['x-whmcs-secret'];
+    const authRaw = req.headers?.['authorization'];
+    const headerSecret = Array.isArray(headerRaw) ? headerRaw[0] : headerRaw;
+    const authHeader = Array.isArray(authRaw) ? authRaw[0] : authRaw;
+    let provided = typeof headerSecret === 'string' ? headerSecret.trim() : '';
+
+    if (!provided && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      provided = authHeader.slice('Bearer '.length).trim();
+    }
+
+    if (!provided) {
+      throw new UnauthorizedException('WHMCS partner secret is missing');
+    }
+
+    const expectedBuf = Buffer.from(expectedSecret, 'utf8');
+    const actualBuf = Buffer.from(provided, 'utf8');
+    if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+      throw new UnauthorizedException('Invalid WHMCS partner credentials');
+    }
+
+    return true;
+  }
+}
 
 @Controller('api/partner/whmcs')
-@UseGuards(ApiKeyGuard)
+@UseGuards(WhmcsPartnerGuard)
 export class WhmcsController {
   constructor(
     @InjectModel(Workspace.name) private readonly workspaceModel: Model<WorkspaceDocument>,
@@ -55,8 +100,8 @@ export class WhmcsController {
       } : null,
     });
 
-    // 2. Generate a random temporary password for the admin user
-    const tempPassword = `Pass_${Math.random().toString(36).substring(2, 10)}`;
+    // 2. Generate a cryptographically random temporary password for the admin user
+    const tempPassword = `Pass_${crypto.randomBytes(12).toString('base64url')}`;
     const hashedPassword = await bcrypt.hash(tempPassword, 10);
 
     const user = (await this.userModel.create({
