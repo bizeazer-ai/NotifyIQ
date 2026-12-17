@@ -17,10 +17,14 @@ export class Message {
   @Prop({ required: true, enum: ['inbound', 'outbound'] })
   direction: string;
 
-  @Prop({ required: true, enum: ['text', 'image', 'audio', 'video', 'document', 'template'], default: 'text' })
+  @Prop({
+    required: true,
+    enum: ['text', 'image', 'audio', 'video', 'document', 'template', 'interactive', 'button'],
+    default: 'text',
+  })
   type: string;
 
-  @Prop({ required: true, enum: ['sent', 'delivered', 'read', 'failed'], default: 'sent' })
+  @Prop({ required: true, enum: ['sent', 'delivered', 'read', 'failed', 'pending'], default: 'sent' })
   status: string;
 
   @Prop({ type: String, trim: true, default: null })

@@ -936,14 +936,26 @@ export class WhatsappFlowsService {
     }
 
     const uploadedAt = new Date();
+    const encryptedPrivateKey = encrypt(privateKey);
     if (!workspace.waba) {
       workspace.waba = {};
     }
     workspace.waba.flowPublicKey = publicKey;
-    workspace.waba.flowPrivateKey = encrypt(privateKey);
+    workspace.waba.flowPrivateKey = encryptedPrivateKey;
     workspace.waba.flowPublicKeyUploadedAt = uploadedAt;
-    workspace.markModified('waba');
-    await workspace.save();
+
+    if (typeof this.workspaceModel.findByIdAndUpdate === 'function') {
+      await this.workspaceModel.findByIdAndUpdate(workspaceId, {
+        $set: {
+          'waba.flowPublicKey': publicKey,
+          'waba.flowPrivateKey': encryptedPrivateKey,
+          'waba.flowPublicKeyUploadedAt': uploadedAt,
+        },
+      });
+    } else {
+      workspace.markModified('waba');
+      await workspace.save();
+    }
 
     await this.auditLogModel.create({
       workspaceId,
