@@ -590,9 +590,14 @@ export default function KnowledgeBasePage() {
                 <Icon name="brain" style={{ color: 'var(--accent)' }} />
                 <span>Stored Knowledge Documents ({documents.length})</span>
               </h3>
-              <button type="button" className="btn btn-ghost btn-xs" onClick={() => void refreshAll()}>
-                <Icon name="refresh" size={12} />
-                <span>Refresh</span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm btn-icon"
+                onClick={() => void refreshAll()}
+                title="Refresh Knowledge Base"
+                aria-label="Refresh Knowledge Base"
+              >
+                <Icon name="refresh" size={14} />
               </button>
             </div>
 
@@ -649,25 +654,23 @@ export default function KnowledgeBasePage() {
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
                           <button
                             type="button"
-                            className="btn btn-secondary btn-xs"
+                            className="btn btn-secondary btn-sm btn-icon"
                             onClick={() => void handleDownloadDocument(doc)}
                             disabled={isDownloading || isDeleting}
-                            title="Download original document"
-                            style={{ padding: '4px 8px' }}
+                            title={isDownloading ? 'Downloading...' : 'Download original document'}
+                            aria-label="Download original document"
                           >
-                            <Icon name={isDownloading ? 'spinner' : 'download'} size={12} className={isDownloading ? 'spin' : undefined} />
-                            <span>{isDownloading ? 'Downloading...' : 'Download'}</span>
+                            <Icon name={isDownloading ? 'spinner' : 'download'} size={14} className={isDownloading ? 'spin' : undefined} />
                           </button>
                           <button
                             type="button"
-                            className="btn btn-danger btn-xs"
+                            className="btn btn-danger btn-sm btn-icon"
                             onClick={() => void handleDeleteDocument(doc)}
                             disabled={isDeleting || isDownloading}
-                            title="Delete file from R2 and knowledge base"
-                            style={{ padding: '4px 8px' }}
+                            title={isDeleting ? 'Deleting...' : 'Delete file from R2 and knowledge base'}
+                            aria-label="Delete file from R2 and knowledge base"
                           >
-                            <Icon name="trash" size={12} />
-                            <span>{isDeleting ? 'Deleting...' : 'Delete'}</span>
+                            <Icon name={isDeleting ? 'spinner' : 'trash'} size={14} className={isDeleting ? 'spin' : undefined} />
                           </button>
                         </div>
                       </div>

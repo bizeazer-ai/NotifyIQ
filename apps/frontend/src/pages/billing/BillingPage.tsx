@@ -895,10 +895,12 @@ export default function BillingPage() {
                           </div>
                           <button
                             type="button"
-                            className="btn btn-danger btn-xs"
+                            className="btn btn-danger btn-sm btn-icon"
                             onClick={() => handleDeletePaymentMethod(pm.id)}
+                            title="Remove Payment Method"
+                            aria-label="Remove Payment Method"
                           >
-                            Remove
+                            <Icon name="trash" size={14} />
                           </button>
                         </div>
                       </div>
@@ -968,13 +970,17 @@ export default function BillingPage() {
                           <td style={{ textAlign: 'center' }}>
                             <button
                               type="button"
-                              className="btn btn-secondary btn-xs"
+                              className="btn btn-secondary btn-sm btn-icon"
                               onClick={() => handleViewInvoice((inv.details as any)?.invoiceNumber || inv._id)}
                               disabled={loadingInvoiceId === ((inv.details as any)?.invoiceNumber || inv._id)}
-                              title="View & Print Official GST Tax Invoice"
+                              title="Download & Print Official GST Tax Invoice"
+                              aria-label="Download & Print Official GST Tax Invoice"
                             >
-                              <Icon name="download" size={12} />
-                              <span>{loadingInvoiceId === ((inv.details as any)?.invoiceNumber || inv._id) ? 'Loading...' : 'Invoice'}</span>
+                              <Icon
+                                name={loadingInvoiceId === ((inv.details as any)?.invoiceNumber || inv._id) ? 'spinner' : 'download'}
+                                size={14}
+                                className={loadingInvoiceId === ((inv.details as any)?.invoiceNumber || inv._id) ? 'spin' : undefined}
+                              />
                             </button>
                           </td>
                         </tr>

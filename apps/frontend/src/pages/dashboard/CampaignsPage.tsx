@@ -252,9 +252,14 @@ export default function CampaignsPage() {
           </p>
         </div>
         <div className="page-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <button type="button" className="btn btn-secondary" onClick={loadData}>
-            <Icon name="refresh" size={14} />
-            <span>Refresh</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-icon"
+            onClick={loadData}
+            title="Refresh Campaigns"
+            aria-label="Refresh Campaigns"
+          >
+            <Icon name="refresh" size={16} />
           </button>
           <button
             type="button"
@@ -778,50 +783,52 @@ export default function CampaignsPage() {
                                 (cmp.campaignMode === 'conversational_flow' && cmp.status === 'completed')) && (
                                 <button
                                   type="button"
-                                  className="btn btn-danger btn-sm"
+                                  className="btn btn-danger btn-sm btn-icon"
                                   disabled={cancellingCampaignId === cmp._id}
                                   onClick={() => handleCancelCampaign(cmp)}
                                   title="Cancel campaign & stop active sessions"
+                                  aria-label="Cancel campaign & stop active sessions"
                                 >
-                                  <Icon name="close" size={12} />
-                                  <span>{cancellingCampaignId === cmp._id ? 'Cancelling...' : 'Cancel'}</span>
+                                  <Icon name={cancellingCampaignId === cmp._id ? 'spinner' : 'ban'} size={14} className={cancellingCampaignId === cmp._id ? 'spin' : undefined} />
                                 </button>
                               )}
                               {cmp.campaignMode === 'whatsapp_flow' || cmp.whatsappFlowId ? (
                                 <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
                                   <button
                                     type="button"
-                                    className="btn btn-secondary btn-sm"
+                                    className="btn btn-secondary btn-sm btn-icon"
                                     onClick={() => {
                                       setFocusedCampaignId(cmp._id);
                                       setActiveTab('whatsapp_flows');
                                       window.scrollTo({ top: 0, behavior: 'smooth' });
                                     }}
+                                    title="View Form Submissions"
+                                    aria-label="View Form Submissions"
                                   >
-                                    <Icon name="eye" size={13} />
-                                    <span>Form Submissions</span>
+                                    <Icon name="eye" size={14} />
                                   </button>
                                   <Link
                                     to="/flows/whatsapp"
-                                    className="btn btn-ghost btn-sm"
+                                    className="btn btn-ghost btn-sm btn-icon"
                                     title="Open WhatsApp Flows Studio"
-                                    style={{ padding: '4px 8px' }}
+                                    aria-label="Open WhatsApp Flows Studio"
                                   >
-                                    <Icon name="external-link" size={13} />
+                                    <Icon name="external-link" size={14} />
                                   </Link>
                                 </div>
                               ) : cmp.campaignMode === 'conversational_flow' || cmp.flowId ? (
                                 <button
                                   type="button"
-                                  className="btn btn-secondary btn-sm"
+                                  className="btn btn-secondary btn-sm btn-icon"
                                   onClick={() => {
                                     setFocusedCampaignId(cmp._id);
                                     setActiveTab('flows');
                                     window.scrollTo({ top: 0, behavior: 'smooth' });
                                   }}
+                                  title="View Flow Sessions"
+                                  aria-label="View Flow Sessions"
                                 >
-                                  <Icon name="eye" size={13} />
-                                  <span>Flow Sessions</span>
+                                  <Icon name="eye" size={14} />
                                 </button>
                               ) : (
                                 <span style={{ fontSize: '11px', color: 'var(--color-foreground-muted)' }}>Broadcast</span>

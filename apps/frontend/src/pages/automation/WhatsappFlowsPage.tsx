@@ -2263,77 +2263,83 @@ export default function WhatsappFlowsPage() {
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
                     {selectedFlow.previewUrl && (
                       <a
                         href={selectedFlow.previewUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="btn btn-secondary btn-sm"
+                        className="btn btn-secondary btn-sm btn-icon"
+                        title="Open Meta Preview"
+                        aria-label="Open Meta Preview"
                       >
-                        <Icon name="external-link" size={13} />
-                        <span>Meta Preview</span>
+                        <Icon name="external-link" size={14} />
                       </a>
                     )}
                     <button
                       type="button"
-                      className="btn btn-secondary btn-sm"
+                      className="btn btn-secondary btn-sm btn-icon"
                       onClick={() => setShowApiModal(true)}
+                      title="Integrate via API & Batch Send"
+                      aria-label="Integrate via API & Batch Send"
                     >
-                      <Icon name="code" size={13} />
-                      <span>Integrate &amp; Batch Send</span>
+                      <Icon name="code" size={14} />
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary btn-sm"
+                      className="btn btn-secondary btn-sm btn-icon"
                       onClick={() => {
                         setSendToPhone(contacts[0]?.phone || '');
                         setShowSendModal(true);
                       }}
+                      title="Send Flow to Recipient"
+                      aria-label="Send Flow to Recipient"
                     >
-                      <Icon name="send" size={13} />
-                      <span>Send Flow</span>
+                      <Icon name="send" size={14} />
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary btn-sm"
+                      className="btn btn-secondary btn-sm btn-icon"
                       onClick={handleSaveFlowConfig}
                       disabled={savingConfig}
-                      title="Save External API Operations, Auth & Multi-App Webhooks (works even when PUBLISHED)"
+                      title={savingConfig ? 'Saving Config...' : 'Save External API Operations, Auth & Multi-App Webhooks (works even when PUBLISHED)'}
+                      aria-label="Save Operations & Webhooks"
                     >
-                      <Icon name="sliders" size={13} />
-                      <span>{savingConfig ? 'Saving Config...' : 'Save Ops & Webhooks'}</span>
+                      <Icon name={savingConfig ? 'spinner' : 'sliders'} size={14} className={savingConfig ? 'spin' : undefined} />
                     </button>
                     {selectedFlow.status === 'DRAFT' ? (
                       <>
                         <button
                           type="button"
-                          className="btn btn-secondary btn-sm"
+                          className="btn btn-secondary btn-sm btn-icon"
                           onClick={handleSaveAndUploadAssets}
                           disabled={saving}
+                          title={saving ? 'Uploading flow.json...' : 'Save & Upload flow.json'}
+                          aria-label="Save & Upload flow.json"
                         >
-                          <Icon name="check" size={13} />
-                          <span>{saving ? 'Uploading...' : 'Save & Upload flow.json'}</span>
+                          <Icon name={saving ? 'spinner' : 'check'} size={14} className={saving ? 'spin' : undefined} />
                         </button>
                         <button
                           type="button"
                           className="btn btn-primary btn-sm"
                           onClick={handlePublishFlow}
                           disabled={saving}
+                          title="Publish Flow to Meta Cloud"
                         >
                           <Icon name="plane" size={13} />
-                          <span>Publish Flow</span>
+                          <span>Publish</span>
                         </button>
                       </>
                     ) : (
                       <button
                         type="button"
-                        className="btn btn-primary btn-sm"
+                        className="btn btn-primary btn-sm btn-icon"
                         onClick={handleCloneFlow}
                         disabled={saving}
+                        title="Clone Published Flow to Draft"
+                        aria-label="Clone Published Flow to Draft"
                       >
-                        <Icon name="copy" size={13} />
-                        <span>Clone to Draft</span>
+                        <Icon name="copy" size={14} />
                       </button>
                     )}
                   </div>

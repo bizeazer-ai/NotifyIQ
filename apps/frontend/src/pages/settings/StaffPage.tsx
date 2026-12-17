@@ -299,13 +299,14 @@ export default function StaffPage() {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <button
-              className="btn btn-secondary"
+              type="button"
+              className="btn btn-secondary btn-icon"
               onClick={fetchStaffData}
               disabled={loading}
               title="Refresh staff list"
+              aria-label="Refresh staff list"
             >
-              <Icon name="refresh" size={15} />
-              <span>Refresh</span>
+              <Icon name="refresh" size={16} />
             </button>
             <button
               className="btn btn-primary"
@@ -540,30 +541,30 @@ export default function StaffPage() {
                       </td>
 
                       <td style={{ padding: '16px 20px', textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                           <button
-                            className="btn btn-secondary btn-sm"
+                            type="button"
+                            className="btn btn-secondary btn-sm btn-icon"
                             onClick={() => {
                               setEditingMember(member);
                               setSelectedRole(member.role);
                             }}
                             disabled={isOwner}
-                            title={isOwner ? 'Workspace owner role cannot be edited' : 'Change permissions'}
-                            style={{ fontSize: '12px', padding: '4px 10px' }}
+                            title={isOwner ? 'Workspace owner role cannot be edited' : 'Edit role & permissions'}
+                            aria-label="Edit role & permissions"
                           >
-                            <Icon name="sliders" size={13} />
-                            <span>Edit Role</span>
+                            <Icon name="edit" size={14} />
                           </button>
 
                           <button
-                            className="btn btn-danger btn-sm"
+                            type="button"
+                            className="btn btn-danger btn-sm btn-icon"
                             onClick={() => handleRemoveMember(member)}
                             disabled={isOwner || isCurrent}
-                            title={isOwner ? 'Owner cannot be removed' : 'Remove access'}
-                            style={{ fontSize: '12px', padding: '4px 10px' }}
+                            title={isOwner ? 'Owner cannot be removed' : 'Remove staff access'}
+                            aria-label="Remove staff access"
                           >
-                            <Icon name="trash" size={13} />
-                            <span>Remove</span>
+                            <Icon name="trash" size={14} />
                           </button>
                         </div>
                       </td>
@@ -662,24 +663,24 @@ export default function StaffPage() {
                       </td>
 
                       <td style={{ padding: '14px 20px', textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                           <button
-                            className="btn btn-secondary btn-sm"
+                            type="button"
+                            className="btn btn-secondary btn-sm btn-icon"
                             onClick={() => handleCopyInviteLink(invite)}
-                            style={{ fontSize: '12px', padding: '4px 8px' }}
                             title="Copy invitation link"
+                            aria-label="Copy invitation link"
                           >
-                            <Icon name="copy" size={13} />
-                            <span>Copy Link</span>
+                            <Icon name="copy" size={14} />
                           </button>
                           <button
-                            className="btn btn-danger btn-sm"
+                            type="button"
+                            className="btn btn-danger btn-sm btn-icon"
                             onClick={() => handleRevokeInvite(invite._id, invite.email)}
-                            style={{ fontSize: '12px', padding: '4px 8px' }}
                             title="Revoke invitation"
+                            aria-label="Revoke invitation"
                           >
-                            <Icon name="close" size={13} />
-                            <span>Revoke</span>
+                            <Icon name="ban" size={14} />
                           </button>
                         </div>
                       </td>

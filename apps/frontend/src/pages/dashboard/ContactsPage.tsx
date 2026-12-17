@@ -422,11 +422,13 @@ export default function ContactsPage() {
                     <td className="text-muted">{new Date(contact.createdAt).toLocaleDateString()}</td>
                     <td style={{ textAlign: 'right' }}>
                       <button
-                        className="btn btn-danger btn-sm"
+                        type="button"
+                        className="btn btn-danger btn-sm btn-icon"
                         onClick={() => handleDelete(contact._id, contact.name || 'WhatsApp User')}
+                        title="Erase Contact & Purge Records"
+                        aria-label="Erase Contact & Purge Records"
                       >
-                        <Icon name="trash" size={12} />
-                        <span>Erase</span>
+                        <Icon name="trash" size={14} />
                       </button>
                     </td>
                   </tr>

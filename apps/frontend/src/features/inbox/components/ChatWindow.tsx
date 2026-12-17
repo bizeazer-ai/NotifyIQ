@@ -900,12 +900,12 @@ export default function ChatWindow({
           <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface)', display: 'flex', alignItems: 'center' }}>
             <button
               type="button"
-              className="btn btn-secondary btn-sm desktop-sidebar-toggle"
+              className="btn btn-secondary btn-sm btn-icon desktop-sidebar-toggle"
               onClick={onToggleContactList}
               title="Expand Contact List"
+              aria-label="Expand Contact List"
             >
-              <Icon name="chevron-right" size={14} />
-              <span>Show Contacts</span>
+              <Icon name="panel-left-open" size={16} />
             </button>
           </div>
         )}
@@ -930,29 +930,27 @@ export default function ChatWindow({
       {/* Active Header */}
       <header className="chat-header" style={{ padding: '12px 16px', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', height: 'auto', minHeight: '64px' }}>
         <div className="active-contact-info" style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 auto', minWidth: 0 }}>
-          {onToggleContactList && (
+          {onToggleContactList && isContactListCollapsed && (
             <button
               type="button"
-              className="btn btn-ghost btn-sm desktop-sidebar-toggle"
+              className="btn btn-ghost btn-sm btn-icon desktop-sidebar-toggle"
               onClick={onToggleContactList}
-              style={{ padding: '6px 8px', display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}
-              title={isContactListCollapsed ? 'Expand Contact List' : 'Collapse Contact List'}
-              aria-label={isContactListCollapsed ? 'Expand Contact List' : 'Collapse Contact List'}
+              style={{ flexShrink: 0 }}
+              title="Expand Contact List"
+              aria-label="Expand Contact List"
             >
-              <Icon name={isContactListCollapsed ? 'chevron-right' : 'chevron-left'} size={15} />
-              {isContactListCollapsed && <span style={{ fontSize: '11.5px', fontWeight: 600 }}>Contacts</span>}
+              <Icon name="panel-left-open" size={16} />
             </button>
           )}
           {onBackToList && (
             <button
               type="button"
-              className="btn btn-ghost btn-sm mobile-nav-toggle"
+              className="btn btn-ghost btn-sm btn-icon mobile-nav-toggle"
               onClick={onBackToList}
-              style={{ padding: '6px 10px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
               title="Back to conversations list"
+              aria-label="Back to conversations list"
             >
-              <span>←</span>
-              <span style={{ fontSize: '12px', fontWeight: 600 }}>Back</span>
+              <Icon name="arrow-left" size={16} />
             </button>
           )}
           <div
@@ -1073,25 +1071,31 @@ export default function ChatWindow({
 
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-secondary btn-sm btn-icon"
             onClick={() => setIsLeadDrawerOpen(true)}
-            title="View AI Lead Intelligence & CRM Details"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '6px 10px', fontSize: '11.5px' }}
+            title="View AI Lead Intelligence & CRM Profile"
+            aria-label="View AI Lead Intelligence & CRM Profile"
           >
-            <Icon name="user" size={13} style={{ color: 'var(--color-primary)' }} />
-            <span>Lead Profile</span>
+            <Icon name="user" size={14} style={{ color: 'var(--color-primary)' }} />
           </button>
 
-          <button className="btn btn-secondary btn-sm" onClick={handleExportData} title={t('exportData')}>
-            <Icon name="download" size={13} />
-            <span style={{ fontSize: '11.5px' }}>GDPR</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm btn-icon"
+            onClick={handleExportData}
+            title={t('exportData')}
+            aria-label={t('exportData')}
+          >
+            <Icon name="download" size={14} />
           </button>
           <button
+            type="button"
             className="btn btn-danger btn-sm btn-icon"
             onClick={handleEraseContact}
             title={t('eraseContact')}
+            aria-label={t('eraseContact')}
           >
-            <Icon name="trash" size={13} />
+            <Icon name="trash" size={14} />
           </button>
         </div>
       </header>

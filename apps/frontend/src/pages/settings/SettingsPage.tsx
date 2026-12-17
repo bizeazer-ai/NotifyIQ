@@ -1012,12 +1012,13 @@ export default function SettingsPage() {
               </h3>
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
+                className="btn btn-secondary btn-sm btn-icon"
                 onClick={loadIntegrationResources}
                 disabled={integrationResourcesLoading}
+                title={integrationResourcesLoading ? 'Syncing Flows & Campaigns...' : 'Refresh Flows & Campaigns'}
+                aria-label="Refresh Flows & Campaigns"
               >
-                <Icon name="refresh" size={13} />
-                <span>{integrationResourcesLoading ? 'Syncing...' : 'Refresh Flows & Campaigns'}</span>
+                <Icon name="refresh" size={14} className={integrationResourcesLoading ? 'spin' : undefined} />
               </button>
             </div>
 
@@ -1413,6 +1414,8 @@ print("Sessions:", sessions.json())`;
                           copyToClipboard(activeSnippet);
                           toast.success('Copied ready-to-run snippet to clipboard');
                         }}
+                        title={copiedKey ? 'Copied!' : 'Copy Snippet'}
+                        aria-label="Copy Code Snippet"
                         style={{
                           position: 'absolute',
                           top: '12px',
@@ -1420,14 +1423,16 @@ print("Sessions:", sessions.json())`;
                           background: 'rgba(255, 255, 255, 0.12)',
                           border: '1px solid rgba(255, 255, 255, 0.25)',
                           color: '#fff',
-                          padding: '5px 10px',
-                          borderRadius: '4px',
-                          fontSize: '11px',
-                          fontWeight: 600,
+                          width: '30px',
+                          height: '30px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          borderRadius: '6px',
                           cursor: 'pointer',
                         }}
                       >
-                        {copiedKey ? 'Copied!' : 'Copy Snippet'}
+                        <Icon name={copiedKey ? 'check' : 'copy'} size={14} />
                       </button>
                     </div>
                   </div>
@@ -2353,11 +2358,12 @@ print("Sessions:", sessions.json())`;
                     />
                     <button
                       type="button"
-                      className="btn btn-primary"
+                      className="btn btn-primary btn-icon"
                       onClick={() => copyToClipboard(createdKeySecret)}
-                      style={{ whiteSpace: 'nowrap' }}
+                      title={copiedKey ? 'Copied!' : 'Copy Secret Key'}
+                      aria-label="Copy Secret Key"
                     >
-                      {copiedKey ? 'Copied!' : 'Copy Key'}
+                      <Icon name={copiedKey ? 'check' : 'copy'} size={15} />
                     </button>
                   </div>
                 </div>

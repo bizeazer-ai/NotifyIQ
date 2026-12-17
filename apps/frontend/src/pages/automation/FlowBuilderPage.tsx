@@ -1551,96 +1551,95 @@ export default function FlowBuilderPage() {
 
           <button
             type="button"
-            className="btn btn-sm btn-secondary"
+            className="btn btn-sm btn-secondary btn-icon"
             onClick={() => setShowBlueprintsModal(true)}
             title="1-click real-world integration blueprints"
+            aria-label="Blueprints"
             style={{ borderColor: 'var(--color-primary)', color: 'var(--color-primary)' }}
           >
-            <Icon name="sparkles" size={13} />
-            <span>Blueprints</span>
+            <Icon name="sparkles" size={14} />
           </button>
 
           <button
             type="button"
-            className={`btn btn-sm ${showExecutionsModal ? 'btn-primary' : 'btn-secondary'}`}
+            className={`btn btn-sm btn-icon ${showExecutionsModal ? 'btn-primary' : 'btn-secondary'}`}
             onClick={openExecutionsModal}
             disabled={!activeFlow?._id}
             title="Inspect live executions, extracted {{api.*}} variables, and webhook delivery statuses"
+            aria-label="Inspect Executions"
           >
-            <Icon name="clock" size={13} />
-            <span>Executions</span>
+            <Icon name="clock" size={14} />
           </button>
 
           <button
             type="button"
-            className={`btn btn-sm ${showApiPanel ? 'btn-primary' : 'btn-secondary'}`}
+            className={`btn btn-sm btn-icon ${showApiPanel ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setShowApiPanel(true)}
-            title="Show REST API trigger endpoint, cURL / Node.js / Python snippets"
+            title="Integrate via REST API (trigger endpoint & SDK snippets)"
+            aria-label="Integrate via API"
           >
-            <Icon name="code" size={13} />
-            <span>Integrate via API</span>
+            <Icon name="code" size={14} />
           </button>
 
           <button
             type="button"
-            className={`btn btn-sm ${showSimulator ? 'btn-primary' : 'btn-secondary'}`}
+            className={`btn btn-sm btn-icon ${showSimulator ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setShowSimulator(!showSimulator)}
-            title="Toggle Interactive Simulation Sandbox"
+            title={showSimulator ? 'Close Simulation Sandbox' : 'Test Flow in Simulation Sandbox'}
+            aria-label={showSimulator ? 'Close Test' : 'Test Flow'}
           >
-            <Icon name="play" size={12} />
-            <span>{showSimulator ? 'Close Test' : 'Test Flow'}</span>
+            <Icon name="play" size={13} />
           </button>
 
           <button
             type="button"
-            className={`btn btn-sm ${showInspectorDrawer ? 'btn-primary' : 'btn-secondary'}`}
+            className={`btn btn-sm btn-icon ${showInspectorDrawer ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setShowInspectorDrawer((v) => !v)}
             title="Toggle Node & Flow Properties Drawer"
+            aria-label="Toggle Properties Drawer"
           >
-            <Icon name="sliders" size={12} />
-            <span>Properties</span>
+            <Icon name="sliders" size={14} />
           </button>
 
           <button
             type="button"
-            className={`btn btn-sm ${activeFlow?.active ? 'btn-secondary' : 'btn-primary'}`}
+            className={`btn btn-sm btn-icon ${activeFlow?.active ? 'btn-secondary' : 'btn-primary'}`}
             onClick={handleToggleActive}
             title={activeFlow?.active ? 'Pause this workflow' : 'Activate this workflow for live messages'}
+            aria-label={activeFlow?.active ? 'Pause Workflow' : 'Activate Workflow'}
           >
-            <Icon name={activeFlow?.active ? 'pause' : 'play'} size={12} />
-            <span>{activeFlow?.active ? 'Pause' : 'Activate'}</span>
+            <Icon name={activeFlow?.active ? 'pause' : 'play'} size={13} />
           </button>
 
           {activeFlow?._id && (
             <button
               type="button"
-              className="btn btn-danger btn-sm"
+              className="btn btn-danger btn-sm btn-icon"
               onClick={handleCancelActiveFlow}
               title="Stop workflow & clear active interactive conversation sessions"
+              aria-label="Cancel Active Flow Sessions"
             >
-              <Icon name="close" size={12} />
-              <span>Cancel Flow</span>
+              <Icon name="ban" size={14} />
             </button>
           )}
 
-          <button type="button" className="btn btn-secondary btn-sm" onClick={handleCreateNewFlow} title="Create new workflow">
-            <Icon name="plus" size={12} />
-            <span>New</span>
+          <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={handleCreateNewFlow} title="Create new workflow" aria-label="Create new workflow">
+            <Icon name="plus" size={14} />
           </button>
 
-          <button type="button" className="btn btn-secondary btn-sm" onClick={handleDuplicateFlow} title="Duplicate workflow">
-            <Icon name="copy" size={12} />
+          <button type="button" className="btn btn-secondary btn-sm btn-icon" onClick={handleDuplicateFlow} title="Duplicate workflow" aria-label="Duplicate workflow">
+            <Icon name="copy" size={14} />
           </button>
 
-          <button type="button" className="btn btn-danger btn-sm btn-icon" onClick={handleDeleteActiveFlow} title="Delete workflow">
-            <Icon name="trash" size={13} />
+          <button type="button" className="btn btn-danger btn-sm btn-icon" onClick={handleDeleteActiveFlow} title="Delete workflow" aria-label="Delete workflow">
+            <Icon name="trash" size={14} />
           </button>
 
           <div style={{ height: '22px', width: '1px', backgroundColor: 'var(--color-border)', margin: '0 2px' }} />
 
           <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveFlow} title="Save workflow and commit graph changes">
             <Icon name="check" size={14} />
-            <span>Save Flow</span>
+            <span>Save</span>
           </button>
         </div>
       </header>

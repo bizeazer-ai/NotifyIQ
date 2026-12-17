@@ -502,13 +502,14 @@ export default function WebhooksPage() {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <button
-              className="btn btn-secondary"
+              type="button"
+              className="btn btn-secondary btn-icon"
               onClick={fetchInitialData}
               disabled={loading}
               title="Refresh webhook status"
+              aria-label="Refresh webhook status"
             >
-              <Icon name="refresh" size={15} />
-              <span>Refresh</span>
+              <Icon name="refresh" size={16} />
             </button>
             <button
               className="btn btn-primary"
@@ -870,69 +871,85 @@ export default function WebhooksPage() {
                   </div>
 
                   {/* Top Action buttons */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     {/* Toggle Switch */}
                     <button
-                      className="btn btn-secondary btn-sm"
+                      type="button"
+                      className="btn btn-secondary btn-sm btn-icon"
                       onClick={() => handleToggleActive(wh)}
                       disabled={isToggling}
-                      title={wh.isActive ? 'Pause Webhook' : 'Activate Webhook'}
+                      title={isToggling ? 'Updating...' : wh.isActive ? 'Pause Webhook' : 'Activate Webhook'}
+                      aria-label={wh.isActive ? 'Pause Webhook' : 'Activate Webhook'}
                     >
-                      {isToggling ? 'Updating...' : wh.isActive ? 'Pause' : 'Activate'}
+                      <Icon name={isToggling ? 'spinner' : wh.isActive ? 'pause' : 'play'} size={14} className={isToggling ? 'spin' : undefined} />
                     </button>
 
                     {/* Test Ping Button */}
                     <button
-                      className="btn btn-secondary btn-sm"
+                      type="button"
+                      className="btn btn-secondary btn-sm btn-icon"
                       onClick={() => handleTestPing(wh)}
                       disabled={isTesting || !wh.isActive}
+                      title={isTesting ? 'Sending test webhook...' : 'Test Delivery'}
+                      aria-label="Test Delivery"
                     >
-                      <Icon name="zap" size={13} />
-                      <span>{isTesting ? 'Pinging...' : 'Test Delivery'}</span>
+                      <Icon name={isTesting ? 'spinner' : 'zap'} size={14} className={isTesting ? 'spin' : undefined} />
                     </button>
 
                     {/* Edit */}
                     <button
+                      type="button"
                       className="btn btn-secondary btn-sm btn-icon"
                       onClick={() => openEditModal(wh)}
                       title="Edit Endpoint Settings"
+                      aria-label="Edit Endpoint Settings"
                     >
-                      <Icon name="sliders" size={14} />
+                      <Icon name="edit" size={14} />
                     </button>
 
                     {/* Rotate Secret */}
                     <button
+                      type="button"
                       className="btn btn-secondary btn-sm btn-icon"
                       onClick={() => handleRotateSecret(wh)}
                       disabled={isRotating}
                       title="Rotate HMAC Secret"
+                      aria-label="Rotate HMAC Secret"
                     >
-                      <Icon name="key" size={14} />
+                      <Icon name={isRotating ? 'spinner' : 'key'} size={14} className={isRotating ? 'spin' : undefined} />
                     </button>
 
                     {/* Delete */}
                     {deleteConfirmId === id ? (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                         <button
-                          className="btn btn-danger btn-sm"
+                          type="button"
+                          className="btn btn-danger btn-sm btn-icon"
                           onClick={() => handleDeleteWebhook(id)}
                           disabled={isDeleting}
+                          title={isDeleting ? 'Deleting...' : 'Confirm Delete'}
+                          aria-label="Confirm Delete"
                         >
-                          {isDeleting ? 'Deleting...' : 'Confirm'}
+                          <Icon name={isDeleting ? 'spinner' : 'check'} size={14} className={isDeleting ? 'spin' : undefined} />
                         </button>
                         <button
-                          className="btn btn-secondary btn-sm"
+                          type="button"
+                          className="btn btn-secondary btn-sm btn-icon"
                           onClick={() => setDeleteConfirmId(null)}
+                          title="Cancel Delete"
+                          aria-label="Cancel Delete"
                         >
-                          Cancel
+                          <Icon name="close" size={14} />
                         </button>
                       </div>
                     ) : (
                       <button
+                        type="button"
                         className="btn btn-secondary btn-sm btn-icon"
                         onClick={() => setDeleteConfirmId(id)}
                         style={{ color: 'var(--color-error)' }}
                         title="Delete Webhook"
+                        aria-label="Delete Webhook"
                       >
                         <Icon name="trash" size={14} />
                       </button>

@@ -1,13 +1,71 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAppDispatch, useAppSelector } from '../../store/hooks';
 import { logout } from '../../store/slices/authSlice';
 import { clearWorkspaceState } from '../../store/slices/workspaceSlice';
 import { useSocket } from '../../app/SocketProvider';
 import { useTranslation, type LanguageCode } from '../../i18n';
-import { Icon } from '../ui/Icon';
+import { Icon, type IconProps } from '../ui/Icon';
 import GlobalSearchDialog from '../common/GlobalSearchDialog';
 import { useWhiteLabel } from '../../app/WhiteLabelProvider';
+
+interface NavSubItem {
+  to: string;
+  label: string;
+  icon: IconProps['name'];
+  matchPaths?: string[];
+  badgeText?: string;
+  badgeVariant?: 'live' | 'ai' | 'forms' | 'new';
+}
+
+interface NavGroupConfig {
+  key: 'campaigns' | 'automations' | 'settings';
+  groupLabel: string;
+  title: string;
+  icon: IconProps['name'];
+  badgeClass: string;
+  items: NavSubItem[];
+}
+
+const NAV_GROUPS: NavGroupConfig[] = [
+  {
+    key: 'campaigns',
+    groupLabel: 'Campaigns & Engagement',
+    title: 'Campaigns',
+    icon: 'plane',
+    badgeClass: 'icon-badge-violet',
+    items: [
+      { to: '/campaigns', label: 'All Campaigns', icon: 'plane' },
+      { to: '/campaigns/create', label: 'Create Campaign', icon: 'plus' },
+      { to: '/campaigns/templates', label: 'Message Templates', icon: 'document' },
+    ],
+  },
+  {
+    key: 'automations',
+    groupLabel: 'Automations & Intelligence',
+    title: 'Automations',
+    icon: 'zap',
+    badgeClass: 'icon-badge-teal',
+    items: [
+      { to: '/flows', label: 'Visual Flow Builder', icon: 'fork' },
+      { to: '/flows/whatsapp', label: 'WhatsApp Flows', icon: 'zap', badgeText: 'FORMS', badgeVariant: 'forms' },
+      { to: '/knowledge-base', label: 'Knowledge RAG', icon: 'brain', badgeText: 'AI', badgeVariant: 'ai' },
+    ],
+  },
+  {
+    key: 'settings',
+    groupLabel: 'Workspace Management',
+    title: 'Settings & Staff',
+    icon: 'gear',
+    badgeClass: 'icon-badge-slate',
+    items: [
+      { to: '/settings', label: 'AI Bot Settings', icon: 'gear' },
+      { to: '/settings/staff', matchPaths: ['/settings/staff', '/staff'], label: 'Staff & RBAC', icon: 'users', badgeText: 'NEW', badgeVariant: 'new' },
+      { to: '/settings/waba', label: 'Meta WABA API', icon: 'phone' },
+      { to: '/settings/webhooks', matchPaths: ['/settings/webhooks', '/webhooks'], label: 'Webhooks', icon: 'webhook', badgeText: 'LIVE', badgeVariant: 'live' },
+    ],
+  },
+];
 
 export default function DashboardLayout() {
   const navigate = useNavigate();
@@ -21,6 +79,43 @@ export default function DashboardLayout() {
     if (typeof window === 'undefined') return false;
     return localStorage.getItem('notifyiq_sidebar_collapsed') === 'true';
   });
+  const [openFlyout, setOpenFlyout] = useState<{ key: string; top: number; pinned?: boolean } | null>(null);
+  const [railTooltip, setRailTooltip] = useState<{ label: string; top: number } | null>(null);
+  const flyoutCloseTimerRef = useRef<number | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+
+  const clearFlyoutTimer = () => {
+    if (flyoutCloseTimerRef.current !== null) {
+      window.clearTimeout(flyoutCloseTimerRef.current);
+      flyoutCloseTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    setOpenFlyout(null);
+    setRailTooltip(null);
+  }, [location.pathname, sidebarCollapsed]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenFlyout(null);
+        setRailTooltip(null);
+      }
+    };
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (sidebarRef.current && !sidebarRef.current.contains(e.target as Node)) {
+        setOpenFlyout(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleOutsideClick);
+      clearFlyoutTimer();
+    };
+  }, []);
 
   const toggleSidebarCollapsed = () => {
     setSidebarCollapsed((prev) => {
@@ -34,22 +129,39 @@ export default function DashboardLayout() {
     });
   };
 
-  // Submenu expansion states
+  // Submenu expansion states (used in expanded sidebar; collapsed uses floating flyouts without un-collapsing)
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({
     campaigns: true,
     automations: true,
     settings: true,
   });
 
-  const toggleSubmenu = (menuKey: string) => {
+  const openGroupFlyout = (menuKey: string, el: HTMLElement | null, pinned = false) => {
+    clearFlyoutTimer();
+    const rect = el?.getBoundingClientRect();
+    const top = rect ? Math.min(Math.max(12, rect.top), Math.max(12, window.innerHeight - 240)) : 140;
+    setRailTooltip(null);
+    setOpenFlyout((prev) => (pinned && prev?.key === menuKey && prev.pinned ? null : { key: menuKey, top, pinned }));
+  };
+
+  const scheduleFlyoutClose = () => {
+    clearFlyoutTimer();
+    flyoutCloseTimerRef.current = window.setTimeout(() => {
+      setOpenFlyout((prev) => (prev?.pinned ? prev : null));
+    }, 140);
+  };
+
+  const showCollapsedTooltip = (label: string, el: HTMLElement | null) => {
+    if (!sidebarCollapsed || !el) return;
+    const rect = el.getBoundingClientRect();
+    setRailTooltip({ label, top: rect.top + rect.height / 2 });
+  };
+
+  const hideCollapsedTooltip = () => setRailTooltip(null);
+
+  const toggleSubmenu = (menuKey: string, e?: React.MouseEvent<HTMLElement>) => {
     if (sidebarCollapsed) {
-      setSidebarCollapsed(false);
-      try {
-        localStorage.setItem('notifyiq_sidebar_collapsed', 'false');
-      } catch {
-        // Ignore storage errors
-      }
-      setExpandedMenus((prev) => ({ ...prev, [menuKey]: true }));
+      openGroupFlyout(menuKey, e?.currentTarget || null, true);
       return;
     }
     setExpandedMenus((prev) => ({ ...prev, [menuKey]: !prev[menuKey] }));
@@ -79,6 +191,7 @@ export default function DashboardLayout() {
     if (p === '/inbox') return 'Live Workspace Inbox';
     if (p === '/contacts') return 'Contacts Directory';
     if (p === '/campaigns') return 'Broadcast Campaigns';
+    if (p === '/campaigns/create') return 'Create Broadcast Campaign';
     if (p === '/campaigns/templates') return 'WhatsApp Message Templates';
     if (p === '/flows') return 'Visual Automation Flows';
     if (p === '/flows/whatsapp') return 'WhatsApp Flows Studio';
@@ -92,6 +205,8 @@ export default function DashboardLayout() {
     return 'Console';
   };
 
+  const activeFlyoutGroup = openFlyout ? NAV_GROUPS.find((g) => g.key === openFlyout.key) || null : null;
+
   return (
     <div className="inbox-container">
       {/* Mobile Menu Backdrop */}
@@ -103,277 +218,362 @@ export default function DashboardLayout() {
       )}
 
       {/* Sidebar Navigation */}
-      <aside className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''} ${mobileMenuOpen ? 'mobile-open' : ''}`}>
+      <aside
+        ref={sidebarRef}
+        className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''} ${mobileMenuOpen ? 'mobile-open' : ''}`}
+      >
         <div className="brand-section">
-          {branding.logoUrl ? (
-            <>
+          <div className="brand-logo-wrap">
+            {branding.logoUrl ? (
+              <>
+                <img
+                  src={branding.logoUrl}
+                  alt={branding.brandName || 'Portal Logo'}
+                  style={{ height: '34px', maxWidth: sidebarCollapsed ? '38px' : '150px', objectFit: 'contain' }}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).style.display = 'none';
+                  }}
+                />
+                {isWhiteLabeled && branding.brandName && branding.brandName !== 'NotifyIQ' && (
+                  <span
+                    className="brand-name-text"
+                    style={{ fontSize: '14px', fontWeight: 700, color: 'var(--sidebar-text, #fff)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                  >
+                    {branding.brandName}
+                  </span>
+                )}
+              </>
+            ) : isWhiteLabeled ? (
+              <>
+                <div className="brand-logo" title={branding.brandName || 'Workspace'}>
+                  {(branding.brandName || 'WP').substring(0, 2).toUpperCase()}
+                </div>
+                <span className="brand-name brand-name-text" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {branding.brandName || 'Workspace'}
+                </span>
+              </>
+            ) : sidebarCollapsed ? (
+              <div className="brand-logo" title="NotifyIQ">
+                N
+              </div>
+            ) : (
               <img
-                src={branding.logoUrl}
-                alt={branding.brandName || 'Portal Logo'}
-                style={{ height: '36px', maxWidth: sidebarCollapsed ? '40px' : '160px', objectFit: 'contain' }}
+                src="/logos/NotifyIQ-white.svg"
+                alt="NotifyIQ"
+                style={{ height: '36px', maxWidth: '160px', objectFit: 'contain' }}
                 onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                  (e.currentTarget as HTMLImageElement).src = '/logos/NotifyIQ-white.png';
                 }}
               />
-              {isWhiteLabeled && branding.brandName && branding.brandName !== 'NotifyIQ' && (
-                <span
-                  className="brand-name-text"
-                  style={{ fontSize: '14px', fontWeight: 700, color: 'var(--sidebar-text, #fff)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                >
-                  {branding.brandName}
-                </span>
-              )}
-            </>
-          ) : isWhiteLabeled ? (
-            <>
-              <div className="brand-logo">
-                {(branding.brandName || 'WP').substring(0, 2).toUpperCase()}
-              </div>
-              <span className="brand-name brand-name-text" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {branding.brandName || 'Workspace'}
-              </span>
-            </>
-          ) : sidebarCollapsed ? (
-            <div className="brand-logo" title="NotifyIQ">
-              N
+            )}
+          </div>
+
+          {/* Collapse / Expand Button Inside Sidebar Header */}
+          <button
+            type="button"
+            className="sidebar-collapse-btn desktop-sidebar-toggle"
+            onClick={toggleSidebarCollapsed}
+            aria-label={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+            title={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+            onMouseEnter={(e) => showCollapsedTooltip('Expand Sidebar', e.currentTarget)}
+            onMouseLeave={hideCollapsedTooltip}
+          >
+            <Icon name={sidebarCollapsed ? 'panel-left-open' : 'panel-left-close'} size={16} />
+          </button>
+        </div>
+
+        {sidebarCollapsed ? (
+          <div
+            className="workspace-collapsed-pill"
+            onMouseEnter={(e) =>
+              showCollapsedTooltip(
+                `${currentWorkspace?.name || 'Workspace'} • ${isConnected ? 'META API ONLINE' : t('mockActive')}`,
+                e.currentTarget
+              )
+            }
+            onMouseLeave={hideCollapsedTooltip}
+            title={`${currentWorkspace?.name || 'Workspace'} (${isConnected ? 'Online' : 'Offline'})`}
+          >
+            <span className="ws-collapsed-monogram">
+              {(currentWorkspace?.name || 'WS').substring(0, 2).toUpperCase()}
+            </span>
+            <span className={`ws-collapsed-dot ${isConnected ? 'online' : 'offline'}`} />
+          </div>
+        ) : (
+          <div className="workspace-badge">
+            <div className="ws-label">{t('workspace')}</div>
+            <div className="ws-name">
+              {currentWorkspace?.name || 'Workspace Portal'}
             </div>
-          ) : (
-            <img
-              src="/logos/NotifyIQ-white.svg"
-              alt="NotifyIQ"
-              style={{ height: '38px', maxWidth: '170px', objectFit: 'contain' }}
-              onError={(e) => {
-                (e.currentTarget as HTMLImageElement).src = '/logos/NotifyIQ-white.png';
-              }}
-            />
-          )}
-        </div>
+            <div className={`status ${isConnected ? 'connected' : 'disconnected'}`}>
+              <span className={`dot ${isConnected ? 'dot-connected' : 'dot-disconnected'}`} />
+              {isConnected ? 'META API ONLINE' : t('mockActive')}
+            </div>
 
-        <div className="workspace-badge">
-          <div className="ws-label">{t('workspace')}</div>
-          <div className="ws-name">
-            {currentWorkspace?.name || 'Workspace Portal'}
+            {/* Language Switcher */}
+            <div className="ws-lang-select">
+              <Icon name="globe" size={14} style={{ color: '#94A3B8' }} />
+              <select
+                value={lang}
+                onChange={(e) => changeLanguage(e.target.value as LanguageCode)}
+              >
+                <option value="en">English</option>
+              </select>
+            </div>
           </div>
-          <div className={`status ${isConnected ? 'connected' : 'disconnected'}`}>
-            <span className={`dot ${isConnected ? 'dot-connected' : 'dot-disconnected'}`} />
-            {isConnected ? 'META API ONLINE' : t('mockActive')}
-          </div>
-
-          {/* Language Switcher */}
-          <div className="ws-lang-select">
-            <Icon name="globe" size={14} style={{ color: '#94A3B8' }} />
-            <select
-              value={lang}
-              onChange={(e) => changeLanguage(e.target.value as LanguageCode)}
-            >
-              <option value="en">English</option>
-              {/* <option value="hi">हिन्दी (Hindi)</option>
-              <option value="es">Español (Spanish)</option>
-              <option value="fr">Français (French)</option>
-              <option value="ar">العربية (Arabic)</option> */}
-            </select>
-          </div>
-        </div>
+        )}
 
         <div className="sidebar-menu">
-          <div className="menu-group-label">Core Console</div>
-          <Link to="/dashboard" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }} title="Overview">
-            <div className={`menu-item ${isActiveAny('/', '/dashboard') ? 'active' : ''}`}>
-              <div className="icon-badge icon-badge-blue">
-                <Icon name="globe" size={16} />
-              </div>
-              <span className="menu-title">Overview</span>
-            </div>
-          </Link>
-          <Link to="/inbox" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }} title={t('inbox')}>
-            <div className={`menu-item ${isActive('/inbox') ? 'active' : ''}`}>
-              <div className="icon-badge icon-badge-emerald">
-                <Icon name="chats" size={16} />
-              </div>
-              <span className="menu-title">{t('inbox')}</span>
-              <span className="nav-badge nav-badge-live">LIVE</span>
-            </div>
-          </Link>
-          <Link to="/contacts" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }} title="Contacts Directory">
-            <div className={`menu-item ${isActive('/contacts') ? 'active' : ''}`}>
-              <div className="icon-badge icon-badge-indigo">
-                <Icon name="users" size={16} />
-              </div>
-              <span className="menu-title">Contacts Directory</span>
-            </div>
-          </Link>
-
-          {/* Campaigns Collapsible Dropdown Submenu */}
-          <div className="menu-group-label" style={{ marginTop: '12px' }}>Campaigns & Engagement</div>
-          <div
-            className={`menu-item ${isActiveAny('/campaigns', '/campaigns/create', '/campaigns/templates') ? 'active-parent' : ''}`}
-            onClick={() => toggleSubmenu('campaigns')}
-            title="Campaigns"
-            style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <div className="icon-badge icon-badge-violet">
-                <Icon name="plane" size={16} />
-              </div>
-              <span className="menu-title">Campaigns</span>
-            </div>
-            <span
-              className="submenu-chevron"
-              style={{
-                transform: expandedMenus.campaigns ? 'rotate(90deg)' : 'rotate(0deg)',
-                transition: 'transform 0.2s ease',
-                display: 'flex',
-                alignItems: 'center',
-                color: 'var(--color-foreground-muted)',
-              }}
+          {/* Group 1: Core Console */}
+          <div className="sidebar-nav-group">
+            <div className="menu-group-label">Core Console</div>
+            <Link
+              to="/dashboard"
+              onClick={() => setMobileMenuOpen(false)}
+              style={{ textDecoration: 'none' }}
+              title="Overview"
+              onMouseEnter={(e) => showCollapsedTooltip('Overview', e.currentTarget)}
+              onMouseLeave={hideCollapsedTooltip}
             >
-              <Icon name="chevron-right" size={14} />
-            </span>
+              <div className={`menu-item ${isActiveAny('/', '/dashboard') ? 'active' : ''}`}>
+                <div className="icon-badge icon-badge-blue">
+                  <Icon name="globe" size={16} />
+                </div>
+                <span className="menu-title">Overview</span>
+              </div>
+            </Link>
+            <Link
+              to="/inbox"
+              onClick={() => setMobileMenuOpen(false)}
+              style={{ textDecoration: 'none' }}
+              title={t('inbox')}
+              onMouseEnter={(e) => showCollapsedTooltip(`${t('inbox')} (LIVE)`, e.currentTarget)}
+              onMouseLeave={hideCollapsedTooltip}
+            >
+              <div className={`menu-item ${isActive('/inbox') ? 'active' : ''}`}>
+                <div className="icon-badge icon-badge-emerald">
+                  <Icon name="chats" size={16} />
+                </div>
+                <span className="menu-title">{t('inbox')}</span>
+                <span className="nav-badge nav-badge-live">LIVE</span>
+              </div>
+            </Link>
+            <Link
+              to="/contacts"
+              onClick={() => setMobileMenuOpen(false)}
+              style={{ textDecoration: 'none' }}
+              title="Contacts Directory"
+              onMouseEnter={(e) => showCollapsedTooltip('Contacts Directory', e.currentTarget)}
+              onMouseLeave={hideCollapsedTooltip}
+            >
+              <div className={`menu-item ${isActive('/contacts') ? 'active' : ''}`}>
+                <div className="icon-badge icon-badge-indigo">
+                  <Icon name="users" size={16} />
+                </div>
+                <span className="menu-title">Contacts Directory</span>
+              </div>
+            </Link>
           </div>
 
-          {expandedMenus.campaigns && (
-            <div className="sidebar-submenu" style={{ paddingLeft: '24px', display: 'flex', flexDirection: 'column', gap: '2px', marginTop: '2px' }}>
-              <Link to="/campaigns" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-                <div className={`menu-item ${isActive('/campaigns') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
-                  <span className="menu-title">• All Campaigns</span>
-                </div>
-              </Link>
-              <Link to="/campaigns/create" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-                <div className={`menu-item ${isActive('/campaigns/create') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
-                  <span className="menu-title">• Create Campaign</span>
-                </div>
-              </Link>
-              <Link to="/campaigns/templates" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-                <div className={`menu-item ${isActive('/campaigns/templates') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
-                  <span className="menu-title">• Message Templates</span>
-                </div>
-              </Link>
-            </div>
-          )}
+          {/* Groups 2-4: Collapsible Grouped Submenus (icons preserve exact grouped position when collapsed) */}
+          {NAV_GROUPS.map((group) => {
+            const allPaths = group.items.flatMap((it) => it.matchPaths || [it.to]);
+            const parentActive = isActiveAny(...allPaths);
+            const isExpanded = expandedMenus[group.key];
+            const isFlyoutOpen = sidebarCollapsed && openFlyout?.key === group.key;
 
-          {/* Automations Collapsible Dropdown Submenu */}
-          <div className="menu-group-label" style={{ marginTop: '12px' }}>Automations & Intelligence</div>
-          <div
-            className={`menu-item ${isActiveAny('/flows', '/flows/whatsapp', '/knowledge-base') ? 'active-parent' : ''}`}
-            onClick={() => toggleSubmenu('automations')}
-            title="Automations"
-            style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <div className="icon-badge icon-badge-teal">
-                <Icon name="zap" size={16} />
+            return (
+              <div
+                key={group.key}
+                className="sidebar-nav-group"
+                onMouseEnter={(e) => {
+                  if (sidebarCollapsed && !isExpanded) openGroupFlyout(group.key, e.currentTarget, false);
+                }}
+                onMouseLeave={() => {
+                  if (sidebarCollapsed && !isExpanded) scheduleFlyoutClose();
+                }}
+              >
+                <div className="menu-group-label">{group.groupLabel}</div>
+                <div
+                  className={`menu-item ${parentActive || isFlyoutOpen ? 'active-parent' : ''}`}
+                  onClick={() => setExpandedMenus((prev) => ({ ...prev, [group.key]: !prev[group.key] }))}
+                  title={group.title}
+                  role="button"
+                  tabIndex={0}
+                  onMouseEnter={(e) => showCollapsedTooltip(group.title, e.currentTarget)}
+                  onMouseLeave={hideCollapsedTooltip}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      toggleSubmenu(group.key);
+                    }
+                  }}
+                  style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                    <div className={`icon-badge ${group.badgeClass}`}>
+                      <Icon name={group.icon} size={16} />
+                    </div>
+                    <span className="menu-title">{group.title}</span>
+                  </div>
+                  <span
+                    className="submenu-chevron"
+                    style={{
+                      transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
+                      transition: 'transform 0.2s ease',
+                      display: 'flex',
+                      alignItems: 'center',
+                      color: 'var(--color-foreground-muted)',
+                    }}
+                  >
+                    <Icon name="chevron-right" size={14} />
+                  </span>
+                </div>
+
+                {isExpanded && (
+                  <div className="sidebar-submenu">
+                    {group.items.map((item) => {
+                      const activeItem = isActiveAny(...(item.matchPaths || [item.to]));
+                      return (
+                        <Link
+                          key={item.to}
+                          to={item.to}
+                          onClick={() => setMobileMenuOpen(false)}
+                          style={{ textDecoration: 'none' }}
+                          title={item.label}
+                          onMouseEnter={(e) => showCollapsedTooltip(item.label, e.currentTarget)}
+                          onMouseLeave={hideCollapsedTooltip}
+                        >
+                          <div className={`menu-item submenu-item ${activeItem ? 'active' : ''}`}>
+                            <Icon name={item.icon} size={15} style={{ opacity: activeItem ? 1 : 0.85, flexShrink: 0 }} />
+                            <span className="menu-title">{item.label}</span>
+                            {item.badgeText && (
+                              <span
+                                className={`nav-badge ${
+                                  item.badgeVariant === 'live'
+                                    ? 'nav-badge-live'
+                                    : item.badgeVariant === 'ai'
+                                    ? 'nav-badge-ai'
+                                    : ''
+                                }`}
+                                style={{
+                                  marginLeft: 'auto',
+                                  ...(item.badgeVariant === 'forms'
+                                    ? { fontSize: '10px', padding: '1px 6px', background: 'rgba(16,185,129,0.15)', color: '#10b981' }
+                                    : item.badgeVariant === 'new'
+                                    ? { fontSize: '10px', padding: '1px 5px', backgroundColor: 'rgba(99,102,241,0.15)', color: '#818CF8' }
+                                    : {}),
+                                }}
+                              >
+                                {item.badgeText}
+                              </span>
+                            )}
+                          </div>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-              <span className="menu-title">Automations</span>
-            </div>
-            <span
-              className="submenu-chevron"
-              style={{
-                transform: expandedMenus.automations ? 'rotate(90deg)' : 'rotate(0deg)',
-                transition: 'transform 0.2s ease',
-                display: 'flex',
-                alignItems: 'center',
-                color: 'var(--color-foreground-muted)',
-              }}
+            );
+          })}
+
+          {/* Group 5: Account & Subscriptions */}
+          <div className="sidebar-nav-group">
+            <div className="menu-group-label">Account & Subscriptions</div>
+            <Link
+              to="/profile"
+              onClick={() => setMobileMenuOpen(false)}
+              style={{ textDecoration: 'none' }}
+              title="Profile & Security"
+              onMouseEnter={(e) => showCollapsedTooltip('Profile & Security', e.currentTarget)}
+              onMouseLeave={hideCollapsedTooltip}
             >
-              <Icon name="chevron-right" size={14} />
-            </span>
-          </div>
-
-          {expandedMenus.automations && (
-            <div className="sidebar-submenu" style={{ paddingLeft: '24px', display: 'flex', flexDirection: 'column', gap: '2px', marginTop: '2px' }}>
-              <Link to="/flows" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-                <div className={`menu-item ${isActive('/flows') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
-                  <span className="menu-title">• Visual Flow Builder</span>
+              <div className={`menu-item ${isActive('/profile') && !location.search ? 'active' : ''}`}>
+                <div className="icon-badge icon-badge-blue">
+                  <Icon name="user" size={16} />
                 </div>
-              </Link>
-              <Link to="/flows/whatsapp" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-                <div className={`menu-item ${isActive('/flows/whatsapp') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
-                  <span className="menu-title">• WhatsApp Flows</span>
-                  <span className="nav-badge" style={{ marginLeft: 'auto', fontSize: '10px', padding: '1px 6px', background: 'rgba(16,185,129,0.15)', color: '#10b981' }}>FORMS</span>
-                </div>
-              </Link>
-              <Link to="/knowledge-base" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-                <div className={`menu-item ${isActive('/knowledge-base') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
-                  <span className="menu-title">• Knowledge RAG</span>
-                  <span className="nav-badge nav-badge-ai" style={{ marginLeft: 'auto' }}>AI</span>
-                </div>
-              </Link>
-            </div>
-          )}
-
-          {/* Settings & Team Collapsible Dropdown Submenu */}
-          <div className="menu-group-label" style={{ marginTop: '12px' }}>Workspace Management</div>
-          <div
-            className={`menu-item ${isActiveAny('/settings', '/settings/staff', '/staff', '/settings/waba', '/settings/webhooks', '/webhooks') ? 'active-parent' : ''}`}
-            onClick={() => toggleSubmenu('settings')}
-            title="Settings & Staff"
-            style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <div className="icon-badge icon-badge-slate">
-                <Icon name="gear" size={16} />
+                <span className="menu-title">Profile & Security</span>
               </div>
-              <span className="menu-title">Settings & Staff</span>
-            </div>
-            <span
-              className="submenu-chevron"
-              style={{
-                transform: expandedMenus.settings ? 'rotate(90deg)' : 'rotate(0deg)',
-                transition: 'transform 0.2s ease',
-                display: 'flex',
-                alignItems: 'center',
-                color: 'var(--color-foreground-muted)',
-              }}
+            </Link>
+            <Link
+              to="/billing"
+              onClick={() => setMobileMenuOpen(false)}
+              style={{ textDecoration: 'none' }}
+              title="Billing & Subscriptions"
+              onMouseEnter={(e) => showCollapsedTooltip('Billing & Subscriptions', e.currentTarget)}
+              onMouseLeave={hideCollapsedTooltip}
             >
-              <Icon name="chevron-right" size={14} />
-            </span>
+              <div className={`menu-item ${isActive('/billing') ? 'active' : ''}`}>
+                <div className="icon-badge icon-badge-sky">
+                  <Icon name="coins" size={16} />
+                </div>
+                <span className="menu-title">Billing & Subscriptions</span>
+              </div>
+            </Link>
           </div>
-
-          {expandedMenus.settings && (
-            <div className="sidebar-submenu" style={{ paddingLeft: '24px', display: 'flex', flexDirection: 'column', gap: '2px', marginTop: '2px' }}>
-              <Link to="/settings" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-                <div className={`menu-item ${isActive('/settings') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
-                  <span className="menu-title">• AI Bot Settings</span>
-                </div>
-              </Link>
-              <Link to="/settings/staff" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-                <div className={`menu-item ${isActiveAny('/settings/staff', '/staff') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
-                  <span className="menu-title">• Staff & RBAC</span>
-                  <span className="nav-badge" style={{ marginLeft: 'auto', backgroundColor: 'rgba(99,102,241,0.1)', color: '#6366F1', fontSize: '10px', padding: '1px 5px' }}>NEW</span>
-                </div>
-              </Link>
-              <Link to="/settings/waba" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-                <div className={`menu-item ${isActive('/settings/waba') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
-                  <span className="menu-title">• Meta WABA API</span>
-                </div>
-              </Link>
-              <Link to="/settings/webhooks" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }}>
-                <div className={`menu-item ${isActiveAny('/settings/webhooks', '/webhooks') ? 'active' : ''}`} style={{ height: '36px', fontSize: '13px' }}>
-                  <span className="menu-title">• Webhooks</span>
-                  <span className="nav-badge nav-badge-live" style={{ marginLeft: 'auto' }}>LIVE</span>
-                </div>
-              </Link>
-            </div>
-          )}
-
-          <div className="menu-group-label" style={{ marginTop: '12px' }}>Account & Subscriptions</div>
-          <Link to="/profile" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }} title="Profile & Security">
-            <div className={`menu-item ${isActive('/profile') && !location.search ? 'active' : ''}`}>
-              <div className="icon-badge icon-badge-blue">
-                <Icon name="user" size={16} />
-              </div>
-              <span className="menu-title">Profile & Security</span>
-            </div>
-          </Link>
-          <Link to="/billing" onClick={() => setMobileMenuOpen(false)} style={{ textDecoration: 'none' }} title="Billing & Subscriptions">
-            <div className={`menu-item ${isActive('/billing') ? 'active' : ''}`}>
-              <div className="icon-badge icon-badge-sky">
-                <Icon name="coins" size={16} />
-              </div>
-              <span className="menu-title">Billing & Subscriptions</span>
-            </div>
-          </Link>
         </div>
+
+        {/* Floating Flyout Submenu when Collapsed */}
+        {sidebarCollapsed && activeFlyoutGroup && openFlyout && (
+          <div
+            className="sidebar-flyout"
+            style={{ top: `${openFlyout.top}px` }}
+            onMouseEnter={clearFlyoutTimer}
+            onMouseLeave={scheduleFlyoutClose}
+          >
+            <div className="sidebar-flyout-header">
+              <span>{activeFlyoutGroup.title}</span>
+              <span className="sidebar-flyout-sub">{activeFlyoutGroup.groupLabel}</span>
+            </div>
+            <div className="sidebar-flyout-items">
+              {activeFlyoutGroup.items.map((item) => {
+                const activeItem = isActiveAny(...(item.matchPaths || [item.to]));
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    onClick={() => {
+                      setOpenFlyout(null);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`sidebar-flyout-item ${activeItem ? 'active' : ''}`}
+                  >
+                    <Icon name={item.icon} size={15} />
+                    <span style={{ flex: 1 }}>{item.label}</span>
+                    {item.badgeText && (
+                      <span
+                        className={`nav-badge ${
+                          item.badgeVariant === 'live'
+                            ? 'nav-badge-live'
+                            : item.badgeVariant === 'ai'
+                            ? 'nav-badge-ai'
+                            : ''
+                        }`}
+                        style={{
+                          ...(item.badgeVariant === 'forms'
+                            ? { fontSize: '9px', padding: '1px 6px', background: 'rgba(16,185,129,0.15)', color: '#10b981' }
+                            : item.badgeVariant === 'new'
+                            ? { fontSize: '9px', padding: '1px 5px', backgroundColor: 'rgba(99,102,241,0.15)', color: '#818CF8' }
+                            : {}),
+                        }}
+                      >
+                        {item.badgeText}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Instant Hover Tooltip Pill for Collapsed Single Items */}
+        {sidebarCollapsed && railTooltip && !openFlyout && (
+          <div className="sidebar-rail-tooltip" style={{ top: `${railTooltip.top}px` }}>
+            {railTooltip.label}
+          </div>
+        )}
 
         {/* User profile & Logout */}
         <div className="user-profile">
@@ -382,6 +582,10 @@ export default function DashboardLayout() {
             onClick={() => setMobileMenuOpen(false)}
             style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}
             title="Manage Profile, Password & Settings"
+            onMouseEnter={(e) =>
+              showCollapsedTooltip(`${user?.name || user?.email?.split('@')[0] || 'User'} (Profile)`, e.currentTarget)
+            }
+            onMouseLeave={hideCollapsedTooltip}
           >
             <div className="user-profile-row" style={{ cursor: 'pointer' }}>
               <div className="avatar">{getInitials(user?.email)}</div>
@@ -395,8 +599,15 @@ export default function DashboardLayout() {
               </div>
             </div>
           </Link>
-          <button className="logout-btn" onClick={handleLogout}>
-            <Icon name="logout" size={14} />
+          <button
+            className="logout-btn"
+            onClick={handleLogout}
+            title="Sign Out"
+            aria-label="Sign Out"
+            onMouseEnter={(e) => showCollapsedTooltip('Sign Out', e.currentTarget)}
+            onMouseLeave={hideCollapsedTooltip}
+          >
+            <Icon name="logout" size={15} />
             <span>Sign Out</span>
           </button>
         </div>
@@ -418,7 +629,7 @@ export default function DashboardLayout() {
             zIndex: 10,
           }}
         >
-          {/* Left Title & Sidebar/Mobile Toggle */}
+          {/* Left Title & Mobile Toggle */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
             <button
               type="button"
@@ -428,16 +639,6 @@ export default function DashboardLayout() {
               aria-label="Toggle Navigation"
             >
               <Icon name="menu" size={20} />
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm desktop-sidebar-toggle"
-              onClick={toggleSidebarCollapsed}
-              style={{ padding: '6px' }}
-              aria-label={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
-              title={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
-            >
-              <Icon name={sidebarCollapsed ? 'chevron-right' : 'chevron-left'} size={18} />
             </button>
             <div>
               <div style={{ fontSize: '11px', color: 'var(--color-foreground-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.5px' }}>

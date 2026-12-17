@@ -59,13 +59,12 @@ export default function ConversationList({ onSelectConversation, onToggleCollaps
             {onToggleCollapse && (
               <button
                 type="button"
-                className="btn btn-ghost btn-xs desktop-sidebar-toggle"
+                className="btn btn-ghost btn-sm btn-icon desktop-sidebar-toggle"
                 onClick={onToggleCollapse}
                 title="Collapse Contact List"
                 aria-label="Collapse Contact List"
-                style={{ padding: '4px 6px' }}
               >
-                <Icon name="chevron-left" size={14} />
+                <Icon name="panel-left-close" size={16} />
               </button>
             )}
           </div>

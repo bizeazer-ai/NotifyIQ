@@ -362,18 +362,22 @@ export default function CampaignFlowViewer({
                 ))}
               </select>
             )}
-            <Link to="/flows/whatsapp" className="btn btn-secondary btn-sm" style={{ height: '34px' }}>
-              <Icon name="external-link" size={13} />
-              <span>WhatsApp Flows Studio</span>
+            <Link
+              to="/flows/whatsapp"
+              className="btn btn-secondary btn-sm btn-icon"
+              title="Open WhatsApp Flows Studio"
+              aria-label="Open WhatsApp Flows Studio"
+            >
+              <Icon name="external-link" size={14} />
             </Link>
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="btn btn-secondary btn-sm btn-icon"
               onClick={() => fetchSessions(selectedCampaignId, 'whatsapp_flows')}
-              style={{ height: '34px' }}
+              title="Refresh Form Submissions"
+              aria-label="Refresh Form Submissions"
             >
-              <Icon name="refresh" size={13} />
-              <span>Refresh</span>
+              <Icon name="refresh" size={14} />
             </button>
           </div>
         </div>
@@ -472,11 +476,12 @@ export default function CampaignFlowViewer({
                         <td style={{ padding: '12px 16px', textAlign: 'right' }}>
                           <button
                             type="button"
-                            className="btn btn-secondary btn-sm"
+                            className="btn btn-secondary btn-sm btn-icon"
                             onClick={() => setSelectedWaSubmission(sub)}
+                            title="Inspect Form Submission"
+                            aria-label="Inspect Form Submission"
                           >
-                            <Icon name="eye" size={13} />
-                            <span>Inspect</span>
+                            <Icon name="eye" size={14} />
                           </button>
                         </td>
                       </tr>
@@ -739,9 +744,14 @@ export default function CampaignFlowViewer({
             <option value="timed_out">Timed Out</option>
             <option value="cancelled">Cancelled</option>
           </select>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => fetchSessions(selectedCampaignId)} style={{ height: '34px' }}>
-            <Icon name="refresh" size={13} />
-            <span>Refresh</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm btn-icon"
+            onClick={() => fetchSessions(selectedCampaignId)}
+            title="Refresh Flow Sessions"
+            aria-label="Refresh Flow Sessions"
+          >
+            <Icon name="refresh" size={14} />
           </button>
         </div>
       </div>
@@ -910,27 +920,27 @@ export default function CampaignFlowViewer({
                           {session.status === 'active' && (
                             <button
                               type="button"
-                              className="btn btn-danger btn-sm"
+                              className="btn btn-danger btn-sm btn-icon"
                               disabled={cancellingSessionId === session._id}
                               onClick={() => handleCancelSession(session)}
-                              style={{ fontSize: '11.5px', padding: '4px 9px' }}
+                              title={cancellingSessionId === session._id ? 'Stopping...' : 'Cancel Session'}
+                              aria-label="Cancel Session"
                             >
-                              <Icon name="close" size={12} />
-                              <span>{cancellingSessionId === session._id ? 'Stopping...' : 'Cancel'}</span>
+                              <Icon name={cancellingSessionId === session._id ? 'spinner' : 'ban'} size={14} className={cancellingSessionId === session._id ? 'spin' : undefined} />
                             </button>
                           )}
                           <button
                             type="button"
-                            className="btn btn-secondary btn-sm"
+                            className="btn btn-secondary btn-sm btn-icon"
                             onClick={() => {
                               setShowRawContextJson(false);
                               setDeliveryFilter('all');
                               setSelectedSession(session);
                             }}
-                            style={{ fontSize: '12px', padding: '4px 10px' }}
+                            title="Inspect Session Details"
+                            aria-label="Inspect Session Details"
                           >
-                            <Icon name="eye" size={13} />
-                            <span>Inspect</span>
+                            <Icon name="eye" size={14} />
                           </button>
                         </div>
                       </td>

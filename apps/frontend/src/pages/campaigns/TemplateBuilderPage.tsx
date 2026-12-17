@@ -508,9 +508,14 @@ export default function TemplateBuilderPage() {
           <h3 className="section-title" style={{ margin: 0 }}>
             Registered Meta WABA Templates ({templates.length})
           </h3>
-          <button className="btn btn-secondary btn-sm" onClick={loadTemplates}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm btn-icon"
+            onClick={loadTemplates}
+            title="Sync Meta Template Status"
+            aria-label="Sync Meta Template Status"
+          >
             <Icon name="refresh" size={14} />
-            <span>Sync Meta Status</span>
           </button>
         </div>
 
@@ -555,21 +560,26 @@ export default function TemplateBuilderPage() {
                       "{tpl.bodyText}"
                     </td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      <button
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => setPreviewTemplate(tpl)}
-                        style={{ marginRight: '6px' }}
-                      >
-                        <Icon name="eye" size={12} />
-                        <span>Preview</span>
-                      </button>
-                      <button
-                        className="btn btn-danger btn-sm"
-                        onClick={() => handleDeleteTemplate(tpl.name)}
-                      >
-                        <Icon name="trash" size={12} />
-                        <span>Delete</span>
-                      </button>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm btn-icon"
+                          onClick={() => setPreviewTemplate(tpl)}
+                          title="Preview Template"
+                          aria-label="Preview Template"
+                        >
+                          <Icon name="eye" size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm btn-icon"
+                          onClick={() => handleDeleteTemplate(tpl.name)}
+                          title="Delete Template"
+                          aria-label="Delete Template"
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
