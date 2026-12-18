@@ -107,6 +107,44 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
           };
         }
 
+        if (prop === 'rpush') {
+          return async (key: string, ...values: any[]) => {
+            const existing = service.inMemoryCache.get(key);
+            if (existing !== undefined && !Array.isArray(existing)) {
+              throw new Error('WRONGTYPE Operation against a key holding the wrong kind of value');
+            }
+            const list = existing ?? [];
+            // Redis stores list items as strings
+            list.push(...values.map((v) => String(v)));
+            service.inMemoryCache.set(key, list);
+            return list.length;
+          };
+        }
+
+        if (prop === 'lrange') {
+          return async (key: string, start: number, stop: number) => {
+            const existing = service.inMemoryCache.get(key);
+            if (existing === undefined) return [];
+            if (!Array.isArray(existing)) {
+              throw new Error('WRONGTYPE Operation against a key holding the wrong kind of value');
+            }
+
+            const len = existing.length;
+            let s = Number(start);
+            let e = Number(stop);
+
+            // Handle Redis negative indexing (e.g., -1 is the last element)
+            if (s < 0) s = Math.max(len + s, 0);
+            if (e < 0) e = len + e;
+
+            if (s >= len || e < 0 || s > e) return [];
+
+            // Redis LRANGE stop index is inclusive, whereas JS Array.slice is exclusive
+            return existing.slice(s, e + 1);
+          };
+        }
+
+
         // Catch Lua rate-limiting script evaluation in campaign.worker.ts
         if (prop === 'eval' || prop === 'evalsha') {
           return async (...args: any[]) => {
