@@ -120,39 +120,39 @@ function getStatusStyle(status: string): {
   switch (status) {
     case 'success':
       return {
-        bg: 'var(--color-emerald-50)',
-        color: 'var(--color-emerald-600)',
-        border: '#A7F3D0',
-        dot: '#059669',
+        bg: 'var(--status-success-bg)',
+        color: 'var(--status-success-text)',
+        border: 'var(--status-success-border)',
+        dot: 'var(--status-success-text)',
       };
     case 'failed':
       return {
-        bg: 'var(--color-red-50)',
-        color: 'var(--color-red-600)',
-        border: '#FECACA',
-        dot: '#DC2626',
+        bg: 'var(--status-error-bg)',
+        color: 'var(--status-error-text)',
+        border: 'var(--status-error-border)',
+        dot: 'var(--status-error-text)',
       };
     case 'partial':
     case 'warning':
       return {
-        bg: 'var(--color-amber-50)',
-        color: '#B45309',
-        border: '#FDE68A',
-        dot: '#F59E0B',
+        bg: 'var(--status-warning-bg)',
+        color: 'var(--status-warning-text)',
+        border: 'var(--status-warning-border)',
+        dot: 'var(--status-warning-dot)',
       };
     case 'running':
       return {
-        bg: 'var(--color-blue-50)',
-        color: 'var(--color-blue-600)',
-        border: '#BFDBFE',
-        dot: '#2563EB',
+        bg: 'var(--status-info-bg)',
+        color: 'var(--status-info-text)',
+        border: 'var(--status-info-border)',
+        dot: 'var(--status-info-text)',
       };
     default:
       return {
-        bg: 'var(--color-slate-100)',
-        color: 'var(--color-slate-600)',
-        border: 'var(--color-slate-200)',
-        dot: '#94A3B8',
+        bg: 'var(--status-neutral-bg)',
+        color: 'var(--status-neutral-text)',
+        border: 'var(--status-neutral-border)',
+        dot: 'var(--status-neutral-dot)',
       };
   }
 }
@@ -160,16 +160,16 @@ function getStatusStyle(status: string): {
 function StatusIcon({ status, size = 16 }: { status: string; size?: number }) {
   switch (status) {
     case 'success':
-      return <CheckCircle2 size={size} color="#059669" />;
+      return <CheckCircle2 size={size} color="var(--status-success-text)" />;
     case 'failed':
-      return <XCircle size={size} color="#DC2626" />;
+      return <XCircle size={size} color="var(--status-error-text)" />;
     case 'partial':
     case 'warning':
-      return <AlertTriangle size={size} color="#D97706" />;
+      return <AlertTriangle size={size} color="var(--status-warning-text)" />;
     case 'running':
-      return <Clock size={size} color="#2563EB" />;
+      return <Clock size={size} color="var(--status-info-text)" />;
     default:
-      return <SkipForward size={size} color="#64748B" />;
+      return <SkipForward size={size} color="var(--status-neutral-text)" />;
   }
 }
 

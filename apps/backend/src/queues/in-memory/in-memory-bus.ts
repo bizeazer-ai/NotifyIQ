@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { InMemoryJob } from './in-memory-job.js';
 
 export interface InMemoryWorkerRef {
@@ -19,6 +20,7 @@ export interface QueueState {
 
 export class InMemoryQueueBroker {
   private static instance: InMemoryQueueBroker;
+  private readonly logger = new Logger(InMemoryQueueBroker.name);
   private queues: Map<string, QueueState> = new Map();
 
   private constructor() {}
@@ -48,16 +50,15 @@ export class InMemoryQueueBroker {
   public registerWorker(queueName: string, worker: InMemoryWorkerRef): void {
     const state = this.getOrCreateQueue(queueName);
     state.worker = worker;
-    console.log(`[InMemoryQueueBroker] Registered in-memory worker for queue: '${queueName}' (concurrency: ${worker.concurrency})`);
+    this.logger.debug(`Registered in-memory worker for queue: '${queueName}' (concurrency: ${worker.concurrency})`);
     // Process any jobs that were queued before worker registered
     this.dispatch(queueName);
   }
 
   public unregisterWorker(queueName: string, worker: InMemoryWorkerRef): void {
-    const state = this.queues.get(queueName);
+    const state = this.getOrCreateQueue(queueName);
     if (state && state.worker === worker) {
       state.worker = undefined;
-      console.log(`[InMemoryQueueBroker] Unregistered in-memory worker for queue: '${queueName}'`);
     }
   }
 

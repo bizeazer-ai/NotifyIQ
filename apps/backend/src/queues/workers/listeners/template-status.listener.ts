@@ -2,6 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { WorkspaceDocument } from '../../../database/schemas/workspace.schema.js';
 import { OutboundWebhookDispatcher } from '../../../outbound-webhooks/outbound-webhook.dispatcher.js';
 import { ExecutionTraceService } from '../../../execution-traces/execution-trace.service.js';
+import { MessagesService } from '../../../messages/messages.service.js';
 
 /**
  * TemplateStatusListener
@@ -32,6 +33,12 @@ export class TemplateStatusListener {
 
     const workspaceId = workspace._id.toString();
     const event = val.event; // 'APPROVED' | 'REJECTED' | 'PAUSED' | 'FLAGGED' | 'RESTORED'
+    if (val.message_template_name) {
+      MessagesService.invalidateTemplateLanguageCache(
+        (workspace as any)?.waba?.businessAccountId || undefined,
+        val.message_template_name,
+      );
+    }
 
     this.logger.log(`[TemplateStatus] Template "${val.message_template_name}" → ${event} (workspace: ${workspaceId})`);
 

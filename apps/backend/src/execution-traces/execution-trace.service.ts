@@ -1,8 +1,12 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { env } from '@notifyiq/config';
 import {
   ExecutionStep,
   ExecutionTrace,
@@ -98,13 +102,16 @@ const MAX_STEPS_PER_TRACE = 120;
 const CORRELATION_CACHE_LIMIT = 2000;
 
 @Injectable()
-export class ExecutionTraceService {
+export class ExecutionTraceService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ExecutionTraceService.name);
   private readonly als = new AsyncLocalStorage<TraceStore>();
   private readonly correlationCache = new Map<string, string>();
   private readonly traceStartTimes = new Map<string, number>();
   private readonly traceStepCounters = new Map<string, number>();
   private readonly writeQueues = new Map<string, Promise<void>>();
+  private worker: Worker | null = null;
+  private workerReady = false;
+  private pendingFlushResolvers = new Map<string, () => void>();
 
   constructor(
     @Optional()
@@ -112,12 +119,100 @@ export class ExecutionTraceService {
     private readonly traceModel?: Model<ExecutionTraceDocument>,
   ) {}
 
+  onModuleInit() {
+    const isTestEnv =
+      process.env.NODE_ENV === 'test' ||
+      process.env.JEST_WORKER_ID !== undefined ||
+      process.env.DISABLE_TRACE_WORKER === 'true';
+    if (isTestEnv || !this.traceModel) {
+      return;
+    }
+
+    const compiledWorkerPath = path.resolve(__dirname, 'trace-writer.worker.js');
+    if (!existsSync(compiledWorkerPath)) {
+      this.logger.debug(
+        `[ExecutionTrace] Worker script not found at ${compiledWorkerPath}; using async in-process trace writer.`,
+      );
+      return;
+    }
+
+    try {
+      this.worker = new Worker(compiledWorkerPath, {
+        workerData: {
+          dbUri: env.DB_URI,
+        },
+      });
+      this.worker.on('message', (msg: any) => {
+        if (msg?.type === 'flushed' && msg.requestId) {
+          const resolver = this.pendingFlushResolvers.get(msg.requestId);
+          if (resolver) {
+            this.pendingFlushResolvers.delete(msg.requestId);
+            resolver();
+          }
+        }
+      });
+      this.worker.on('error', (err) => {
+        this.logger.warn(`[ExecutionTrace] Worker error: ${err.message}. Falling back to in-process writes.`);
+        this.workerReady = false;
+      });
+      this.worker.on('exit', (code) => {
+        if (code !== 0) {
+          this.logger.warn(`[ExecutionTrace] Worker exited with code ${code}`);
+        }
+        this.workerReady = false;
+        this.worker = null;
+      });
+      this.workerReady = true;
+      this.logger.log('[ExecutionTrace] V8 Worker Thread trace writer initialized (non-blocking mode)');
+    } catch (err: any) {
+      this.logger.warn(`[ExecutionTrace] Failed to spawn V8 worker: ${err?.message || err}`);
+      this.workerReady = false;
+      this.worker = null;
+    }
+  }
+
+  async onModuleDestroy() {
+    if (this.worker && this.workerReady) {
+      const requestId = `shutdown_${Date.now()}`;
+      await new Promise<void>((resolve) => {
+        const timeout = setTimeout(() => {
+          this.pendingFlushResolvers.delete(requestId);
+          resolve();
+        }, 3000);
+        this.pendingFlushResolvers.set(requestId, () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+        this.worker?.postMessage({ type: 'shutdown', requestId });
+      });
+      await this.worker.terminate().catch(() => {});
+      this.worker = null;
+      this.workerReady = false;
+    }
+  }
+
   getActiveTraceId(): string | undefined {
     return this.als.getStore()?.traceId;
   }
 
   getParentStepId(): string | null {
     return this.als.getStore()?.parentStepId ?? null;
+  }
+
+  private postToWorker(message: Record<string, any>): boolean {
+    if (!this.worker || !this.workerReady) return false;
+    try {
+      this.worker.postMessage(message);
+      return true;
+    } catch {
+      // Fallback when payload contains non-cloneable Mongoose documents / functions
+      try {
+        this.worker.postMessage(sanitizeTracePayload(message));
+        return true;
+      } catch {
+        return false;
+      }
+    }
   }
 
   private enqueueWrite(traceId: string, task: () => Promise<void>): Promise<void> {
@@ -175,34 +270,43 @@ export class ExecutionTraceService {
       return traceId;
     }
 
+    const baseDoc = {
+      traceId,
+      correlationId: params.correlationId || null,
+      workspaceId: params.workspaceId || null,
+      workspaceName: params.workspaceName || null,
+      category: params.category,
+      operation: params.operation,
+      title: params.title,
+      status: params.status || 'running',
+      source: params.source || null,
+      actorPhone: params.actorPhone || null,
+      messageId: params.messageId || null,
+      waMessageId: params.waMessageId || null,
+      conversationId: params.conversationId || null,
+      flowId: params.flowId || null,
+      campaignId: params.campaignId || null,
+      httpMethod: params.httpMethod || null,
+      endpoint: params.endpoint || null,
+      requestPayload: params.requestPayload ?? null,
+      responsePayload: null,
+      errorMessage: null,
+      tags: Array.isArray(params.tags) ? params.tags : [],
+      startedAt: now,
+      completedAt: null,
+      durationMs: null,
+      stepCount: 0,
+      steps: [],
+    };
+
+    if (this.postToWorker({ type: 'insert', doc: baseDoc })) {
+      return traceId;
+    }
+
     await this.enqueueWrite(traceId, async () => {
       await this.traceModel!.create({
-        traceId,
-        correlationId: params.correlationId || null,
-        workspaceId: params.workspaceId || null,
-        workspaceName: params.workspaceName || null,
-        category: params.category,
-        operation: params.operation,
-        title: params.title,
-        status: params.status || 'running',
-        source: params.source || null,
-        actorPhone: params.actorPhone || null,
-        messageId: params.messageId || null,
-        waMessageId: params.waMessageId || null,
-        conversationId: params.conversationId || null,
-        flowId: params.flowId || null,
-        campaignId: params.campaignId || null,
-        httpMethod: params.httpMethod || null,
-        endpoint: params.endpoint || null,
+        ...baseDoc,
         requestPayload: sanitizeTracePayload(params.requestPayload),
-        responsePayload: null,
-        errorMessage: null,
-        tags: Array.isArray(params.tags) ? params.tags : [],
-        startedAt: now,
-        completedAt: null,
-        durationMs: null,
-        stepCount: 0,
-        steps: [],
       });
     });
 
@@ -269,10 +373,6 @@ export class ExecutionTraceService {
     return this.runWithTrace(traceId, () => fn(traceId!, resumed));
   }
 
-  /**
-   * Executes `fn` inside the currently active trace if one exists;
-   * otherwise starts a new root trace and completes it automatically.
-   */
   async withTrace<T>(
     params: StartTraceParams,
     fn: (traceId: string, isRoot: boolean) => Promise<T>,
@@ -315,29 +415,49 @@ export class ExecutionTraceService {
 
     if (!this.traceModel) return;
 
-    const setFields: Record<string, any> = {};
-    if (patch.title !== undefined) setFields.title = patch.title;
-    if (patch.category !== undefined) setFields.category = patch.category;
-    if (patch.correlationId !== undefined) setFields.correlationId = patch.correlationId;
-    if (patch.workspaceId !== undefined) setFields.workspaceId = patch.workspaceId;
-    if (patch.workspaceName !== undefined) setFields.workspaceName = patch.workspaceName;
-    if (patch.actorPhone !== undefined) setFields.actorPhone = patch.actorPhone;
-    if (patch.messageId !== undefined) setFields.messageId = patch.messageId;
-    if (patch.waMessageId !== undefined) setFields.waMessageId = patch.waMessageId;
-    if (patch.conversationId !== undefined) setFields.conversationId = patch.conversationId;
-    if (patch.flowId !== undefined) setFields.flowId = patch.flowId;
-    if (patch.campaignId !== undefined) setFields.campaignId = patch.campaignId;
-    if (patch.status !== undefined) setFields.status = patch.status;
-    if (patch.errorMessage !== undefined) {
-      setFields.errorMessage = patch.errorMessage
-        ? sanitizeStringSecrets(patch.errorMessage)
+    const rawSetFields: Record<string, any> = {};
+    if (patch.title !== undefined) rawSetFields.title = patch.title;
+    if (patch.category !== undefined) rawSetFields.category = patch.category;
+    if (patch.correlationId !== undefined) rawSetFields.correlationId = patch.correlationId;
+    if (patch.workspaceId !== undefined) rawSetFields.workspaceId = patch.workspaceId;
+    if (patch.workspaceName !== undefined) rawSetFields.workspaceName = patch.workspaceName;
+    if (patch.actorPhone !== undefined) rawSetFields.actorPhone = patch.actorPhone;
+    if (patch.messageId !== undefined) rawSetFields.messageId = patch.messageId;
+    if (patch.waMessageId !== undefined) rawSetFields.waMessageId = patch.waMessageId;
+    if (patch.conversationId !== undefined) rawSetFields.conversationId = patch.conversationId;
+    if (patch.flowId !== undefined) rawSetFields.flowId = patch.flowId;
+    if (patch.campaignId !== undefined) rawSetFields.campaignId = patch.campaignId;
+    if (patch.status !== undefined) rawSetFields.status = patch.status;
+    if (patch.errorMessage !== undefined) rawSetFields.errorMessage = patch.errorMessage;
+    if (patch.requestPayload !== undefined) rawSetFields.requestPayload = patch.requestPayload;
+    if (patch.responsePayload !== undefined) rawSetFields.responsePayload = patch.responsePayload;
+
+    if (Object.keys(rawSetFields).length === 0 && (!patch.addTags || patch.addTags.length === 0)) {
+      return;
+    }
+
+    if (
+      this.postToWorker({
+        type: 'update',
+        traceId: targetTraceId,
+        set: rawSetFields,
+        addTags: patch.addTags,
+      })
+    ) {
+      return;
+    }
+
+    const setFields: Record<string, any> = { ...rawSetFields };
+    if (setFields.errorMessage !== undefined) {
+      setFields.errorMessage = setFields.errorMessage
+        ? sanitizeStringSecrets(setFields.errorMessage)
         : null;
     }
-    if (patch.requestPayload !== undefined) {
-      setFields.requestPayload = sanitizeTracePayload(patch.requestPayload);
+    if (setFields.requestPayload !== undefined) {
+      setFields.requestPayload = sanitizeTracePayload(setFields.requestPayload);
     }
-    if (patch.responsePayload !== undefined) {
-      setFields.responsePayload = sanitizeTracePayload(patch.responsePayload);
+    if (setFields.responsePayload !== undefined) {
+      setFields.responsePayload = sanitizeTracePayload(setFields.responsePayload);
     }
 
     const updateDoc: Record<string, any> = {};
@@ -347,7 +467,6 @@ export class ExecutionTraceService {
     if (patch.addTags && patch.addTags.length > 0) {
       updateDoc.$addToSet = { tags: { $each: patch.addTags } };
     }
-    if (Object.keys(updateDoc).length === 0) return;
 
     await this.enqueueWrite(targetTraceId, async () => {
       await this.traceModel!.updateOne({ traceId: targetTraceId }, updateDoc);
@@ -374,6 +493,35 @@ export class ExecutionTraceService {
           : null;
 
     const formattedError = this.formatError(params.error);
+
+    if (!this.traceModel) return stepId;
+
+    if (
+      this.postToWorker({
+        type: 'pushStep',
+        traceId: targetTraceId,
+        step: {
+          stepIndex,
+          stepId,
+          parentStepId: params.parentStepId ?? this.getParentStepId(),
+          stage: params.stage,
+          name: params.name,
+          component: params.component,
+          status: params.status || (formattedError ? 'failed' : 'success'),
+          startedAt,
+          completedAt,
+          durationMs,
+          summary: params.summary || null,
+          input: params.input ?? null,
+          output: params.output ?? null,
+          metadata: params.metadata ?? null,
+          error: formattedError,
+        },
+      })
+    ) {
+      return stepId;
+    }
+
     const step: ExecutionStep = {
       stepIndex,
       stepId,
@@ -391,8 +539,6 @@ export class ExecutionTraceService {
       metadata: params.metadata ? sanitizeTracePayload(params.metadata) : null,
       error: formattedError,
     };
-
-    if (!this.traceModel) return stepId;
 
     await this.enqueueWrite(targetTraceId, async () => {
       await this.traceModel!.updateOne(
@@ -438,32 +584,56 @@ export class ExecutionTraceService {
       const summary = meta.summarize ? meta.summarize(result) : undefined;
 
       if (stepIndex < MAX_STEPS_PER_TRACE && this.traceModel) {
-        const step: ExecutionStep = {
-          stepIndex,
-          stepId,
-          parentStepId: meta.parentStepId ?? this.getParentStepId(),
-          stage: meta.stage,
-          name: meta.name,
-          component: meta.component,
-          status,
-          startedAt,
-          completedAt,
-          durationMs,
-          summary: summary ? sanitizeStringSecrets(summary) : null,
-          input: sanitizeTracePayload(meta.input),
-          output: sanitizeTracePayload(output),
-          metadata: meta.metadata ? sanitizeTracePayload(meta.metadata) : null,
-          error: null,
-        };
-        await this.enqueueWrite(targetTraceId, async () => {
-          await this.traceModel!.updateOne(
-            { traceId: targetTraceId },
-            {
-              $push: { steps: step },
-              $inc: { stepCount: 1 },
+        if (
+          !this.postToWorker({
+            type: 'pushStep',
+            traceId: targetTraceId,
+            step: {
+              stepIndex,
+              stepId,
+              parentStepId: meta.parentStepId ?? this.getParentStepId(),
+              stage: meta.stage,
+              name: meta.name,
+              component: meta.component,
+              status,
+              startedAt,
+              completedAt,
+              durationMs,
+              summary: summary || null,
+              input: meta.input ?? null,
+              output: output ?? null,
+              metadata: meta.metadata ?? null,
+              error: null,
             },
-          );
-        });
+          })
+        ) {
+          const step: ExecutionStep = {
+            stepIndex,
+            stepId,
+            parentStepId: meta.parentStepId ?? this.getParentStepId(),
+            stage: meta.stage,
+            name: meta.name,
+            component: meta.component,
+            status,
+            startedAt,
+            completedAt,
+            durationMs,
+            summary: summary ? sanitizeStringSecrets(summary) : null,
+            input: sanitizeTracePayload(meta.input),
+            output: sanitizeTracePayload(output),
+            metadata: meta.metadata ? sanitizeTracePayload(meta.metadata) : null,
+            error: null,
+          };
+          await this.enqueueWrite(targetTraceId, async () => {
+            await this.traceModel!.updateOne(
+              { traceId: targetTraceId },
+              {
+                $push: { steps: step },
+                $inc: { stepCount: 1 },
+              },
+            );
+          });
+        }
       }
 
       return result;
@@ -473,32 +643,56 @@ export class ExecutionTraceService {
 
       if (stepIndex < MAX_STEPS_PER_TRACE && this.traceModel) {
         const formattedError = this.formatError(err);
-        const step: ExecutionStep = {
-          stepIndex,
-          stepId,
-          parentStepId: meta.parentStepId ?? this.getParentStepId(),
-          stage: meta.stage,
-          name: meta.name,
-          component: meta.component,
-          status: 'failed',
-          startedAt,
-          completedAt,
-          durationMs,
-          summary: formattedError?.message || 'Step failed',
-          input: sanitizeTracePayload(meta.input),
-          output: null,
-          metadata: meta.metadata ? sanitizeTracePayload(meta.metadata) : null,
-          error: formattedError,
-        };
-        await this.enqueueWrite(targetTraceId, async () => {
-          await this.traceModel!.updateOne(
-            { traceId: targetTraceId },
-            {
-              $push: { steps: step },
-              $inc: { stepCount: 1 },
+        if (
+          !this.postToWorker({
+            type: 'pushStep',
+            traceId: targetTraceId,
+            step: {
+              stepIndex,
+              stepId,
+              parentStepId: meta.parentStepId ?? this.getParentStepId(),
+              stage: meta.stage,
+              name: meta.name,
+              component: meta.component,
+              status: 'failed',
+              startedAt,
+              completedAt,
+              durationMs,
+              summary: formattedError?.message || 'Step failed',
+              input: meta.input ?? null,
+              output: null,
+              metadata: meta.metadata ?? null,
+              error: formattedError,
             },
-          );
-        });
+          })
+        ) {
+          const step: ExecutionStep = {
+            stepIndex,
+            stepId,
+            parentStepId: meta.parentStepId ?? this.getParentStepId(),
+            stage: meta.stage,
+            name: meta.name,
+            component: meta.component,
+            status: 'failed',
+            startedAt,
+            completedAt,
+            durationMs,
+            summary: formattedError?.message || 'Step failed',
+            input: sanitizeTracePayload(meta.input),
+            output: null,
+            metadata: meta.metadata ? sanitizeTracePayload(meta.metadata) : null,
+            error: formattedError,
+          };
+          await this.enqueueWrite(targetTraceId, async () => {
+            await this.traceModel!.updateOne(
+              { traceId: targetTraceId },
+              {
+                $push: { steps: step },
+                $inc: { stepCount: 1 },
+              },
+            );
+          });
+        }
       }
 
       throw err;
@@ -514,22 +708,43 @@ export class ExecutionTraceService {
     const durationMs =
       startedAtMs !== undefined ? Math.max(0, completedAt.getTime() - startedAtMs) : null;
 
-    const setFields: Record<string, any> = {
+    const rawSetFields: Record<string, any> = {
       status: params?.status || 'success',
       completedAt,
     };
     if (durationMs !== null) {
-      setFields.durationMs = durationMs;
+      rawSetFields.durationMs = durationMs;
     }
     if (params?.title) {
-      setFields.title = params.title;
+      rawSetFields.title = params.title;
     }
     if (params?.responsePayload !== undefined) {
-      setFields.responsePayload = sanitizeTracePayload(params.responsePayload);
+      rawSetFields.responsePayload = params.responsePayload;
     }
     if (params?.errorMessage !== undefined) {
-      setFields.errorMessage = params.errorMessage
-        ? sanitizeStringSecrets(params.errorMessage)
+      rawSetFields.errorMessage = params.errorMessage;
+    }
+
+    this.traceStartTimes.delete(targetTraceId);
+    this.traceStepCounters.delete(targetTraceId);
+
+    if (
+      this.postToWorker({
+        type: 'complete',
+        traceId: targetTraceId,
+        set: rawSetFields,
+      })
+    ) {
+      return;
+    }
+
+    const setFields: Record<string, any> = { ...rawSetFields };
+    if (setFields.responsePayload !== undefined) {
+      setFields.responsePayload = sanitizeTracePayload(setFields.responsePayload);
+    }
+    if (setFields.errorMessage !== undefined) {
+      setFields.errorMessage = setFields.errorMessage
+        ? sanitizeStringSecrets(setFields.errorMessage)
         : null;
     }
 

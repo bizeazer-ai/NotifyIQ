@@ -11,6 +11,11 @@ export const connectToDatabase = async () => {
         try {
             console.log("Connecting to MongoDB...");
             const connection = await mongoose.connect(env.DB_URI, {
+                maxPoolSize: Number(process.env.MONGO_MAX_POOL_SIZE || 50),
+                minPoolSize: Number(process.env.MONGO_MIN_POOL_SIZE || 5),
+                maxIdleTimeMS: 30000,
+                serverSelectionTimeoutMS: 5000,
+                socketTimeoutMS: 45000,
                 keepAliveInitialDelay: 300000,
                 autoIndex: process.env.NODE_ENV !== "production", // avoid performance issues with index generation in production
             });

@@ -332,3 +332,7 @@ export class Workspace {
 }
 
 export const WorkspaceSchema = SchemaFactory.createForClass(Workspace);
+
+WorkspaceSchema.index({ 'waba.phoneNumberId': 1 }, { sparse: true });
+WorkspaceSchema.index({ 'waba.businessAccountId': 1 }, { sparse: true });
+WorkspaceSchema.index({ 'whitelabel.customDomain': 1 }, { sparse: true });

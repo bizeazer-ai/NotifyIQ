@@ -49,6 +49,31 @@
   --admin-text-secondary: var(--color-slate-600);
   --admin-text-muted: var(--color-slate-400);
 
+  --status-success-bg: var(--color-emerald-50);
+  --status-success-text: var(--color-emerald-600);
+  --status-success-border: #A7F3D0;
+
+  --status-error-bg: var(--color-red-50);
+  --status-error-text: var(--color-red-600);
+  --status-error-border: #FECACA;
+
+  --status-warning-bg: var(--color-amber-50);
+  --status-warning-text: #B45309;
+  --status-warning-border: #FDE68A;
+  --status-warning-dot: var(--color-amber-500);
+
+  --status-info-bg: var(--color-blue-50);
+  --status-info-text: var(--color-blue-600);
+  --status-info-border: #BFDBFE;
+
+  --status-neutral-bg: var(--color-slate-100);
+  --status-neutral-text: var(--color-slate-600);
+  --status-neutral-border: var(--color-slate-200);
+  --status-neutral-dot: var(--color-slate-400);
+
+  --code-surface-bg: var(--color-slate-50);
+  --code-surface-border: var(--color-slate-200);
+
   /* ── Component Layer ──────────────────────────────── */
   --admin-card-bg: #FFFFFF;
   --admin-card-border: var(--color-slate-200);

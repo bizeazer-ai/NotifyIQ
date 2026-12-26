@@ -59,3 +59,4 @@ export const MessageSchema = SchemaFactory.createForClass(Message);
 
 // Compound index to speed up message retrieval inside active conversation windows
 MessageSchema.index({ workspaceId: 1, conversationId: 1, createdAt: 1 });
+MessageSchema.index({ workspaceId: 1, conversationId: 1, createdAt: -1 });

@@ -279,10 +279,12 @@ export class CampaignFlowService {
           `[CampaignFlowService] Session for ${cleanPhone} timed out. Sending expiry notice and suppressing generic auto-reply.`,
         );
         try {
-          await this.messagesService.sendTextMessage(workspaceId, {
-            to: cleanPhone.startsWith('+') ? cleanPhone : `+${cleanPhone}`,
-            body: 'This questionnaire has expired. Reply START for general support.',
-          });
+          await MessagesService.runAsAutomation(() =>
+            this.messagesService.sendTextMessage(workspaceId, {
+              to: cleanPhone.startsWith('+') ? cleanPhone : `+${cleanPhone}`,
+              body: 'This questionnaire has expired. Reply START for general support.',
+            }),
+          );
         } catch (err: any) {
           this.logger.debug(`[CampaignFlowService] Could not send expiry notice: ${err.message}`);
         }
@@ -988,10 +990,12 @@ export class CampaignFlowService {
         externalContext,
         apiContext,
       });
-      return this.messagesService.sendTextMessage(workspaceId, {
-        to: toPhone,
-        body: resolvedBody || step.title,
-      });
+      return MessagesService.runAsAutomation(() =>
+        this.messagesService.sendTextMessage(workspaceId, {
+          to: toPhone,
+          body: resolvedBody || step.title,
+        }),
+      );
     }
 
     const templateName = step.templateName || campaign.templateName;
@@ -1005,12 +1009,14 @@ export class CampaignFlowService {
       toPhone,
     );
 
-    return this.messagesService.sendTemplateMessage(workspaceId, {
-      to: toPhone,
-      templateName,
-      languageCode: step.languageCode || campaign.languageCode || 'en_US',
-      components: resolvedComponents,
-    });
+    return MessagesService.runAsAutomation(() =>
+      this.messagesService.sendTemplateMessage(workspaceId, {
+        to: toPhone,
+        templateName,
+        languageCode: step.languageCode || campaign.languageCode || 'en_US',
+        components: resolvedComponents,
+      }),
+    );
   }
 
   private async transmitCampaignWebhook(

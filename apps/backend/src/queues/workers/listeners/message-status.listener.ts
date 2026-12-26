@@ -43,7 +43,15 @@ export class MessageStatusListener {
     }
   }
 
+  private static readonly STATUS_RANK: Record<string, number> = {
+    pending: 0,
+    sent: 1,
+    delivered: 2,
+    read: 3,
+  };
+
   private async processStatus(status: any, workspaceId: string): Promise<void> {
+    const nextStatus = String(status.status || '').toLowerCase();
     const messageRecord = await this.messageModel.findOne({ waMessageId: status.id });
     if (!messageRecord) {
       await this.traceService?.recordStep({
@@ -58,9 +66,43 @@ export class MessageStatusListener {
       return;
     }
 
-    const previousStatus = messageRecord.status;
-    messageRecord.status = status.status;
-    await messageRecord.save();
+    const previousStatus = String(messageRecord.status || 'pending').toLowerCase();
+    const prevRank = MessageStatusListener.STATUS_RANK[previousStatus] ?? -1;
+    const nextRank = MessageStatusListener.STATUS_RANK[nextStatus] ?? -1;
+
+    // Prevent stale out-of-order webhooks (e.g. 'sent' arriving after 'read') from regressing state
+    const isFailedFromActive = nextStatus === 'failed' && (previousStatus === 'pending' || previousStatus === 'sent');
+    const isForwardProgression = nextRank > prevRank && nextRank >= 0;
+
+    if (!isForwardProgression && !isFailedFromActive) {
+      await this.traceService?.recordStep({
+        stage: 'message_status',
+        name: `Ignore Stale Status (${previousStatus} -> ${nextStatus})`,
+        component: 'MessageStatusListener',
+        status: 'skipped',
+        summary: `Ignored out-of-order status '${nextStatus}'; current status is '${previousStatus}'`,
+        input: status,
+        output: { messageId: messageRecord._id.toString(), previousStatus, ignoredStatus: nextStatus },
+      });
+      return;
+    }
+
+    const allowedPriorStatuses =
+      nextStatus === 'failed'
+        ? ['pending', 'sent']
+        : Object.entries(MessageStatusListener.STATUS_RANK)
+            .filter(([, rank]) => rank < nextRank)
+            .map(([key]) => key);
+
+    if (typeof (this.messageModel as any).findOneAndUpdate === 'function') {
+      await (this.messageModel as any).findOneAndUpdate(
+        { _id: messageRecord._id, status: { $in: allowedPriorStatuses } },
+        { $set: { status: nextStatus } },
+      );
+    } else {
+      messageRecord.status = nextStatus;
+      await messageRecord.save();
+    }
 
     await this.traceService?.updateTraceMeta(undefined, {
       actorPhone: status.recipient_id

@@ -2702,14 +2702,14 @@ export class WhatsappFlowsService {
         (_: string, key: string) =>
           responses[key] !== undefined ? String(responses[key]) : ctx.contact.name || '',
       );
-      await this.messagesService
-        .sendTextMessage(ctx.workspaceId, {
+      await MessagesService.runAsAutomation(() =>
+        this.messagesService.sendTextMessage(ctx.workspaceId, {
           to: ctx.contact.phone,
           body: renderedConfirm,
-        })
-        .catch((err) =>
-          this.logger.warn(`[WhatsappFlowsService] Follow-up reply failed: ${err.message}`),
-        );
+        }),
+      ).catch((err) =>
+        this.logger.warn(`[WhatsappFlowsService] Follow-up reply failed: ${err.message}`),
+      );
     }
 
     return {

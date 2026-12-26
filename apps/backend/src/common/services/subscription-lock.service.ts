@@ -56,6 +56,8 @@ function formatBytesHuman(bytes: number): string {
 @Injectable()
 export class SubscriptionLockService {
   private readonly logger = new Logger(SubscriptionLockService.name);
+  private readonly featureAccessCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+  private static readonly CACHE_TTL_MS = 30_000;
 
   constructor(
     @InjectModel(Workspace.name) private readonly workspaceModel: Model<WorkspaceDocument>,
@@ -217,14 +219,41 @@ export class SubscriptionLockService {
 
   /**
    * Non-throwing check for background workers, event listeners, or debouncers.
-   * Returns true if workspace has access to the feature, false otherwise (fails closed).
+   * Cached for 30s per workspace+feature to avoid repeated DB round-trips under burst traffic.
    */
   async hasFeatureAccess(workspaceId: string, feature: string): Promise<boolean> {
+    const cacheKey = `${workspaceId}:${(feature || '').trim().toLowerCase()}`;
+    const cached = this.featureAccessCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.allowed;
+    }
+
     try {
       await this.assertFeatureAccess(workspaceId, feature);
+      if (this.featureAccessCache.size > 2000) {
+        const oldest = this.featureAccessCache.keys().next().value;
+        if (oldest) this.featureAccessCache.delete(oldest);
+      }
+      this.featureAccessCache.set(cacheKey, {
+        allowed: true,
+        expiresAt: Date.now() + SubscriptionLockService.CACHE_TTL_MS,
+      });
       return true;
     } catch {
+      this.featureAccessCache.set(cacheKey, {
+        allowed: false,
+        expiresAt: Date.now() + 10_000, // shorter TTL on denial
+      });
       return false;
+    }
+  }
+
+  invalidateWorkspaceCache(workspaceId: string): void {
+    const prefix = `${workspaceId}:`;
+    for (const key of this.featureAccessCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.featureAccessCache.delete(key);
+      }
     }
   }
 

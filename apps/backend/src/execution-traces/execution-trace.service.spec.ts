@@ -1,3 +1,9 @@
+jest.mock('@notifyiq/config', () => ({
+  env: {
+    DB_URI: 'mongodb://localhost:27017/notifyiq_test',
+  },
+}));
+
 import { ExecutionTraceService } from './execution-trace.service.js';
 import { sanitizeTracePayload, sanitizeStringSecrets } from './payload-sanitizer.js';
 

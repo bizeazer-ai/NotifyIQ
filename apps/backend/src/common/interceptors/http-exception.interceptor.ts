@@ -1,5 +1,5 @@
 // apps/backend/src/common/filters/http-exception.filter.ts
-import { ExceptionFilter, Catch, ArgumentsHost, HttpException, HttpStatus } from '@nestjs/common';
+import { ExceptionFilter, Catch, ArgumentsHost, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { IApiErrorResponse } from '../interfaces/api-response-interfaces';
 import { resolve } from 'node:path';
@@ -17,6 +17,8 @@ const getFrontendIndexPath = (): string | null => {
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(GlobalExceptionFilter.name);
+
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
@@ -68,12 +70,11 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       statusCode = HttpStatus.PAYLOAD_TOO_LARGE;
       error = 'PayloadTooLargeError';
       message = 'Uploaded payload or file exceeds the allowed size limit. WhatsApp limits: 5MB for images, 16MB for audio/video, 25MB for documents.';
-      console.warn(`[GlobalExceptionFilter] 413 Payload Too Large on ${request.method} ${request.url}: ${(exception as any)?.message || 'Limit exceeded'}`);
+      this.logger.warn(`413 Payload Too Large on ${request.method} ${request.url}: ${(exception as any)?.message || 'Limit exceeded'}`);
     }
     // Example: Cleanly catch validation errors or unexpected operational failures
     else if (exception instanceof Error) {
-      // In development, you might want to log this out to your terminal container stream
-      console.error('💥 Unhandled Runtime Exception:', exception);
+      this.logger.error(`Unhandled Runtime Exception on ${request.method} ${request.url}: ${exception.message}`, exception.stack);
       
       message = exception.message;
       error = exception.name;

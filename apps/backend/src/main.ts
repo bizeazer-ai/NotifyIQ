@@ -17,12 +17,19 @@ async function bootstrap() {
     next();
   });
 
-  // Enable raw body buffer on request for webhook signature verification with a strict 2MB limit on JSON bodies
+  // Enable raw body buffer ONLY on webhook routes requiring HMAC signature verification
   app.use(
     express.json({
       limit: '2mb',
-      verify: (req: any, res, buf) => {
-        req.rawBody = buf;
+      verify: (req: any, _res, buf) => {
+        const url: string = req.originalUrl || req.url || '';
+        if (
+          url.startsWith('/api/waba/webhook') ||
+          url.startsWith('/api/whatsapp-flows/data-exchange') ||
+          url.startsWith('/api/billing/webhook')
+        ) {
+          req.rawBody = buf;
+        }
       },
     }),
   );

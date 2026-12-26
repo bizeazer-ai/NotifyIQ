@@ -1,29 +1,36 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { env } from '@notifyiq/config';
 
+interface CachedEntry {
+  value: any;
+  expiresAt: number | null;
+}
+
+const MAX_FALLBACK_KEYS = 5000;
+
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(RedisService.name);
   private client: Redis;
   private isRedisConnected = false;
-  private inMemoryCache = new Map<string, any>();
+  private inMemoryCache = new Map<string, CachedEntry>();
+  private sweepTimer: NodeJS.Timeout | null = null;
 
   async onModuleInit() {
-    console.log('[Redis] Initializing Redis client...');
     this.client = new Redis(env.REDIS_URL, {
       lazyConnect: true, // Prevent constructor from immediately opening raw sockets
       maxRetriesPerRequest: null, // Required by BullMQ
       enableOfflineQueue: false, // Prevents queries from hanging offline
       connectTimeout: 2000,
       retryStrategy: (times) => {
-        // Limit reconnect retries when Redis is offline to prevent log spam
-        if (times > 2) return null;
-        return 500;
+        // Capped exponential backoff (500ms -> 10s) so Redis can recover after transient restarts
+        return Math.min(times * 500, 10000);
       },
     });
 
     this.client.on('connect', () => {
-      console.log('[Redis] Successfully connected to Redis server.');
+      this.logger.log('Connected to Redis server.');
       this.isRedisConnected = true;
     });
 
@@ -35,6 +42,19 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       this.isRedisConnected = false;
     });
 
+    // Periodically sweep expired fallback cache entries
+    this.sweepTimer = setInterval(() => {
+      const now = Date.now();
+      for (const [k, entry] of this.inMemoryCache.entries()) {
+        if (entry.expiresAt !== null && entry.expiresAt <= now) {
+          this.inMemoryCache.delete(k);
+        }
+      }
+    }, 30000);
+    if (typeof this.sweepTimer.unref === 'function') {
+      this.sweepTimer.unref();
+    }
+
     // Explicitly probe connection with a bounded timeout
     try {
       await Promise.race([
@@ -44,11 +64,11 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
         ),
       ]);
       this.isRedisConnected = true;
-      console.log('[Redis] Connection verified. Running in production Redis mode.');
+      this.logger.log('Redis connection verified.');
     } catch {
       this.isRedisConnected = false;
-      console.warn(
-        '[Redis] External Redis service is offline or unavailable. Operating seamlessly in fallback in-memory mode for BullMQ queues and workers.'
+      this.logger.warn(
+        'External Redis offline/unavailable. Operating in fallback in-memory mode.'
       );
     }
   }
@@ -88,14 +108,68 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
         // If Redis is disconnected, use in-memory fallback for known commands
         if (prop === 'get') {
           return async (key: string) => {
-            return service.inMemoryCache.get(key) ?? null;
+            const entry = service.inMemoryCache.get(key);
+            if (!entry) return null;
+            if (entry.expiresAt !== null && entry.expiresAt <= Date.now()) {
+              service.inMemoryCache.delete(key);
+              return null;
+            }
+            return entry.value ?? null;
           };
         }
 
         if (prop === 'set') {
-          return async (key: string, value: any) => {
-            service.inMemoryCache.set(key, value);
+          return async (key: string, value: any, ...args: any[]) => {
+            let expiresAt: number | null = null;
+            let onlyIfAbsent = false;
+            for (let i = 0; i < args.length; i++) {
+              const flag = String(args[i]).toUpperCase();
+              if (flag === 'EX' && args[i + 1] !== undefined) {
+                expiresAt = Date.now() + Number(args[i + 1]) * 1000;
+                i++;
+              } else if (flag === 'PX' && args[i + 1] !== undefined) {
+                expiresAt = Date.now() + Number(args[i + 1]);
+                i++;
+              } else if (flag === 'NX') {
+                onlyIfAbsent = true;
+              }
+            }
+            if (onlyIfAbsent) {
+              const existing = service.inMemoryCache.get(key);
+              if (existing && (existing.expiresAt === null || existing.expiresAt > Date.now())) {
+                return null;
+              }
+            }
+            if (service.inMemoryCache.size >= MAX_FALLBACK_KEYS) {
+              const oldest = service.inMemoryCache.keys().next().value;
+              if (oldest) service.inMemoryCache.delete(oldest);
+            }
+            service.inMemoryCache.set(key, { value, expiresAt });
             return 'OK';
+          };
+        }
+
+        if (prop === 'expire') {
+          return async (key: string, seconds: number) => {
+            const entry = service.inMemoryCache.get(key);
+            if (!entry) return 0;
+            entry.expiresAt = Date.now() + Number(seconds) * 1000;
+            return 1;
+          };
+        }
+
+        if (prop === 'incr') {
+          return async (key: string) => {
+            const entry = service.inMemoryCache.get(key);
+            const current = entry && (entry.expiresAt === null || entry.expiresAt > Date.now())
+              ? Number(entry.value) || 0
+              : 0;
+            const next = current + 1;
+            service.inMemoryCache.set(key, {
+              value: next,
+              expiresAt: entry?.expiresAt ?? null,
+            });
+            return next;
           };
         }
 
@@ -109,21 +183,22 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
         if (prop === 'rpush') {
           return async (key: string, ...values: any[]) => {
-            const existing = service.inMemoryCache.get(key);
+            const entry = service.inMemoryCache.get(key);
+            const existing = entry && (entry.expiresAt === null || entry.expiresAt > Date.now()) ? entry.value : undefined;
             if (existing !== undefined && !Array.isArray(existing)) {
               throw new Error('WRONGTYPE Operation against a key holding the wrong kind of value');
             }
             const list = existing ?? [];
-            // Redis stores list items as strings
             list.push(...values.map((v) => String(v)));
-            service.inMemoryCache.set(key, list);
+            service.inMemoryCache.set(key, { value: list, expiresAt: entry?.expiresAt ?? null });
             return list.length;
           };
         }
 
         if (prop === 'lrange') {
           return async (key: string, start: number, stop: number) => {
-            const existing = service.inMemoryCache.get(key);
+            const entry = service.inMemoryCache.get(key);
+            const existing = entry && (entry.expiresAt === null || entry.expiresAt > Date.now()) ? entry.value : undefined;
             if (existing === undefined) return [];
             if (!Array.isArray(existing)) {
               throw new Error('WRONGTYPE Operation against a key holding the wrong kind of value');
@@ -133,13 +208,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
             let s = Number(start);
             let e = Number(stop);
 
-            // Handle Redis negative indexing (e.g., -1 is the last element)
             if (s < 0) s = Math.max(len + s, 0);
             if (e < 0) e = len + e;
 
             if (s >= len || e < 0 || s > e) return [];
-
-            // Redis LRANGE stop index is inclusive, whereas JS Array.slice is exclusive
             return existing.slice(s, e + 1);
           };
         }
@@ -157,19 +229,19 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
               const interval = parseInt(args[5] || '1000', 10);
               const now = parseInt(args[6] || Date.now().toString(), 10);
 
-              let tokens = service.inMemoryCache.get(bucketKey) ?? limit;
-              let lastRefill = service.inMemoryCache.get(lastRefillKey) ?? now;
+              let tokens = service.inMemoryCache.get(bucketKey)?.value ?? limit;
+              let lastRefill = service.inMemoryCache.get(lastRefillKey)?.value ?? now;
 
               const elapsed = now - lastRefill;
               const tokensToAdd = Math.floor(elapsed * (limit / interval));
 
               if (tokensToAdd > 0) {
                 tokens = Math.min(limit, tokens + tokensToAdd);
-                service.inMemoryCache.set(lastRefillKey, now);
+                service.inMemoryCache.set(lastRefillKey, { value: now, expiresAt: null });
               }
 
               if (tokens > 0) {
-                service.inMemoryCache.set(bucketKey, tokens - 1);
+                service.inMemoryCache.set(bucketKey, { value: tokens - 1, expiresAt: null });
                 return 1; // Allow message
               } else {
                 return 0; // Rate limit
@@ -200,6 +272,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
     if (this.client) {
       try {
         await this.client.quit();

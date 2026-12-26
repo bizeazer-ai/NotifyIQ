@@ -1,4 +1,4 @@
-import { Injectable, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { QueueService, QueueName, UnifiedWorker } from '../queue.service.js';
@@ -44,6 +44,7 @@ interface CampaignJobData {
 
 @Injectable()
 export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(CampaignWorker.name);
   private worker: UnifiedWorker;
 
   constructor(
@@ -68,7 +69,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         const jobData = job.data as CampaignJobData;
         const executeCampaign = async () => {
         const { campaignId, workspaceId, templateName, contactIds, languageCode, templateParameters } = jobData;
-        console.log(`[CampaignWorker] Executing campaign ${campaignId} for ${contactIds.length} contacts...`);
+        this.logger.log(`Executing campaign ${campaignId} for ${contactIds.length} contacts`);
 
         if (this.subscriptionLockService) {
           await this.subscriptionLockService.assertFeatureAccess(workspaceId, PlatformFeature.BROADCASTING);
@@ -88,7 +89,6 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
             decryptedToken = process.env.META_ACCESS_TOKEN || "";
           }
         } catch (err: any) {
-          console.error(err);
           if (process.env.MOCK_SERVICES == 'true')
             decryptedToken = process.env.META_ACCESS_TOKEN || ""
           else
@@ -114,13 +114,18 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         if (this.campaignModel && campaignId && /^[0-9a-fA-F]{24}$/.test(campaignId)) {
           campaignDoc = await this.campaignModel.findById(campaignId).exec();
           if (campaignDoc?.status === 'cancelled') {
-            console.log(`[CampaignWorker] Campaign ${campaignId} was already cancelled. Aborting job.`);
+            this.logger.log(`Campaign ${campaignId} was already cancelled. Aborting job.`);
             return { campaignId, cancelled: true, successCount: 0, skipCount: 0 };
           }
         }
 
+        let cancelCheckCounter = 0;
         const isCancelledNow = async (): Promise<boolean> => {
           if (!this.campaignModel || !campaignId || !/^[0-9a-fA-F]{24}$/.test(campaignId)) {
+            return false;
+          }
+          // Check cancellation at start and every 25 contacts to avoid N+1 DB polling
+          if (cancelCheckCounter++ % 25 !== 0) {
             return false;
           }
           const query: any = this.campaignModel.findById(campaignId);
@@ -420,7 +425,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
         for (const contactId of contactIds) {
           if (await isCancelledNow()) {
             broadcastCancelledMidRun = true;
-            console.log(`[CampaignWorker] Broadcast Campaign ${campaignId} cancelled mid-batch after ${successCount} sent.`);
+            this.logger.log(`Broadcast Campaign ${campaignId} cancelled mid-batch after ${successCount} sent.`);
             break;
           }
           const contact = await findScopedContact(contactId);
@@ -620,7 +625,7 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
           });
         }
 
-        console.log(`[CampaignWorker] Campaign ${campaignId} execution complete. Sent: ${successCount}, Skipped: ${skipCount}`);
+        this.logger.log(`Campaign ${campaignId} execution complete. Sent: ${successCount}, Skipped: ${skipCount}`);
 
         const result = {
           campaignId,
@@ -667,12 +672,8 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
       },
     );
 
-    this.worker.on('completed', (job) => {
-      console.log(`[CampaignWorker] Job ${job.id} execution finished successfully`);
-    });
-
     this.worker.on('failed', (job, err) => {
-      console.error(`[CampaignWorker] Job ${job?.id} execution failed:`, err.message);
+      this.logger.error(`Job ${job?.id} execution failed: ${err.message}`);
     });
   }
 
@@ -734,8 +735,8 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
 
       if (allowed === 0) {
         attempts++;
-        // Backoff slightly before trying again
-        const sleepMs = attempts > 5 ? 50 : 12; // Sleep roughly 12.5ms (1 token generation time)
+        const baseIntervalMs = Math.ceil(intervalMs / limit);
+        const sleepMs = Math.min(250, Math.max(15, baseIntervalMs * Math.min(attempts, 4)));
         await new Promise((resolve) => setTimeout(resolve, sleepMs));
       }
     }
@@ -744,7 +745,6 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
   async onModuleDestroy() {
     if (this.worker) {
       await this.worker.close();
-      console.log('[CampaignWorker] Closed connection');
     }
   }
 }

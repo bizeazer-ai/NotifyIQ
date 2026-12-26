@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Workspace, WorkspaceDocument } from '../../../database/schemas/workspace.schema.js';
@@ -43,13 +43,41 @@ interface MessageDebounceBuffer {
  *      c. Fallback: AI auto-reply → dispatch: ai.replied / human.handover
  */
 @Injectable()
-export class InboundMessageListener {
+export class InboundMessageListener implements OnModuleDestroy {
   private readonly logger = new Logger(InboundMessageListener.name);
   private readonly debounceBuffers: Map<string, MessageDebounceBuffer> = new Map();
+  private readonly tzFormatterCache: Map<string, Intl.DateTimeFormat> = new Map();
   private readonly DEBOUNCE_MS = 4000;
   private readonly contactReplyTracker: Map<string, { count: number; resetAt: number }> = new Map();
   private readonly SPAM_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
   private readonly MAX_REPLIES_PER_WINDOW = 5;
+
+  onModuleDestroy() {
+    for (const buf of this.debounceBuffers.values()) {
+      clearTimeout(buf.timer);
+    }
+    this.debounceBuffers.clear();
+  }
+
+  private getTimePartsInTimezone(tz: string): { day: number; hour: number; minute: number } {
+    let fmt = this.tzFormatterCache.get(tz);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+      this.tzFormatterCache.set(tz, fmt);
+    }
+    const parts = fmt.formatToParts(new Date());
+    const weekdayStr = parts.find((p) => p.type === 'weekday')?.value || 'Mon';
+    const dayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? 0) % 24;
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+    return { day: dayMap[weekdayStr] ?? 1, hour, minute };
+  }
 
   constructor(
     @InjectModel(Contact.name) private readonly contactModel: Model<ContactDocument>,
@@ -83,9 +111,16 @@ export class InboundMessageListener {
     const profile = val.contacts?.[0]?.profile;
     const contactName = profile?.name || 'WhatsApp User';
 
-    for (const msg of val.messages) {
-      await this.processMessage(msg, workspace, phoneNumberId, contactName);
+    if (val.messages.length === 1) {
+      await this.processMessage(val.messages[0], workspace, phoneNumberId, contactName);
+      return;
     }
+
+    await Promise.allSettled(
+      val.messages.map((msg: any) =>
+        this.processMessage(msg, workspace, phoneNumberId, contactName),
+      ),
+    );
   }
 
   private async processMessage(
@@ -123,6 +158,7 @@ export class InboundMessageListener {
         input: { phone, workspaceId },
         output: { skipped: true, reason: 'deletion_requested_or_unavailable' },
       });
+      await this.traceService?.completeTrace(undefined, { status: 'skipped' });
       return;
     }
 
@@ -170,12 +206,12 @@ export class InboundMessageListener {
         input: { waMessageId: msg.id, phone },
         output: { duplicate: true, existingMessageId: messageRecord._id.toString() },
       });
+      await this.traceService?.completeTrace(undefined, { status: 'skipped' });
       return; // Already processed (duplicate delivery)
     }
 
     let messageBody: string | null = null;
     let mediaUrl: string | null = null;
-    console.log("MEssage TYPe : ", msg.type);
     if (msg.type === 'text') {
       messageBody = msg.text?.body || '';
     } else if (msg.type === 'interactive') {
@@ -335,10 +371,12 @@ export class InboundMessageListener {
       });
 
       try {
-        await this.messagesService.sendTextMessage(workspaceId, {
-          to: phone,
-          body: 'You have been successfully unsubscribed from automated WhatsApp messages. To resubscribe at any time, reply START.',
-        });
+        await MessagesService.runAsAutomation(() =>
+          this.messagesService.sendTextMessage(workspaceId, {
+            to: phone,
+            body: 'You have been successfully unsubscribed from automated WhatsApp messages. To resubscribe at any time, reply START.',
+          }),
+        );
       } catch (err: any) {
         this.logger.warn(`[InboundMessage] Failed to dispatch opt-out confirmation to ${phone}: ${err.message}`);
       }
@@ -350,6 +388,7 @@ export class InboundMessageListener {
         timestamp: new Date(),
       }).catch((err) => this.logger.error(`[InboundMessage] Dispatcher error: ${err.message}`));
 
+      await this.traceService?.completeTrace(undefined, { status: 'success' });
       return; // Halt all further automation
     }
 
@@ -370,10 +409,12 @@ export class InboundMessageListener {
       });
 
       try {
-        await this.messagesService.sendTextMessage(workspaceId, {
-          to: phone,
-          body: 'Welcome back! You have successfully resubscribed to WhatsApp notifications.',
-        });
+        await MessagesService.runAsAutomation(() =>
+          this.messagesService.sendTextMessage(workspaceId, {
+            to: phone,
+            body: 'Welcome back! You have successfully resubscribed to WhatsApp notifications.',
+          }),
+        );
       } catch (err: any) {
         this.logger.warn(`[InboundMessage] Failed to dispatch opt-in confirmation to ${phone}: ${err.message}`);
       }
@@ -384,6 +425,7 @@ export class InboundMessageListener {
         timestamp: new Date(),
       }).catch((err) => this.logger.error(`[InboundMessage] Dispatcher error: ${err.message}`));
 
+      await this.traceService?.completeTrace(undefined, { status: 'success' });
       return; // Finished handling opt-in command
     }
 
@@ -398,6 +440,7 @@ export class InboundMessageListener {
         input: { phone, optedOut: true },
         output: { halted: true },
       });
+      await this.traceService?.completeTrace(undefined, { status: 'skipped' });
       return;
     }
 
@@ -516,6 +559,7 @@ export class InboundMessageListener {
             input: { waMessageId: msg.id, phone },
             output: nfmResult,
           });
+          await this.traceService?.completeTrace(undefined, { status: 'success' });
           return;
         }
       } catch (err: any) {
@@ -558,6 +602,7 @@ export class InboundMessageListener {
           input: { phone, messageBody, buttonId },
           output: { interceptedByCampaign: true },
         });
+        await this.traceService?.completeTrace(undefined, { status: 'success' });
         return;
       }
     }
@@ -820,7 +865,9 @@ export class InboundMessageListener {
         }
       } else if (latestWorkspace.autoReplySettings?.enabled) {
         // ── C. AI Auto-reply fallback ──────────────────────────
-        await this.runAutoReply(latestWorkspace, latestConv, contact, combinedBody);
+        await MessagesService.runAsAutomation(() =>
+          this.runAutoReply(latestWorkspace, latestConv, contact, combinedBody),
+        );
       } else {
         await this.traceService?.recordStep(
           {
@@ -943,10 +990,8 @@ export class InboundMessageListener {
     if (operatingHours && operatingHours.enabled) {
       try {
         const tz = operatingHours.timezone || 'Asia/Kolkata';
-        const nowInTz = new Date(new Date().toLocaleString('en-US', { timeZone: tz }));
-        const currentDay = nowInTz.getDay();
-        const currentHour = nowInTz.getHours();
-        const currentMinute = nowInTz.getMinutes();
+        const { day: currentDay, hour: currentHour, minute: currentMinute } =
+          this.getTimePartsInTimezone(tz);
         const currentTimeMinutes = currentHour * 60 + currentMinute;
 
         const [rawStartH, rawStartM] = (operatingHours.startTime || '09:00').split(':').map(Number);

@@ -100,12 +100,18 @@ Return JSON format: {"sentiment": "positive"|"neutral"|"negative"|"urgent", "sco
     const existingSummary = conversation?.summary || '';
 
     try {
-      // 1. Fetch last 15 messages of conversation for chat history context
-      const recentMessages = await this.messageModel
+      // 1. Fetch last 15 messages of conversation for chat history context (lean projection)
+      const msgQuery: any = this.messageModel
         .find({ conversationId })
         .sort({ createdAt: -1 })
-        .limit(15)
-        .exec();
+        .limit(15);
+      const selectedQuery = typeof msgQuery?.select === 'function' ? msgQuery.select('direction body') : msgQuery;
+      const recentMessages =
+        typeof selectedQuery?.lean === 'function'
+          ? await selectedQuery.lean()
+          : typeof selectedQuery?.exec === 'function'
+            ? await selectedQuery.exec()
+            : await selectedQuery;
 
       const historyFormatted = recentMessages
         .reverse()

@@ -199,10 +199,16 @@ export class FlowExecutionEngine {
       }
     }
 
-    const activeFlows = await this.flowModel
-      .find({ workspaceId, active: true })
-      .sort({ priority: -1, createdAt: -1 });
-    console.log("ACTIVE_FLOWS: ", activeFlows);
+    const activeFlowsQuery: any = this.flowModel.find(
+      { workspaceId, active: true },
+      { recentExecutions: 0 },
+    );
+    const sortedQuery =
+      typeof activeFlowsQuery?.sort === 'function'
+        ? activeFlowsQuery.sort({ priority: -1, createdAt: -1 })
+        : activeFlowsQuery;
+    const activeFlows =
+      typeof sortedQuery?.lean === 'function' ? await sortedQuery.lean() : await sortedQuery;
     if (!activeFlows || activeFlows.length === 0) {
       return emptyTrace('no_active_flow', 'skipped');
     }
@@ -248,12 +254,9 @@ export class FlowExecutionEngine {
         }
       }
     }
-    console.log("MATCHED_TRIGGER_NODE: ", matchedTriggerNode);
-    console.log("TARGETFLOW: ", targetFlow);
     // 1. Pass 1: Look for explicit keyword / regex / AI-keyword match across active flows
     if (!targetFlow) {
       for (const flowItem of activeFlows) {
-        // console.log("FLOW_ITEM: ", flowItem);
         if (!flowItem.nodes || flowItem.nodes.length === 0) continue;
         const triggers = flowItem.nodes.filter((n: any) => n.type === 'trigger');
 
@@ -270,15 +273,12 @@ export class FlowExecutionEngine {
           let matchesRegex = false;
           if (typeof config.regex === 'string' && config.regex.trim().length > 0) {
             try {
-              // const re = new RegExp(config.regex.trim(), config.caseSensitiveRegex ? '' : 'i');
-              const re = new RegExp(`\\b(${config.regex.trim()})\\b`, "i");
-              console.log("REGEX: ", config.regex.trim(), "RE: ", re);
+              const re = new RegExp(`\\b(${config.regex.trim()})\\b`, 'i');
               matchesRegex = re.test(messageBody);
             } catch {
               matchesRegex = false;
             }
           }
-          console.log("MATCHED REGEX : ", matchesRegex);
           if (
             (triggerType === 'keyword' && (matchesKeywords || matchesRegex)) ||
             (triggerType !== 'whatsapp_flow_submitted' &&
@@ -295,9 +295,6 @@ export class FlowExecutionEngine {
       }
     }
 
-
-    console.log("MATCHED_TRIGGER_NODE2: ", matchedTriggerNode);
-    console.log("TARGETFLOW2: ", targetFlow);
 
     // 2. Pass 2: If no explicit keyword matched, find default catch-all active flow (exclude whatsapp_flow_submitted triggers)
     if (!targetFlow) {
@@ -318,9 +315,6 @@ export class FlowExecutionEngine {
     }
 
 
-    console.log("MATCHED_TRIGGER_NODE3: ", matchedTriggerNode);
-    console.log("TARGETFLOW3: ", targetFlow);
-
     if (!targetFlow || !matchedTriggerNode) {
       await this.traceService?.recordStep({
         stage: 'flow_engine',
@@ -334,15 +328,23 @@ export class FlowExecutionEngine {
       return emptyTrace('no_matching_trigger', 'skipped');
     }
 
+    const baseContact =
+      contact && typeof (contact as any).toObject === 'function'
+        ? (contact as any).toObject()
+        : contact;
     const effectiveContact =
       options?.recipientPhone || options?.recipientName
-        ? Object.assign(contact, {
-          phone: options.recipientPhone || (contact as any).phone,
-          name: options.recipientName || (contact as any).name,
-        })
+        ? {
+            ...(baseContact || {}),
+            _id: (contact as any)?._id,
+            phone: options.recipientPhone || (contact as any)?.phone,
+            name: options.recipientName || (contact as any)?.name,
+            save: typeof (contact as any)?.save === 'function' ? (contact as any).save.bind(contact) : undefined,
+          }
         : contact;
 
-    return this.runFlowGraph({
+    return MessagesService.runAsAutomation(() =>
+      this.runFlowGraph({
       workspaceId,
       flow: targetFlow,
       startNode: matchedTriggerNode,
@@ -354,7 +356,8 @@ export class FlowExecutionEngine {
       triggeredBy: isSimulation ? 'simulation' : 'inbound',
       initialVars: { ...resumedVars, ...(options?.initialVars || {}) },
       triggerPayload: { ...resumedVars, ...(options?.initialVars || {}) },
-    });
+      }),
+    );
   }
 
   /**
@@ -475,21 +478,23 @@ export class FlowExecutionEngine {
     };
 
     const executeById = () =>
-      this.runFlowGraph({
-        workspaceId,
-        flow,
-        startNode,
-        conversation,
-        contact,
-        messageBody: options.inputMessage || '',
-        sentiment: options.sentiment || 'neutral',
-        isSimulation,
-        triggeredBy,
-        initialVars,
-        triggerPayload: options.triggerPayload || options.variables || {},
-        targetWebhookIds: options.targetWebhookIds,
-        externalWebhookUrls: options.externalWebhookUrls,
-      });
+      MessagesService.runAsAutomation(() =>
+        this.runFlowGraph({
+          workspaceId,
+          flow,
+          startNode,
+          conversation,
+          contact,
+          messageBody: options.inputMessage || '',
+          sentiment: options.sentiment || 'neutral',
+          isSimulation,
+          triggeredBy,
+          initialVars,
+          triggerPayload: options.triggerPayload || options.variables || {},
+          targetWebhookIds: options.targetWebhookIds,
+          externalWebhookUrls: options.externalWebhookUrls,
+        }),
+      );
 
     if (!this.traceService) {
       return executeById();

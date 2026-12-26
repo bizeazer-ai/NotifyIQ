@@ -27,6 +27,36 @@ import { extractMetaJobId } from '../../webhook/webhook.controller.js';
 export class WebhookWorker implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(WebhookWorker.name);
   private worker: UnifiedWorker;
+  private readonly workspaceCache = new Map<string, { doc: WorkspaceDocument | null; expiresAt: number }>();
+  private static readonly WORKSPACE_CACHE_TTL_MS = 30_000;
+
+  private async resolveWorkspace(phoneNumberId?: string, wabaAccountId?: string): Promise<WorkspaceDocument | null> {
+    const cacheKey = `${phoneNumberId || ''}:${wabaAccountId || ''}`;
+    const cached = this.workspaceCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.doc;
+    }
+
+    let workspace: WorkspaceDocument | null = null;
+    if (phoneNumberId) {
+      const q: any = this.workspaceModel.findOne({ 'waba.phoneNumberId': phoneNumberId });
+      workspace = typeof q?.lean === 'function' ? await q.lean() : await q;
+    }
+    if (!workspace && wabaAccountId) {
+      const q: any = this.workspaceModel.findOne({ 'waba.businessAccountId': wabaAccountId });
+      workspace = typeof q?.lean === 'function' ? await q.lean() : await q;
+    }
+
+    if (this.workspaceCache.size > 1000) {
+      const oldest = this.workspaceCache.keys().next().value;
+      if (oldest) this.workspaceCache.delete(oldest);
+    }
+    this.workspaceCache.set(cacheKey, {
+      doc: workspace,
+      expiresAt: Date.now() + WebhookWorker.WORKSPACE_CACHE_TTL_MS,
+    });
+    return workspace;
+  }
 
   constructor(
     private readonly queueService: QueueService,
@@ -74,17 +104,11 @@ export class WebhookWorker implements OnModuleInit, OnModuleDestroy {
               const val = change.value;
               if (!val) continue;
 
-              // 1. Resolve workspace by phoneNumberId or entry.id (WABA ID)
+              // 1. Resolve workspace by phoneNumberId or entry.id (WABA ID) via 30s cache
               const phoneNumberId = val.metadata?.phone_number_id;
               const wabaAccountId = entry.id || val.waba_id;
 
-              let workspace: WorkspaceDocument | null = null;
-              if (phoneNumberId) {
-                workspace = await this.workspaceModel.findOne({ 'waba.phoneNumberId': phoneNumberId });
-              }
-              if (!workspace && wabaAccountId) {
-                workspace = await this.workspaceModel.findOne({ 'waba.businessAccountId': wabaAccountId });
-              }
+              const workspace = await this.resolveWorkspace(phoneNumberId, wabaAccountId);
 
               if (!workspace) {
                 this.logger.warn(`[WebhookWorker] Unknown WABA webhook event (Phone: ${phoneNumberId || 'none'}, WABA: ${wabaAccountId || 'none'})`);

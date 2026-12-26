@@ -5,8 +5,10 @@ import {
   NotFoundException,
   UnauthorizedException,
   InternalServerErrorException,
+  Logger,
   Optional,
 } from '@nestjs/common';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import crypto from 'crypto';
@@ -97,6 +99,21 @@ export interface SendInteractiveListParams {
 
 @Injectable()
 export class MessagesService {
+  private static readonly outboundActorAls = new AsyncLocalStorage<'human' | 'automation'>();
+  private static readonly templateLanguageCache = new Map<string, { lang: string; expiresAt: number }>();
+  private readonly logger = new Logger(MessagesService.name);
+
+  static runAsAutomation<T>(fn: () => Promise<T>): Promise<T> {
+    return MessagesService.outboundActorAls.run('automation', fn);
+  }
+
+  static invalidateTemplateLanguageCache(businessAccountId?: string, templateName?: string) {
+    if (!businessAccountId || !templateName) {
+      MessagesService.templateLanguageCache.clear();
+      return;
+    }
+    MessagesService.templateLanguageCache.delete(`${businessAccountId}:${templateName}`);
+  }
   constructor(
     @InjectModel(Workspace.name) private readonly workspaceModel: Model<WorkspaceDocument>,
     @InjectModel(Contact.name) private readonly contactModel: Model<ContactDocument>,
@@ -238,22 +255,30 @@ export class MessagesService {
           const phoneData = (await phoneRes.json()) as any;
           if (phoneData?.data?.[0]?.id) {
             phoneNumberId = phoneData.data[0].id;
-            console.log(
-              `[MessagesService] Auto-resolved real PhoneNumberId: ${phoneNumberId} for WABA: ${targetWabaId}`,
-            );
             if (workspace.waba) {
               workspace.waba.phoneNumberId = phoneNumberId;
               if (!workspace.waba.businessAccountId) {
                 workspace.waba.businessAccountId = targetWabaId;
               }
-              await workspace.save();
+              if (typeof this.workspaceModel?.updateOne === 'function') {
+                await this.workspaceModel
+                  .updateOne(
+                    { _id: workspace._id },
+                    {
+                      $set: {
+                        'waba.phoneNumberId': phoneNumberId,
+                        ...(targetWabaId ? { 'waba.businessAccountId': targetWabaId } : {}),
+                      },
+                    },
+                  )
+                  .catch(() => {});
+              } else if (typeof workspace.save === 'function') {
+                await workspace.save();
+              }
             }
           }
         } catch (err: any) {
-          console.warn(
-            '[MessagesService] Could not auto-resolve phone number ID from Meta API:',
-            err.message,
-          );
+          this.logger.warn(`Could not auto-resolve phone number ID from Meta API: ${err?.message || err}`);
         }
       }
 
@@ -282,8 +307,8 @@ export class MessagesService {
     if (!isDevToken && waba.accessToken) {
       try {
         decryptedToken = decrypt(waba.accessToken) || env.META_ACCESS_TOKEN;
-      } catch (err) {
-        console.warn('[MessagesService] Failed decrypting workspace WABA token, falling back to META_ACCESS_TOKEN:', err);
+      } catch (err: any) {
+        this.logger.warn(`Failed decrypting workspace WABA token, falling back to META_ACCESS_TOKEN: ${err?.message || err}`);
         decryptedToken = env.META_ACCESS_TOKEN;
       }
     }
@@ -319,6 +344,9 @@ export class MessagesService {
       phoneNumberId,
     });
 
+    const actor = MessagesService.outboundActorAls.getStore() ?? 'human';
+    const isHumanActor = actor === 'human';
+
     if (!conversation) {
       conversation = await this.conversationModel.create({
         workspaceId,
@@ -326,7 +354,7 @@ export class MessagesService {
         phoneNumberId,
         lastMessageAt: new Date(),
         sentiment: 'neutral',
-        isHumanTakeover: true,
+        isHumanTakeover: isHumanActor,
       });
     } else {
       if (!isTemplate && conversation.windowExpiresAt && new Date() > conversation.windowExpiresAt) {
@@ -335,13 +363,17 @@ export class MessagesService {
         );
       }
       conversation.lastMessageAt = new Date();
-      conversation.isHumanTakeover = true;
+      if (isHumanActor) {
+        conversation.isHumanTakeover = true;
+      }
       await conversation.save();
 
-      this.socketGateway.emitToWorkspace(workspaceId, 'conversation.ai_toggled', {
-        conversationId: conversation._id.toString(),
-        isHumanTakeover: true,
-      });
+      if (isHumanActor) {
+        this.socketGateway.emitToWorkspace(workspaceId, 'conversation.ai_toggled', {
+          conversationId: conversation._id.toString(),
+          isHumanTakeover: true,
+        });
+      }
     }
 
     const resultCtx = {
@@ -403,7 +435,6 @@ export class MessagesService {
 
         if (!isMock) {
           try {
-            console.log(`[MessagesService] Sending outbound message to Meta Cloud API for phone: ${phone} via PhoneID: ${phoneNumberId}`);
             const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
 
             const { response, data } = await this.postMetaWithTrace(
@@ -423,7 +454,7 @@ export class MessagesService {
 
             if (!response.ok || !data.messages?.[0]?.id) {
               const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
-              console.error('[MessagesService] Meta Cloud API outbound transmission failed:', data);
+              this.logger.warn(`Meta Cloud API outbound transmission failed: ${errMsg}`);
 
               const isTransient =
                 response.status === 429 ||
@@ -432,7 +463,7 @@ export class MessagesService {
                 data.error?.code === 130429;
 
               if (isTransient) {
-                console.warn('[MessagesService] Transient Meta error encountered. Scheduling background retry...');
+                this.logger.warn('Transient Meta error encountered. Scheduling background retry...');
                 const pendingMsg = await this.messageModel.create({
                   workspaceId,
                   conversationId: conversation._id.toString(),
@@ -495,12 +526,11 @@ export class MessagesService {
             if (err instanceof BadRequestException) {
               throw err;
             }
-            console.error('[MessagesService] Outbound dispatch error:', err);
+            this.logger.error(`Outbound dispatch error: ${err?.message || err}`);
             throw new BadRequestException(err instanceof Error ? err.message : 'Meta dispatch failed');
           }
         } else {
           waMessageId = `wamid.mock_outbound_${crypto.randomBytes(16).toString('hex')}`;
-          console.log(`[MessagesService] Mock Mode. Simulated message dispatch. ID: ${waMessageId}`);
           await this.traceService?.recordStep({
             stage: 'meta_api_call',
             name: 'Simulated Meta Text Send (Mock Mode)',
@@ -1103,7 +1133,6 @@ export class MessagesService {
 
         if (!isMock) {
           try {
-            console.log(`[MessagesService] Sending outbound ${dto.type} message to Meta Cloud API for phone: ${phone} via PhoneID: ${phoneNumberId}`);
             const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
 
             let mediaPayload: any = {};
@@ -1172,7 +1201,7 @@ export class MessagesService {
 
             if (!response.ok || !data.messages?.[0]?.id) {
               const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
-              console.error('[MessagesService] Meta Cloud API outbound media transmission failed:', data);
+              this.logger.warn(`Meta Cloud API outbound media transmission failed: ${errMsg}`);
               throw new BadRequestException(errMsg);
             }
 
@@ -1181,12 +1210,11 @@ export class MessagesService {
             if (err instanceof BadRequestException) {
               throw err;
             }
-            console.error('[MessagesService] Outbound media dispatch error:', err);
+            this.logger.error(`Outbound media dispatch error: ${err?.message || err}`);
             throw new BadRequestException(err instanceof Error ? err.message : 'Meta media dispatch failed');
           }
         } else {
           waMessageId = `wamid.mock_media_${crypto.randomBytes(16).toString('hex')}`;
-          console.log(`[MessagesService] Mock Mode. Simulated media dispatch. ID: ${waMessageId}`);
         }
 
         const messageRecord = await this.messageModel.create({
@@ -1237,21 +1265,34 @@ export class MessagesService {
 
         let originalLanguageCode = dto.languageCode && dto.languageCode !== 'en' ? dto.languageCode : 'en_US';
         if (!isMock && businessAccountId) {
-          try {
-            const tplLookupUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/message_templates?name=${dto.templateName}`;
-            const tplRes = await this.metaFetch(tplLookupUrl, {
-              headers: { Authorization: `Bearer ${decryptedToken}` },
-            });
-            const tplData = (await tplRes.json()) as any;
-            if (tplRes.ok && tplData.data && tplData.data.length > 0) {
-              const matchedTpl = tplData.data.find((t: any) => t.name === dto.templateName);
-              if (matchedTpl?.language) {
-                originalLanguageCode = matchedTpl.language;
-                console.log(`[MessagesService] Resolved template '${dto.templateName}' original language: '${originalLanguageCode}'`);
+          const tplCacheKey = `${businessAccountId}:${dto.templateName}`;
+          const cachedTpl = MessagesService.templateLanguageCache.get(tplCacheKey);
+          if (cachedTpl && cachedTpl.expiresAt > Date.now()) {
+            originalLanguageCode = cachedTpl.lang;
+          } else {
+            try {
+              const tplLookupUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/message_templates?name=${dto.templateName}`;
+              const tplRes = await this.metaFetch(tplLookupUrl, {
+                headers: { Authorization: `Bearer ${decryptedToken}` },
+              });
+              const tplData = (await tplRes.json()) as any;
+              if (tplRes.ok && tplData.data && tplData.data.length > 0) {
+                const matchedTpl = tplData.data.find((t: any) => t.name === dto.templateName);
+                if (matchedTpl?.language) {
+                  originalLanguageCode = matchedTpl.language;
+                  if (MessagesService.templateLanguageCache.size > 1000) {
+                    const oldest = MessagesService.templateLanguageCache.keys().next().value;
+                    if (oldest) MessagesService.templateLanguageCache.delete(oldest);
+                  }
+                  MessagesService.templateLanguageCache.set(tplCacheKey, {
+                    lang: originalLanguageCode,
+                    expiresAt: Date.now() + 10 * 60 * 1000,
+                  });
+                }
               }
+            } catch (err: any) {
+              this.logger.warn(`Unable to fetch template language details from Meta: ${err?.message || err}`);
             }
-          } catch (err: any) {
-            console.warn(`[MessagesService] Unable to fetch template language details from Meta: ${err.message}`);
           }
         }
 
@@ -1259,7 +1300,6 @@ export class MessagesService {
 
         if (!isMock) {
           try {
-            console.log(`[MessagesService] Sending template '${dto.templateName}' (${originalLanguageCode}) to ${phone}`);
             const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
 
             const templatePayload: any = {
@@ -1286,7 +1326,7 @@ export class MessagesService {
 
             if (!response.ok || !data.messages?.[0]?.id) {
               const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
-              console.error('[MessagesService] Meta Cloud API outbound template dispatch failed:', data);
+              this.logger.warn(`Meta Cloud API outbound template dispatch failed: ${errMsg}`);
               throw new BadRequestException(errMsg);
             }
 
@@ -1295,12 +1335,11 @@ export class MessagesService {
             if (err instanceof BadRequestException) {
               throw err;
             }
-            console.error('[MessagesService] Template dispatch error:', err);
+            this.logger.error(`Template dispatch error: ${err?.message || err}`);
             throw new BadRequestException(err instanceof Error ? err.message : 'Meta template dispatch failed');
           }
         } else {
           waMessageId = `wamid.mock_template_${crypto.randomBytes(16).toString('hex')}`;
-          console.log(`[MessagesService] Mock Mode. Simulated template dispatch. ID: ${waMessageId}`);
         }
 
         const messageRecord = await this.messageModel.create({
@@ -1652,7 +1691,7 @@ export class MessagesService {
     const [contacts, lastMessages] = await Promise.all([
       this.contactModel.find({ _id: { $in: contactIds } }).lean(),
       this.messageModel.aggregate([
-        { $match: { conversationId: { $in: convIds } } },
+        { $match: { workspaceId, conversationId: { $in: convIds } } },
         { $sort: { createdAt: -1 } },
         {
           $group: {

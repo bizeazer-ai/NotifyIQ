@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Query, Headers, Req, Res, HttpCode, HttpStatus, UnauthorizedException, BadRequestException, InternalServerErrorException, Optional } from '@nestjs/common';
+import { Controller, Get, Post, Query, Headers, Req, Res, HttpCode, HttpStatus, UnauthorizedException, BadRequestException, InternalServerErrorException, Optional, Logger } from '@nestjs/common';
 import type { Response } from 'express';
 import crypto from 'crypto';
 import { env } from '@notifyiq/config';
@@ -45,18 +45,9 @@ export function extractMetaJobId(body: any): string | undefined {
       const flowId = val?.flow_id || '';
       const newStatus = val?.new_status || val?.status || '';
       const evt = val?.event || '';
+      const timestamp = val?.timestamp || '';
       if (flowId) {
-        return `meta_flow_${flowId}_${newStatus}_${evt}`;
-      }
-    }
-
-    // WhatsApp Flow lifecycle status update (PUBLISHED, THROTTLED, BLOCKED, DEPRECATED)
-    if (change?.field === 'flows') {
-      const flowId = val?.flow_id || '';
-      const newStatus = val?.new_status || val?.status || '';
-      const evt = val?.event || '';
-      if (flowId) {
-        return `meta_flow_${flowId}_${newStatus}_${evt}_${Date.now()}`;
+        return `meta_flow_${flowId}_${newStatus}_${evt}_${timestamp}`;
       }
     }
 
@@ -73,6 +64,8 @@ export function extractMetaJobId(body: any): string | undefined {
 
 @Controller('api/waba/webhook')
 export class WebhookController {
+  private readonly logger = new Logger(WebhookController.name);
+
   constructor(
     private readonly queueService: QueueService,
     @Optional() private readonly traceService?: ExecutionTraceService,
@@ -85,15 +78,12 @@ export class WebhookController {
     @Query('hub.verify_token') token: string,
     @Res() res: Response,
   ) {
-    console.log('[WebhookController] Received Meta verification handshake request');
-
     const verifyToken = env.META_WEBHOOK_VERIFY_TOKEN;
 
     if (mode === 'subscribe' && token === verifyToken) {
-      console.log('[WebhookController] Webhook verified successfully');
       return res.status(HttpStatus.OK).send(challenge);
     } else {
-      console.error('[WebhookController] Webhook verification failed. Token mismatch.');
+      this.logger.warn('Webhook verification failed. Token mismatch.');
       return res.status(HttpStatus.FORBIDDEN).send('Verification token mismatch');
     }
   }
@@ -104,9 +94,8 @@ export class WebhookController {
     @Req() req: RequestWithRawBody,
     @Headers('x-hub-signature-256') signature: string,
   ) {
-    const startTime = Date.now();
-    console.log('[WebhookController] Received WABA event webhook notification');
 
+    const startTime = Date.now();
     const deterministicJobId = extractMetaJobId(req.body);
     const firstChange = req.body?.entry?.[0]?.changes?.[0];
     const firstVal = firstChange?.value;
@@ -139,7 +128,7 @@ export class WebhookController {
     const isMock = process.env.MOCK_SERVICES === 'true';
     if (!isMock) {
       if (!signature) {
-        console.error('[WebhookController] Missing signature header');
+        this.logger.warn('Missing X-Hub-Signature-256 header');
         await this.traceService?.recordStep(
           {
             stage: 'webhook_ingest',
@@ -160,7 +149,7 @@ export class WebhookController {
       }
 
       if (!req.rawBody) {
-        console.error('[WebhookController] Missing raw body buffer');
+        this.logger.warn('Missing raw body buffer');
         await this.traceService?.recordStep(
           {
             stage: 'webhook_ingest',
@@ -182,7 +171,7 @@ export class WebhookController {
 
       const isValid = verifyMetaSignature(req.rawBody, signature);
       if (!isValid) {
-        console.error('[WebhookController] Invalid webhook signature');
+        this.logger.warn('Invalid webhook signature');
         await this.traceService?.recordStep(
           {
             stage: 'webhook_ingest',
@@ -215,7 +204,6 @@ export class WebhookController {
         traceId,
       );
     } else {
-      console.log('[WebhookController] Running in mock/dev mode. Skipping webhook signature verification.');
       await this.traceService?.recordStep(
         {
           stage: 'webhook_ingest',
@@ -256,7 +244,7 @@ export class WebhookController {
         traceId,
       );
     } catch (err: any) {
-      console.error('[WebhookController] Failed to enqueue webhook job:', err);
+      this.logger.error(`Failed to enqueue webhook job: ${err?.message || err}`);
       await this.traceService?.recordStep(
         {
           stage: 'queue_enqueue',
@@ -275,9 +263,6 @@ export class WebhookController {
       });
       throw new InternalServerErrorException('Failed to enqueue webhook processing job. Meta will retry.');
     }
-
-    const duration = Date.now() - startTime;
-    console.log(`[WebhookController] Acknowledged webhook in ${duration}ms`);
 
     // Return instant 200 OK
     return { success: true };
