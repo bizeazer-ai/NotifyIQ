@@ -9,6 +9,7 @@ import { AdminInfraModule } from './infra/admin-infra.module.js';
 import { AdminComplianceModule } from './compliance/admin-compliance.module.js';
 import { AdminSecurityModule } from './security/admin-security.module.js';
 import { AdminReportsModule } from './reports/admin-reports.module.js';
+import { AdminExecutionTracesModule } from './execution-traces/admin-execution-traces.module.js';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { AdminReportsModule } from './reports/admin-reports.module.js';
     AdminComplianceModule,
     AdminSecurityModule,
     AdminReportsModule,
+    AdminExecutionTracesModule,
   ],
   exports: [
     AdminAuthModule,
@@ -34,6 +36,7 @@ import { AdminReportsModule } from './reports/admin-reports.module.js';
     AdminComplianceModule,
     AdminSecurityModule,
     AdminReportsModule,
+    AdminExecutionTracesModule,
   ],
 })
 export class AdminModule {}

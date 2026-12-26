@@ -18,6 +18,7 @@ import { SubscriptionLockService, PlatformFeature } from '../../../common/servic
 import { RedisService } from '../../../common/services/redis.service.js';
 import { CampaignFlowService } from '../../../flows/campaign-flow.service.js';
 import { WhatsappFlowsService } from '../../../whatsapp-flows/whatsapp-flows.service.js';
+import { ExecutionTraceService } from '../../../execution-traces/execution-trace.service.js';
 
 interface MessageDebounceBuffer {
   workspace: WorkspaceDocument;
@@ -68,7 +69,8 @@ export class InboundMessageListener {
     @Optional() private readonly whatsappFlowsService?: WhatsappFlowsService,
     @Optional() @InjectModel(Campaign.name) private readonly campaignModel?: Model<CampaignDocument>,
     @Optional() @InjectModel(Workspace.name) private readonly workspaceModel?: Model<WorkspaceDocument>,
-  ) {}
+    @Optional() private readonly traceService?: ExecutionTraceService,
+  ) { }
 
   /**
    * Handle the messages array from a WhatsApp webhook change value.
@@ -112,6 +114,15 @@ export class InboundMessageListener {
 
     if (!contact || contact.deletionRequestedAt) {
       this.logger.log(`[InboundMessage] Contact ${phone} requested deletion or unavailable. Skipping.`);
+      await this.traceService?.recordStep({
+        stage: 'compliance_check',
+        name: 'Contact Availability / Deletion Check',
+        component: 'InboundMessageListener',
+        status: 'skipped',
+        summary: `Contact ${phone} requested deletion or is unavailable`,
+        input: { phone, workspaceId },
+        output: { skipped: true, reason: 'deletion_requested_or_unavailable' },
+      });
       return;
     }
 
@@ -149,7 +160,18 @@ export class InboundMessageListener {
 
     // ── 3. Upsert Message (idempotent) ───────────────────────────────
     let messageRecord = await this.messageModel.findOne({ waMessageId: msg.id });
-    if (messageRecord) return; // Already processed (duplicate delivery)
+    if (messageRecord) {
+      await this.traceService?.recordStep({
+        stage: 'db_upsert',
+        name: 'Idempotency Check (Message Deduplication)',
+        component: 'InboundMessageListener',
+        status: 'skipped',
+        summary: `Duplicate waMessageId ${msg.id} already processed`,
+        input: { waMessageId: msg.id, phone },
+        output: { duplicate: true, existingMessageId: messageRecord._id.toString() },
+      });
+      return; // Already processed (duplicate delivery)
+    }
 
     let messageBody: string | null = null;
     let mediaUrl: string | null = null;
@@ -209,11 +231,55 @@ export class InboundMessageListener {
 
     messageRecord = createdMsg;
 
+    const activeTraceId = this.traceService?.getActiveTraceId();
+    await this.traceService?.updateTraceMeta(activeTraceId, {
+      workspaceId,
+      workspaceName: (workspace as any).name || null,
+      actorPhone: phone,
+      messageId: createdMsg._id.toString(),
+      waMessageId: msg.id,
+      conversationId: conversation._id.toString(),
+      title: `Inbound ${msg.type} from ${contact.name || phone}: "${(messageBody || '').slice(0, 50)}"`,
+    });
+
+    await this.traceService?.recordStep({
+      stage: 'db_upsert',
+      name: 'Upsert Contact, Conversation & Inbound Message',
+      component: 'InboundMessageListener',
+      status: 'success',
+      summary: `Saved ${msg.type} message from ${phone} (conv: ${conversation._id.toString()})`,
+      input: {
+        rawMessage: msg,
+        phone,
+        contactName,
+        phoneNumberId,
+      },
+      output: {
+        contactId: contact._id.toString(),
+        conversationId: conversation._id.toString(),
+        messageId: createdMsg._id.toString(),
+        waMessageId: msg.id,
+        parsedType: msg.type,
+        parsedBody: messageBody,
+        mediaUrl,
+      },
+    });
+
     // ── 4. Real-time socket emit ─────────────────────────────────────
-    this.socketGateway.emitToWorkspace(workspaceId, 'message.received', {
+    const socketPayload = {
       message: createdMsg,
       contact,
       conversation,
+    };
+    this.socketGateway.emitToWorkspace(workspaceId, 'message.received', socketPayload);
+    await this.traceService?.recordStep({
+      stage: 'socket_emit',
+      name: 'Emit Socket Event: message.received',
+      component: 'SocketGateway',
+      status: 'success',
+      summary: `Broadcasted message.received to workspace ${workspaceId}`,
+      input: { event: 'message.received', workspaceId, messageId: createdMsg._id.toString() },
+      output: { emitted: true },
     });
 
     // ── 5. Dispatch outbound webhook: message.inbound ────────────────
@@ -258,6 +324,16 @@ export class InboundMessageListener {
       contact.consentGiven = false;
       await contact.save();
 
+      await this.traceService?.recordStep({
+        stage: 'compliance_check',
+        name: 'DPDP / WhatsApp Opt-Out Keyword Detected',
+        component: 'InboundMessageListener',
+        status: 'warning',
+        summary: `Keyword "${cleanLowerBody}" matched; contact opted out`,
+        input: { phone, messageBody: cleanLowerBody },
+        output: { optedOut: true, consentGiven: false },
+      });
+
       try {
         await this.messagesService.sendTextMessage(workspaceId, {
           to: phone,
@@ -283,6 +359,16 @@ export class InboundMessageListener {
       contact.consentGiven = true;
       await contact.save();
 
+      await this.traceService?.recordStep({
+        stage: 'compliance_check',
+        name: 'WhatsApp Opt-In Keyword Detected',
+        component: 'InboundMessageListener',
+        status: 'success',
+        summary: `Keyword "${cleanLowerBody}" matched; consent restored`,
+        input: { phone, messageBody: cleanLowerBody },
+        output: { optedOut: false, consentGiven: true },
+      });
+
       try {
         await this.messagesService.sendTextMessage(workspaceId, {
           to: phone,
@@ -303,6 +389,15 @@ export class InboundMessageListener {
 
     if (contact.optedOut) {
       this.logger.log(`[InboundMessage] Contact ${phone} is opted out. Storing message but halting AI/flow automation.`);
+      await this.traceService?.recordStep({
+        stage: 'compliance_check',
+        name: 'Contact Opt-Out Gate',
+        component: 'InboundMessageListener',
+        status: 'skipped',
+        summary: `Contact ${phone} is opted out — halted automation`,
+        input: { phone, optedOut: true },
+        output: { halted: true },
+      });
       return;
     }
 
@@ -354,11 +449,11 @@ export class InboundMessageListener {
                 $inc: incFields,
                 ...(deliveries.length > 0
                   ? {
-                      $set: {
-                        'webhookDeliverySummary.lastEvent': 'whatsapp_flow.submitted',
-                        'webhookDeliverySummary.lastDispatchedAt': new Date(),
-                      },
-                    }
+                    $set: {
+                      'webhookDeliverySummary.lastEvent': 'whatsapp_flow.submitted',
+                      'webhookDeliverySummary.lastDispatchedAt': new Date(),
+                    },
+                  }
                   : {}),
               })
               .catch((err) =>
@@ -412,10 +507,28 @@ export class InboundMessageListener {
           this.logger.log(
             `[InboundMessage] Recorded WhatsApp Flow nfm_reply from ${phone} (flow_token=${nfmResult.flowToken}). Suppressing generic AI auto-reply.`,
           );
+          await this.traceService?.recordStep({
+            stage: 'whatsapp_flow',
+            name: 'WhatsApp Flow nfm_reply Processed',
+            component: 'WhatsappFlowsService',
+            status: 'success',
+            summary: `Recorded nfm_reply submission (flow_token=${nfmResult.flowToken || 'none'})`,
+            input: { waMessageId: msg.id, phone },
+            output: nfmResult,
+          });
           return;
         }
       } catch (err: any) {
         this.logger.error(`[InboundMessage] Error recording nfm_reply submission: ${err.message}`);
+        await this.traceService?.recordStep({
+          stage: 'whatsapp_flow',
+          name: 'WhatsApp Flow nfm_reply Processing Failed',
+          component: 'WhatsappFlowsService',
+          status: 'failed',
+          summary: err.message,
+          input: { waMessageId: msg.id, phone },
+          error: err,
+        });
       }
     }
 
@@ -436,13 +549,31 @@ export class InboundMessageListener {
       );
       if (interceptedByCampaign) {
         this.logger.log(`[InboundMessage] Inbound reply from ${phone} handled by Campaign. Suppressing generic AI auto-reply.`);
+        await this.traceService?.recordStep({
+          stage: 'campaign_flow',
+          name: 'Conversational Campaign Flow Intercepted Message',
+          component: 'CampaignFlowService',
+          status: 'success',
+          summary: `Reply from ${phone} handled by active campaign flow`,
+          input: { phone, messageBody, buttonId },
+          output: { interceptedByCampaign: true },
+        });
         return;
       }
     }
 
     // ── 8. Debounced flow / auto-reply ──────────────────────────────
     if (messageBody) {
-      this.bufferAndExecute(workspace, conversation, contact, messageBody);
+      await this.traceService?.recordStep({
+        stage: 'debounce_wait',
+        name: `Schedule Debounce Buffer (${this.DEBOUNCE_MS}ms)`,
+        component: 'InboundMessageListener',
+        status: 'success',
+        summary: `Buffered message for ${this.DEBOUNCE_MS}ms aggregation window`,
+        input: { conversationId: conversation._id.toString(), messageBody },
+        output: { debounceMs: this.DEBOUNCE_MS },
+      });
+      this.bufferAndExecute(workspace, conversation, contact, messageBody, activeTraceId);
     }
   }
 
@@ -456,6 +587,7 @@ export class InboundMessageListener {
     conversation: ConversationDocument,
     contact: ContactDocument,
     messageBody: string,
+    traceId?: string,
   ): Promise<void> {
     const convId = conversation._id.toString();
 
@@ -466,6 +598,7 @@ export class InboundMessageListener {
         const versionKey = `debounce:ver:${convId}`;
         const version = `${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
+        this.logger.debug("[REDISSERVICE-ACTiVE]: ", listKey, version, versionKey);
         await redis.rpush(listKey, messageBody);
         await redis.expire(listKey, 60);
         await redis.set(versionKey, version, 'EX', 30);
@@ -473,6 +606,7 @@ export class InboundMessageListener {
         setTimeout(async () => {
           try {
             const currentVersion = await redis.get(versionKey);
+            this.logger.log("CURRENT VERSION: ", currentVersion, " | VERSION: ", version);
             if (currentVersion !== version) {
               return; // Newer message arrived within debounce window on this or peer pod
             }
@@ -481,9 +615,18 @@ export class InboundMessageListener {
             await redis.del(listKey);
             await redis.del(versionKey);
 
+            this.logger.log("MESSAGES: ", messages);
+
             if (!messages || messages.length === 0) return;
             const combinedBody = messages.join('\n');
-            await this.executeDebouncedActions(workspace, conversation, contact, combinedBody);
+            if (traceId && this.traceService) {
+              this.logger.warn("INSIDE TRACE SERVICE IN REDIS")
+              await this.traceService.runWithTrace(traceId, () =>
+                this.executeDebouncedActions(workspace, conversation, contact, combinedBody, traceId),
+              );
+            } else {
+              await this.executeDebouncedActions(workspace, conversation, contact, combinedBody);
+            }
           } catch (err: any) {
             this.logger.error(`[InboundMessage] Distributed Redis debounce execution error for ${convId}: ${err.message}`);
           }
@@ -505,18 +648,25 @@ export class InboundMessageListener {
         conversation,
         contact,
         messages: [messageBody],
-        timer: setTimeout(() => {}, 0),
+        timer: setTimeout(() => { }, 0),
       };
       this.debounceBuffers.set(convId, buffer);
     }
 
     buffer.timer = setTimeout(async () => {
       const current = this.debounceBuffers.get(convId);
+      this.logger.log("current: ", current);
       this.debounceBuffers.delete(convId);
       if (!current || current.messages.length === 0) return;
 
       const combinedBody = current.messages.join('\n');
-      await this.executeDebouncedActions(workspace, conversation, contact, combinedBody);
+      if (traceId && this.traceService) {
+        await this.traceService.runWithTrace(traceId, () =>
+          this.executeDebouncedActions(workspace, conversation, contact, combinedBody, traceId),
+        );
+      } else {
+        await this.executeDebouncedActions(workspace, conversation, contact, combinedBody);
+      }
     }, this.DEBOUNCE_MS);
   }
 
@@ -525,12 +675,27 @@ export class InboundMessageListener {
     conversation: ConversationDocument,
     contact: ContactDocument,
     combinedBody: string,
+    traceId?: string,
   ): Promise<void> {
     const convId = conversation._id.toString();
     const workspaceId = workspace._id.toString();
     this.logger.log(`[InboundMessage] Debounce fired for ${convId}: "${combinedBody.substring(0, 80)}"`);
 
+    const activeTraceId = traceId || this.traceService?.getActiveTraceId();
+
     try {
+      await this.traceService?.recordStep(
+        {
+          stage: 'debounce_fired',
+          name: 'Debounce Window Completed & Aggregated Text',
+          component: 'InboundMessageListener',
+          status: 'success',
+          summary: `Aggregated message text (${combinedBody.length} chars)`,
+          input: { conversationId: convId, workspaceId },
+          output: { combinedBody },
+        },
+        activeTraceId,
+      );
       // Re-fetch latest conversation & workspace to pick up mid-debounce toggles (e.g. isHumanTakeover, autoReplySettings)
       const latestConv =
         typeof (this.conversationModel as any).findById === 'function'
@@ -544,12 +709,26 @@ export class InboundMessageListener {
       // ── A. Sentiment Analysis & Unified Token Consolidation ────────
       let sentiment: string = latestConv.sentiment || 'neutral';
       if (latestWorkspace.aiSettings?.sentimentAnalysisEnabled !== false) {
+        const sentStart = Date.now();
         sentiment = await this.sentimentService.analyzeConversationSentiment(
           workspaceId,
           convId,
           combinedBody,
         );
         this.logger.log(`[InboundMessage] Sentiment for ${convId}: ${sentiment}`);
+        await this.traceService?.recordStep(
+          {
+            stage: 'sentiment_ai',
+            name: 'Analyze Conversation Sentiment',
+            component: 'SentimentService',
+            status: 'success',
+            durationMs: Date.now() - sentStart,
+            summary: `Detected sentiment: ${sentiment}`,
+            input: { workspaceId, conversationId: convId, text: combinedBody },
+            output: { sentiment },
+          },
+          activeTraceId,
+        );
 
         // Dispatch: sentiment.analyzed
         this.dispatcher.dispatchEvent(workspaceId, 'sentiment.analyzed', {
@@ -566,6 +745,19 @@ export class InboundMessageListener {
 
       if (!canAutoReply) {
         this.logger.log(`[InboundMessage] Free workspace ${workspaceId}: automatic flows and auto-replies locked.`);
+        await this.traceService?.recordStep(
+          {
+            stage: 'subscription_gate',
+            name: 'Check Auto-Reply & Flow Plan Access',
+            component: 'SubscriptionLockService',
+            status: 'skipped',
+            summary: 'AUTO_REPLY feature locked for current plan',
+            input: { workspaceId, feature: PlatformFeature.AUTO_REPLY },
+            output: { allowed: false },
+          },
+          activeTraceId,
+        );
+        await this.traceService?.completeTrace(activeTraceId, { status: 'success' });
         return;
       }
 
@@ -577,7 +769,7 @@ export class InboundMessageListener {
         combinedBody,
         sentiment,
       );
-
+      console.log("FLOW_RESULT: ", flowResult);
       if (flowResult.executed) {
         this.logger.log(`[InboundMessage] Flow "${flowResult.flowName}" executed. Actions: ${flowResult.actionsTaken?.join(', ')}`);
 
@@ -599,12 +791,12 @@ export class InboundMessageListener {
         };
         const dispatchPromise =
           (Array.isArray(flowTargetIds) && flowTargetIds.length > 0) ||
-          (Array.isArray(flowExtUrls) && flowExtUrls.length > 0)
+            (Array.isArray(flowExtUrls) && flowExtUrls.length > 0)
             ? (this.dispatcher as any).dispatchEvent(workspaceId, 'flow.executed', flowEventPayload, {
-                targetWebhookIds: flowTargetIds,
-                externalWebhookUrls: flowExtUrls,
-                includeSubscribed: true,
-              })
+              targetWebhookIds: flowTargetIds,
+              externalWebhookUrls: flowExtUrls,
+              includeSubscribed: true,
+            })
             : this.dispatcher.dispatchEvent(workspaceId, 'flow.executed', flowEventPayload);
         dispatchPromise.catch((err: any) =>
           this.logger.error(`[InboundMessage] Dispatcher (flow) error: ${err.message}`),
@@ -615,7 +807,7 @@ export class InboundMessageListener {
         if (hadHumanHandoff) {
           latestConv.needsHumanIntervention = true;
           if (typeof latestConv.save === 'function') {
-            await Promise.resolve(latestConv.save()).catch(() => {});
+            await Promise.resolve(latestConv.save()).catch(() => { });
           }
           this.dispatcher.dispatchEvent(workspaceId, 'human.handover', {
             reason: 'flow_escalation',
@@ -629,9 +821,38 @@ export class InboundMessageListener {
       } else if (latestWorkspace.autoReplySettings?.enabled) {
         // ── C. AI Auto-reply fallback ──────────────────────────
         await this.runAutoReply(latestWorkspace, latestConv, contact, combinedBody);
+      } else {
+        await this.traceService?.recordStep(
+          {
+            stage: 'ai_rag',
+            name: 'AI Auto-Reply Fallback Check',
+            component: 'InboundMessageListener',
+            status: 'skipped',
+            summary: 'No matching flow executed and AI Auto-Reply is disabled',
+            input: { flowExecuted: false, autoReplyEnabled: false },
+            output: { action: 'none' },
+          },
+          activeTraceId,
+        );
       }
+      await this.traceService?.completeTrace(activeTraceId, { status: 'success' });
     } catch (err: any) {
       this.logger.error(`[InboundMessage] Debounce execution error for ${convId}: ${err.message}`);
+      await this.traceService?.recordStep(
+        {
+          stage: 'debounce_error',
+          name: 'Debounced Automation Execution Failed',
+          component: 'InboundMessageListener',
+          status: 'failed',
+          summary: err.message,
+          error: err,
+        },
+        activeTraceId,
+      );
+      await this.traceService?.completeTrace(activeTraceId, {
+        status: 'failed',
+        errorMessage: err.message,
+      });
     }
   }
 
@@ -648,6 +869,15 @@ export class InboundMessageListener {
 
     if ((conversation as any).isHumanTakeover) {
       this.logger.log(`[InboundMessage] Human takeover active for ${conversation._id}. Skipping auto-reply.`);
+      await this.traceService?.recordStep({
+        stage: 'ai_rag',
+        name: 'AI Auto-Reply Gate (Human Takeover)',
+        component: 'InboundMessageListener',
+        status: 'skipped',
+        summary: 'Skipped because human agent takeover is active',
+        input: { conversationId: conversation._id.toString(), isHumanTakeover: true },
+        output: { skipped: true },
+      });
       return;
     }
 
@@ -748,12 +978,26 @@ export class InboundMessageListener {
       }
     }
 
+    const ragStart = Date.now();
     const ragResult = await this.ragService.queryKnowledgeBase(
       workspaceId,
       userQuery,
       conversation._id.toString(),
     );
     const threshold = settings.confidenceThreshold ?? 0.70;
+
+    await this.traceService?.recordStep({
+      stage: 'ai_rag',
+      name: 'Query Knowledge Base (RAG)',
+      component: 'RagService',
+      status: 'success',
+      durationMs: Date.now() - ragStart,
+      summary: ragResult.answer
+        ? `Confidence ${ragResult.confidenceScore ?? 'N/A'} (threshold ${threshold})`
+        : 'No RAG answer generated',
+      input: { workspaceId, conversationId: conversation._id.toString(), query: userQuery, threshold },
+      output: ragResult,
+    });
 
     // Automatically parse & persist extracted lead attributes if detected
     if (ragResult.userDetails) {
@@ -794,7 +1038,7 @@ export class InboundMessageListener {
 
       conversation.needsHumanIntervention = true;
       if (typeof conversation.save === 'function') {
-        await Promise.resolve(conversation.save()).catch(() => {});
+        await Promise.resolve(conversation.save()).catch(() => { });
       }
 
       this.socketGateway.emitToWorkspace(workspaceId, 'escalation.alert', {

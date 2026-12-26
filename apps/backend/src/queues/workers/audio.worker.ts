@@ -8,6 +8,7 @@ import { AiUsageService } from '../../ai/ai-usage.service.js';
 import { Message, MessageDocument } from '../../database/schemas/message.schema.js';
 import { Workspace, WorkspaceDocument } from '../../database/schemas/workspace.schema.js';
 import { decrypt } from '../../lib/utils/encryption.js';
+import { ExecutionTraceService } from '../../execution-traces/execution-trace.service.js';
 
 export interface TranscribeVoiceJobData {
   messageId: string;
@@ -27,6 +28,7 @@ export class AudioWorker implements OnModuleInit, OnModuleDestroy {
     @InjectModel(Workspace.name) private readonly workspaceModel: Model<WorkspaceDocument>,
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
     @Optional() private readonly aiUsageService?: AiUsageService,
+    @Optional() private readonly traceService?: ExecutionTraceService,
   ) {}
 
   onModuleInit() {
@@ -92,7 +94,35 @@ export class AudioWorker implements OnModuleInit, OnModuleDestroy {
     const audioBuffer = await this.fetchAudioBuffer(workspaceId, mediaId);
 
     // 5. Execute transcription via WhisperService
+    const tStart = Date.now();
     const transcript = await this.whisperService.transcribeAudio(messageId, audioBuffer);
+    await this.traceService?.withTrace(
+      {
+        category: 'ai_operation',
+        operation: 'ai.voice_transcription',
+        title: `Voice Note Transcription (${messageId})`,
+        workspaceId,
+        messageId,
+        source: 'audio_worker',
+        requestPayload: { messageId, mediaId, audioBytes: audioBuffer.length },
+        tags: ['whisper', 'audio'],
+      },
+      async (traceId) => {
+        await this.traceService!.recordStep(
+          {
+            stage: 'ai_whisper',
+            name: 'Transcribe Audio via WhisperService',
+            component: 'AudioWorker',
+            status: 'success',
+            durationMs: Date.now() - tStart,
+            summary: `Transcribed ${audioBuffer.length} bytes (${transcript.length} chars)`,
+            input: { messageId, mediaId, audioBytes: audioBuffer.length },
+            output: { transcript },
+          },
+          traceId,
+        );
+      },
+    );
 
     // 6. Record usage metrics
     if (this.aiUsageService) {

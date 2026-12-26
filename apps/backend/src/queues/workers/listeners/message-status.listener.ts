@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { WorkspaceDocument } from '../../../database/schemas/workspace.schema.js';
@@ -6,6 +6,7 @@ import { Message, MessageDocument } from '../../../database/schemas/message.sche
 import { Contact, ContactDocument } from '../../../database/schemas/contact.schema.js';
 import { SocketGateway } from '../../../socket/socket.gateway.js';
 import { OutboundWebhookDispatcher } from '../../../outbound-webhooks/outbound-webhook.dispatcher.js';
+import { ExecutionTraceService } from '../../../execution-traces/execution-trace.service.js';
 
 /**
  * MessageStatusListener
@@ -25,6 +26,7 @@ export class MessageStatusListener {
     @InjectModel(Contact.name) private readonly contactModel: Model<ContactDocument>,
     private readonly socketGateway: SocketGateway,
     private readonly dispatcher: OutboundWebhookDispatcher,
+    @Optional() private readonly traceService?: ExecutionTraceService,
   ) {}
 
   /**
@@ -43,11 +45,49 @@ export class MessageStatusListener {
 
   private async processStatus(status: any, workspaceId: string): Promise<void> {
     const messageRecord = await this.messageModel.findOne({ waMessageId: status.id });
-    if (!messageRecord) return;
+    if (!messageRecord) {
+      await this.traceService?.recordStep({
+        stage: 'message_status',
+        name: 'Lookup Outbound Message by wamid',
+        component: 'MessageStatusListener',
+        status: 'skipped',
+        summary: `Message ${status.id} not found in DB`,
+        input: status,
+        output: { found: false },
+      });
+      return;
+    }
 
     const previousStatus = messageRecord.status;
     messageRecord.status = status.status;
     await messageRecord.save();
+
+    await this.traceService?.updateTraceMeta(undefined, {
+      actorPhone: status.recipient_id
+        ? status.recipient_id.startsWith('+')
+          ? status.recipient_id
+          : `+${status.recipient_id}`
+        : null,
+      messageId: messageRecord._id.toString(),
+      waMessageId: status.id,
+      conversationId: (messageRecord as any).conversationId?.toString?.() || null,
+      title: `Message Status: ${previousStatus} → ${status.status} (${status.id})`,
+    });
+
+    await this.traceService?.recordStep({
+      stage: 'message_status',
+      name: `Update Message Status (${previousStatus} → ${status.status})`,
+      component: 'MessageStatusListener',
+      status: status.status === 'failed' ? 'warning' : 'success',
+      summary: `Updated ${messageRecord._id.toString()} from ${previousStatus} to ${status.status}`,
+      input: status,
+      output: {
+        messageId: messageRecord._id.toString(),
+        waMessageId: status.id,
+        previousStatus,
+        newStatus: status.status,
+      },
+    });
 
     // ── 1. Real-time socket emit ─────────────────────────────────────
     this.socketGateway.emitToWorkspace(workspaceId, 'message.status_updated', {

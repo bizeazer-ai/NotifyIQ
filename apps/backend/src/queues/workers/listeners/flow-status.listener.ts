@@ -10,6 +10,7 @@ import {
 } from '../../../database/schemas/whatsapp-flow.schema.js';
 import { OutboundWebhookDispatcher } from '../../../outbound-webhooks/outbound-webhook.dispatcher.js';
 import { SocketGateway } from '../../../socket/socket.gateway.js';
+import { ExecutionTraceService } from '../../../execution-traces/execution-trace.service.js';
 
 /**
  * FlowStatusListener
@@ -25,6 +26,7 @@ export class FlowStatusListener {
     @InjectModel(WhatsappFlow.name) private readonly flowModel: Model<WhatsappFlowDocument>,
     private readonly dispatcher: OutboundWebhookDispatcher,
     @Optional() private readonly socketGateway?: SocketGateway,
+    @Optional() private readonly traceService?: ExecutionTraceService,
   ) {}
 
   async handle(change: any, workspace: WorkspaceDocument): Promise<void> {
@@ -52,6 +54,20 @@ export class FlowStatusListener {
         },
       );
     }
+
+    await this.traceService?.updateTraceMeta(undefined, {
+      flowId: metaFlowId,
+      title: `WhatsApp Flow ${metaFlowId || 'unknown'} → ${rawNewStatus || eventName}`,
+    });
+    await this.traceService?.recordStep({
+      stage: 'whatsapp_flow_status',
+      name: `Update WhatsApp Flow Lifecycle Status (${rawNewStatus || eventName})`,
+      component: 'FlowStatusListener',
+      status: rawNewStatus === 'BLOCKED' ? 'warning' : 'success',
+      summary: `Meta Flow ${metaFlowId} → ${rawNewStatus}`,
+      input: val,
+      output: { metaFlowId, event: eventName, newStatus: rawNewStatus },
+    });
 
     if (this.socketGateway) {
       this.socketGateway.emitToWorkspace(workspaceId, 'whatsapp_flow.status_changed', {

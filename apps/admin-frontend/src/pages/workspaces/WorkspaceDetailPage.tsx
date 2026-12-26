@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Building2, Users, MessageSquare, Shield, Key, Ban, ArrowLeft, CheckCircle, AlertTriangle } from 'lucide-react';
+import { Building2, Users, MessageSquare, Shield, Key, Ban, ArrowLeft, CheckCircle, AlertTriangle, GitBranch } from 'lucide-react';
 import { adminFetch } from '../../lib/api';
 
 export const WorkspaceDetailPage: React.FC = () => {
@@ -117,6 +117,24 @@ export const WorkspaceDetailPage: React.FC = () => {
 
         {/* Action Buttons */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <button
+            onClick={() => navigate(`/execution-logs?workspaceId=${encodeURIComponent(id || '')}`)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '10px 18px',
+              borderRadius: '8px',
+              backgroundColor: '#FFF',
+              color: 'var(--admin-text-primary)',
+              border: '1px solid var(--admin-card-border)',
+              fontWeight: 600,
+              fontSize: '13px',
+              cursor: 'pointer',
+            }}
+          >
+            <GitBranch size={16} color="var(--color-blue-600)" /> View Execution Flows
+          </button>
           <button
             onClick={handleImpersonate}
             style={{

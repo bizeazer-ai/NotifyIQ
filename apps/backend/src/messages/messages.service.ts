@@ -35,6 +35,7 @@ import { SocketGateway } from '../socket/socket.gateway.js';
 import { env } from '@notifyiq/config';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 import { R2StorageService } from '../storage/r2-storage.service.js';
+import { ExecutionTraceService } from '../execution-traces/execution-trace.service.js';
 
 export interface SendMessageDto {
   to: string; // Recipient phone number in E.164 format (e.g., "+919876543210")
@@ -112,7 +113,92 @@ export class MessagesService {
     @Optional() @InjectModel(WhatsappFlowDispatch.name) private readonly whatsappFlowDispatchModel?: Model<WhatsappFlowDispatchDocument>,
     @Optional() @InjectModel(WhatsappFlowSubmission.name) private readonly whatsappFlowSubmissionModel?: Model<WhatsappFlowSubmissionDocument>,
     @Optional() private readonly r2StorageService?: R2StorageService,
+    @Optional() private readonly traceService?: ExecutionTraceService,
   ) { }
+
+  private async runOutboundWithTrace(
+    workspaceId: string,
+    operation: string,
+    title: string,
+    to: string,
+    requestPayload: any,
+    fn: () => Promise<MessageDocument>,
+  ): Promise<MessageDocument> {
+    if (!this.traceService) {
+      return fn();
+    }
+    const normalizedPhone = to.startsWith('+') ? to : `+${to}`;
+    return this.traceService.withTrace(
+      {
+        category: 'outbound_message',
+        operation,
+        title,
+        workspaceId,
+        actorPhone: normalizedPhone,
+        source: 'messages_service',
+        requestPayload,
+        tags: [operation],
+      },
+      async (traceId) => {
+        const msg = await fn();
+        await this.traceService!.updateTraceMeta(traceId, {
+          messageId: msg?._id?.toString?.() || null,
+          waMessageId: (msg as any)?.waMessageId || null,
+          conversationId: (msg as any)?.conversationId?.toString?.() || null,
+        });
+        return msg;
+      },
+    );
+  }
+
+  private async postMetaWithTrace(
+    metaUrl: string,
+    decryptedToken: string | undefined,
+    requestBody: Record<string, any>,
+    stepName: string,
+  ): Promise<{ response: Response; data: any }> {
+    const startMs = Date.now();
+    const response = await this.metaFetch(metaUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${decryptedToken || ''}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(requestBody),
+    });
+    const data = (await response.json()) as any;
+    const durationMs = Date.now() - startMs;
+    const ok = Boolean(response.ok && data?.messages?.[0]?.id);
+
+    await this.traceService?.recordStep({
+      stage: 'meta_api_call',
+      name: stepName,
+      component: 'MessagesService',
+      status: ok ? 'success' : 'failed',
+      durationMs,
+      summary: ok
+        ? `HTTP ${response.status} → wamid: ${data.messages[0].id}`
+        : `HTTP ${response.status}: ${data?.error?.message || 'Meta API error'}`,
+      input: {
+        method: 'POST',
+        url: metaUrl,
+        payload: requestBody,
+      },
+      output: {
+        statusCode: response.status,
+        ok: response.ok,
+        body: data,
+      },
+      error: ok ? null : data?.error || `Meta API HTTP ${response.status}`,
+      metadata: {
+        url: metaUrl,
+        statusCode: response.status,
+        waMessageId: data?.messages?.[0]?.id || null,
+      },
+    });
+
+    return { response, data };
+  }
 
   /**
    * Internal fetch wrapper ensuring strict 10s AbortSignal timeout on all Meta Graph API calls
@@ -258,7 +344,7 @@ export class MessagesService {
       });
     }
 
-    return {
+    const resultCtx = {
       workspace,
       waba,
       decryptedToken,
@@ -269,133 +355,192 @@ export class MessagesService {
       conversation,
       isMock,
     };
+
+    await this.traceService?.updateTraceMeta(undefined, {
+      workspaceId,
+      workspaceName: (workspace as any).name || null,
+      actorPhone: phone,
+      conversationId: conversation._id.toString(),
+    });
+    await this.traceService?.recordStep({
+      stage: 'prepare_context',
+      name: 'Validate WABA, Contact Consent & 24h Window',
+      component: 'MessagesService',
+      status: 'success',
+      summary: `Resolved phoneNumberId=${phoneNumberId || 'mock'}, conv=${conversation._id.toString()}, isTemplate=${isTemplate}`,
+      input: { workspaceId, recipientPhone: phone, isTemplate },
+      output: {
+        phoneNumberId,
+        businessAccountId,
+        contactId: contact._id.toString(),
+        conversationId: conversation._id.toString(),
+        windowExpiresAt: conversation.windowExpiresAt || null,
+        isMock,
+      },
+    });
+
+    return resultCtx;
   }
 
   async sendTextMessage(workspaceId: string, dto: SendMessageDto): Promise<MessageDocument> {
-    const {
-      phoneNumberId,
-      decryptedToken,
-      phone,
-      contact,
-      conversation,
-      isMock,
-    } = await this.prepareOutboundContext(workspaceId, dto.to, false);
+    return this.runOutboundWithTrace(
+      workspaceId,
+      'message.send_text',
+      `Outbound Text to ${dto.to}`,
+      dto.to,
+      dto,
+      async () => {
+        const {
+          phoneNumberId,
+          decryptedToken,
+          phone,
+          contact,
+          conversation,
+          isMock,
+        } = await this.prepareOutboundContext(workspaceId, dto.to, false);
 
-    let waMessageId = '';
+        let waMessageId = '';
 
-    if (!isMock) {
-      try {
-        console.log(`[MessagesService] Sending outbound message to Meta Cloud API for phone: ${phone} via PhoneID: ${phoneNumberId}`);
-        const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
+        if (!isMock) {
+          try {
+            console.log(`[MessagesService] Sending outbound message to Meta Cloud API for phone: ${phone} via PhoneID: ${phoneNumberId}`);
+            const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
 
-        const response = await this.metaFetch(metaUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${decryptedToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: phone.replace('+', ''),
-            type: 'text',
-            text: {
-              body: dto.body,
-            },
-          }),
-        });
-
-        const data = await response.json() as any;
-
-        if (!response.ok || !data.messages?.[0]?.id) {
-          const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
-          console.error('[MessagesService] Meta Cloud API outbound transmission failed:', data);
-
-          const isTransient =
-            response.status === 429 ||
-            response.status >= 500 ||
-            data.error?.code === 131056 ||
-            data.error?.code === 130429;
-
-          if (isTransient) {
-            console.warn('[MessagesService] Transient Meta error encountered. Scheduling background retry...');
-            const pendingMsg = await this.messageModel.create({
-              workspaceId,
-              conversationId: conversation._id.toString(),
-              waMessageId: `wamid.retry_${crypto.randomBytes(8).toString('hex')}`,
-              direction: 'outbound',
-              type: 'text',
-              status: 'pending',
-              body: dto.body,
-            });
-
-            const errorLog = await this.errorRetryLogModel.create({
-              workspaceId,
-              messageId: pendingMsg._id.toString(),
-              payload: {
-                phoneNumberId,
-                to: phone,
+            const { response, data } = await this.postMetaWithTrace(
+              metaUrl,
+              decryptedToken,
+              {
+                messaging_product: 'whatsapp',
+                recipient_type: 'individual',
+                to: phone.replace('+', ''),
                 type: 'text',
-                body: dto.body,
+                text: {
+                  body: dto.body,
+                },
               },
-              attemptCount: 1,
-              maxAttempts: 4,
-              status: 'pending',
-              nextRetryAt: new Date(Date.now() + 60000),
-              lastError: errMsg,
-              errorTrace: data,
-            });
-
-            await this.queueService.addJob(
-              QueueName.ERROR_RETRY,
-              'retry-failed-meta-call',
-              { errorRetryLogId: errorLog._id.toString() },
-              undefined,
-              { delay: 60000 },
+              'POST Meta Graph API /messages (Text)',
             );
 
-            this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
-              message: pendingMsg,
-              contact,
-              conversation,
-            });
+            if (!response.ok || !data.messages?.[0]?.id) {
+              const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
+              console.error('[MessagesService] Meta Cloud API outbound transmission failed:', data);
 
-            return pendingMsg;
+              const isTransient =
+                response.status === 429 ||
+                response.status >= 500 ||
+                data.error?.code === 131056 ||
+                data.error?.code === 130429;
+
+              if (isTransient) {
+                console.warn('[MessagesService] Transient Meta error encountered. Scheduling background retry...');
+                const pendingMsg = await this.messageModel.create({
+                  workspaceId,
+                  conversationId: conversation._id.toString(),
+                  waMessageId: `wamid.retry_${crypto.randomBytes(8).toString('hex')}`,
+                  direction: 'outbound',
+                  type: 'text',
+                  status: 'pending',
+                  body: dto.body,
+                });
+
+                const errorLog = await this.errorRetryLogModel.create({
+                  workspaceId,
+                  messageId: pendingMsg._id.toString(),
+                  payload: {
+                    phoneNumberId,
+                    to: phone,
+                    type: 'text',
+                    body: dto.body,
+                  },
+                  attemptCount: 1,
+                  maxAttempts: 4,
+                  status: 'pending',
+                  nextRetryAt: new Date(Date.now() + 60000),
+                  lastError: errMsg,
+                  errorTrace: data,
+                });
+
+                await this.queueService.addJob(
+                  QueueName.ERROR_RETRY,
+                  'retry-failed-meta-call',
+                  { errorRetryLogId: errorLog._id.toString() },
+                  undefined,
+                  { delay: 60000 },
+                );
+
+                await this.traceService?.recordStep({
+                  stage: 'error_retry',
+                  name: 'Schedule Transient Meta Error Retry',
+                  component: 'MessagesService',
+                  status: 'warning',
+                  summary: `Queued retry job for ${errMsg}`,
+                  input: { errorRetryLogId: errorLog._id.toString(), delayMs: 60000 },
+                  output: { messageId: pendingMsg._id.toString(), status: 'pending' },
+                });
+
+                this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+                  message: pendingMsg,
+                  contact,
+                  conversation,
+                });
+
+                return pendingMsg;
+              }
+
+              throw new BadRequestException(errMsg);
+            }
+
+            waMessageId = data.messages[0].id;
+          } catch (err: any) {
+            if (err instanceof BadRequestException) {
+              throw err;
+            }
+            console.error('[MessagesService] Outbound dispatch error:', err);
+            throw new BadRequestException(err instanceof Error ? err.message : 'Meta dispatch failed');
           }
-
-          throw new BadRequestException(errMsg);
+        } else {
+          waMessageId = `wamid.mock_outbound_${crypto.randomBytes(16).toString('hex')}`;
+          console.log(`[MessagesService] Mock Mode. Simulated message dispatch. ID: ${waMessageId}`);
+          await this.traceService?.recordStep({
+            stage: 'meta_api_call',
+            name: 'Simulated Meta Text Send (Mock Mode)',
+            component: 'MessagesService',
+            status: 'skipped',
+            summary: `Mock wamid: ${waMessageId}`,
+            input: { to: phone, type: 'text', body: dto.body },
+            output: { waMessageId, mock: true },
+          });
         }
 
-        waMessageId = data.messages[0].id;
-      } catch (err: any) {
-        if (err instanceof BadRequestException) {
-          throw err;
-        }
-        console.error('[MessagesService] Outbound dispatch error:', err);
-        throw new BadRequestException(err instanceof Error ? err.message : 'Meta dispatch failed');
-      }
-    } else {
-      waMessageId = `wamid.mock_outbound_${crypto.randomBytes(16).toString('hex')}`;
-      console.log(`[MessagesService] Mock Mode. Simulated message dispatch. ID: ${waMessageId}`);
-    }
+        const messageRecord = await this.messageModel.create({
+          workspaceId,
+          conversationId: conversation._id.toString(),
+          waMessageId,
+          direction: 'outbound',
+          type: 'text',
+          status: 'sent',
+          body: dto.body,
+        });
 
-    const messageRecord = await this.messageModel.create({
-      workspaceId,
-      conversationId: conversation._id.toString(),
-      waMessageId,
-      direction: 'outbound',
-      type: 'text',
-      status: 'sent',
-      body: dto.body,
-    });
+        this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+          message: messageRecord,
+          contact,
+          conversation,
+        });
 
-    this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
-      message: messageRecord,
-      contact,
-      conversation,
-    });
+        await this.traceService?.recordStep({
+          stage: 'db_save_and_emit',
+          name: 'Persist Outbound Message & Emit Socket Event',
+          component: 'MessagesService',
+          status: 'success',
+          summary: `Saved message ${messageRecord._id.toString()} (${waMessageId})`,
+          input: { waMessageId, direction: 'outbound', type: 'text' },
+          output: { messageId: messageRecord._id.toString(), status: 'sent', socketEvent: 'message.sent' },
+        });
 
-    return messageRecord;
+        return messageRecord;
+      },
+    );
   }
 
   private safeWorkspacePrefix(workspaceId: string): string {
@@ -936,240 +1081,248 @@ export class MessagesService {
   }
 
   async sendMediaMessage(workspaceId: string, dto: SendMediaDto): Promise<MessageDocument> {
-    const {
-      phoneNumberId,
-      decryptedToken,
-      phone,
-      contact,
-      conversation,
-      isMock,
-    } = await this.prepareOutboundContext(workspaceId, dto.to, false);
+    return this.runOutboundWithTrace(
+      workspaceId,
+      `message.send_${dto.type}`,
+      `Outbound ${dto.type.toUpperCase()} to ${dto.to}`,
+      dto.to,
+      dto,
+      async () => {
+        const {
+          phoneNumberId,
+          decryptedToken,
+          phone,
+          contact,
+          conversation,
+          isMock,
+        } = await this.prepareOutboundContext(workspaceId, dto.to, false);
 
-    let waMessageId = '';
-    const rawKey = dto.mediaKey || this.extractKeyFromMediaUrl(dto.mediaUrl);
-    const resolvedMediaKey = rawKey ? this.assertWorkspaceScopedMediaKey(workspaceId, rawKey) : null;
+        let waMessageId = '';
+        const rawKey = dto.mediaKey || this.extractKeyFromMediaUrl(dto.mediaUrl);
+        const resolvedMediaKey = rawKey ? this.assertWorkspaceScopedMediaKey(workspaceId, rawKey) : null;
 
-    if (!isMock) {
-      try {
-        console.log(`[MessagesService] Sending outbound ${dto.type} message to Meta Cloud API for phone: ${phone} via PhoneID: ${phoneNumberId}`);
-        const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
-
-        let mediaPayload: any = {};
-
-        // 1. Extract Meta media ID from /api/messages/media/:id or direct ID
-        const metaMediaMatch = dto.mediaUrl.match(/\/api\/messages\/media\/([a-zA-Z0-9_-]+)/);
-        if (
-          metaMediaMatch &&
-          metaMediaMatch[1] &&
-          !metaMediaMatch[1].startsWith('mock_') &&
-          !metaMediaMatch[1].startsWith('r2_')
-        ) {
-          mediaPayload.id = metaMediaMatch[1];
-        } else if (/^\d+$/.test(dto.mediaUrl)) {
-          mediaPayload.id = dto.mediaUrl;
-        } else if (resolvedMediaKey && this.r2StorageService) {
-          // Upload from R2 object buffer directly to Meta /media (no local disk)
+        if (!isMock) {
           try {
-            const r2Obj = await this.r2StorageService.getObjectBuffer(resolvedMediaKey);
-            const mimeType = dto.mimeType || r2Obj.contentType || this.inferMimeTypeFromExtension(dto.filename || resolvedMediaKey);
-            const blob = new Blob([new Uint8Array(r2Obj.buffer)], { type: mimeType });
-            const form = new FormData();
-            form.append('messaging_product', 'whatsapp');
-            form.append('file', blob, dto.filename || path.basename(resolvedMediaKey));
-            form.append('type', mimeType);
+            console.log(`[MessagesService] Sending outbound ${dto.type} message to Meta Cloud API for phone: ${phone} via PhoneID: ${phoneNumberId}`);
+            const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
 
-            const uploadRes = await this.metaFetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/media`, {
-              method: 'POST',
-              headers: { Authorization: `Bearer ${decryptedToken}` },
-              body: form,
-            });
-            const uploadData = (await uploadRes.json()) as any;
-            if (uploadRes.ok && uploadData?.id) {
-              mediaPayload.id = uploadData.id;
+            let mediaPayload: any = {};
+
+            // 1. Extract Meta media ID from /api/messages/media/:id or direct ID
+            const metaMediaMatch = dto.mediaUrl.match(/\/api\/messages\/media\/([a-zA-Z0-9_-]+)/);
+            if (
+              metaMediaMatch &&
+              metaMediaMatch[1] &&
+              !metaMediaMatch[1].startsWith('mock_') &&
+              !metaMediaMatch[1].startsWith('r2_')
+            ) {
+              mediaPayload.id = metaMediaMatch[1];
+            } else if (/^\d+$/.test(dto.mediaUrl)) {
+              mediaPayload.id = dto.mediaUrl;
+            } else if (resolvedMediaKey && this.r2StorageService) {
+              // Upload from R2 object buffer directly to Meta /media (no local disk)
+              try {
+                const r2Obj = await this.r2StorageService.getObjectBuffer(resolvedMediaKey);
+                const mimeType = dto.mimeType || r2Obj.contentType || this.inferMimeTypeFromExtension(dto.filename || resolvedMediaKey);
+                const blob = new Blob([new Uint8Array(r2Obj.buffer)], { type: mimeType });
+                const form = new FormData();
+                form.append('messaging_product', 'whatsapp');
+                form.append('file', blob, dto.filename || path.basename(resolvedMediaKey));
+                form.append('type', mimeType);
+
+                const uploadRes = await this.metaFetch(`https://graph.facebook.com/v20.0/${phoneNumberId}/media`, {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${decryptedToken}` },
+                  body: form,
+                });
+                const uploadData = (await uploadRes.json()) as any;
+                if (uploadRes.ok && uploadData?.id) {
+                  mediaPayload.id = uploadData.id;
+                } else {
+                  const signed = await this.r2StorageService.getSignedDownloadUrl(resolvedMediaKey, { expiresInSeconds: 3600 });
+                  mediaPayload.link = signed.url || dto.mediaUrl;
+                }
+              } catch {
+                mediaPayload.link = dto.mediaUrl;
+              }
             } else {
-              const signed = await this.r2StorageService.getSignedDownloadUrl(resolvedMediaKey, { expiresInSeconds: 3600 });
-              mediaPayload.link = signed.url || dto.mediaUrl;
+              // Public external URL
+              mediaPayload.link = dto.mediaUrl;
             }
-          } catch {
-            mediaPayload.link = dto.mediaUrl;
+
+            if (dto.caption && ['image', 'video', 'document'].includes(dto.type)) {
+              mediaPayload.caption = dto.caption;
+            }
+            if (dto.type === 'document' && dto.filename) {
+              mediaPayload.filename = dto.filename;
+            }
+
+            const { response, data } = await this.postMetaWithTrace(
+              metaUrl,
+              decryptedToken,
+              {
+                messaging_product: 'whatsapp',
+                recipient_type: 'individual',
+                to: phone.replace('+', ''),
+                type: dto.type,
+                [dto.type]: mediaPayload,
+              },
+              `POST Meta Graph API /messages (${dto.type})`,
+            );
+
+            if (!response.ok || !data.messages?.[0]?.id) {
+              const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
+              console.error('[MessagesService] Meta Cloud API outbound media transmission failed:', data);
+              throw new BadRequestException(errMsg);
+            }
+
+            waMessageId = data.messages[0].id;
+          } catch (err: any) {
+            if (err instanceof BadRequestException) {
+              throw err;
+            }
+            console.error('[MessagesService] Outbound media dispatch error:', err);
+            throw new BadRequestException(err instanceof Error ? err.message : 'Meta media dispatch failed');
           }
         } else {
-          // Public external URL
-          mediaPayload.link = dto.mediaUrl;
+          waMessageId = `wamid.mock_media_${crypto.randomBytes(16).toString('hex')}`;
+          console.log(`[MessagesService] Mock Mode. Simulated media dispatch. ID: ${waMessageId}`);
         }
 
-        if (dto.caption && ['image', 'video', 'document'].includes(dto.type)) {
-          mediaPayload.caption = dto.caption;
-        }
-        if (dto.type === 'document' && dto.filename) {
-          mediaPayload.filename = dto.filename;
-        }
-
-        const response = await this.metaFetch(metaUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${decryptedToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: phone.replace('+', ''),
-            type: dto.type,
-            [dto.type]: mediaPayload,
-          }),
+        const messageRecord = await this.messageModel.create({
+          workspaceId,
+          conversationId: conversation._id.toString(),
+          waMessageId,
+          direction: 'outbound',
+          type: dto.type,
+          status: 'sent',
+          body: dto.caption || dto.filename || `[${dto.type.toUpperCase()}]`,
+          mediaUrl: dto.mediaUrl,
+          mediaKey: resolvedMediaKey,
+          mediaMimeType: dto.mimeType || null,
+          mediaFilename: dto.filename || null,
+          mediaStorageProvider: resolvedMediaKey
+            ? (this.r2StorageService?.isMockMode() ? 'mock' : 'r2')
+            : 'external',
         });
 
-        const data = await response.json() as any;
+        this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+          message: messageRecord,
+          contact,
+          conversation,
+        });
 
-        if (!response.ok || !data.messages?.[0]?.id) {
-          const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
-          console.error('[MessagesService] Meta Cloud API outbound media transmission failed:', data);
-          throw new BadRequestException(errMsg);
-        }
-
-        waMessageId = data.messages[0].id;
-      } catch (err: any) {
-        if (err instanceof BadRequestException) {
-          throw err;
-        }
-        console.error('[MessagesService] Outbound media dispatch error:', err);
-        throw new BadRequestException(err instanceof Error ? err.message : 'Meta media dispatch failed');
-      }
-    } else {
-      waMessageId = `wamid.mock_media_${crypto.randomBytes(16).toString('hex')}`;
-      console.log(`[MessagesService] Mock Mode. Simulated media dispatch. ID: ${waMessageId}`);
-    }
-
-    const messageRecord = await this.messageModel.create({
-      workspaceId,
-      conversationId: conversation._id.toString(),
-      waMessageId,
-      direction: 'outbound',
-      type: dto.type,
-      status: 'sent',
-      body: dto.caption || dto.filename || `[${dto.type.toUpperCase()}]`,
-      mediaUrl: dto.mediaUrl,
-      mediaKey: resolvedMediaKey,
-      mediaMimeType: dto.mimeType || null,
-      mediaFilename: dto.filename || null,
-      mediaStorageProvider: resolvedMediaKey
-        ? (this.r2StorageService?.isMockMode() ? 'mock' : 'r2')
-        : 'external',
-    });
-
-    this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
-      message: messageRecord,
-      contact,
-      conversation,
-    });
-
-    return messageRecord;
+        return messageRecord;
+      },
+    );
   }
 
   async sendTemplateMessage(workspaceId: string, dto: SendTemplateDto): Promise<MessageDocument> {
-    const {
-      phoneNumberId,
-      businessAccountId,
-      decryptedToken,
-      phone,
-      contact,
-      conversation,
-      isMock,
-    } = await this.prepareOutboundContext(workspaceId, dto.to, true);
+    return this.runOutboundWithTrace(
+      workspaceId,
+      'message.send_template',
+      `Outbound Template "${dto.templateName}" to ${dto.to}`,
+      dto.to,
+      dto,
+      async () => {
+        const {
+          phoneNumberId,
+          businessAccountId,
+          decryptedToken,
+          phone,
+          contact,
+          conversation,
+          isMock,
+        } = await this.prepareOutboundContext(workspaceId, dto.to, true);
 
-    let originalLanguageCode = dto.languageCode && dto.languageCode !== 'en' ? dto.languageCode : 'en_US';
-    if (!isMock && businessAccountId) {
-      try {
-        const tplLookupUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/message_templates?name=${dto.templateName}`;
-        const tplRes = await this.metaFetch(tplLookupUrl, {
-          headers: { Authorization: `Bearer ${decryptedToken}` },
-        });
-        const tplData = (await tplRes.json()) as any;
-        if (tplRes.ok && tplData.data && tplData.data.length > 0) {
-          const matchedTpl = tplData.data.find((t: any) => t.name === dto.templateName);
-          if (matchedTpl?.language) {
-            originalLanguageCode = matchedTpl.language;
-            console.log(`[MessagesService] Resolved template '${dto.templateName}' original language: '${originalLanguageCode}'`);
+        let originalLanguageCode = dto.languageCode && dto.languageCode !== 'en' ? dto.languageCode : 'en_US';
+        if (!isMock && businessAccountId) {
+          try {
+            const tplLookupUrl = `https://graph.facebook.com/v20.0/${businessAccountId}/message_templates?name=${dto.templateName}`;
+            const tplRes = await this.metaFetch(tplLookupUrl, {
+              headers: { Authorization: `Bearer ${decryptedToken}` },
+            });
+            const tplData = (await tplRes.json()) as any;
+            if (tplRes.ok && tplData.data && tplData.data.length > 0) {
+              const matchedTpl = tplData.data.find((t: any) => t.name === dto.templateName);
+              if (matchedTpl?.language) {
+                originalLanguageCode = matchedTpl.language;
+                console.log(`[MessagesService] Resolved template '${dto.templateName}' original language: '${originalLanguageCode}'`);
+              }
+            }
+          } catch (err: any) {
+            console.warn(`[MessagesService] Unable to fetch template language details from Meta: ${err.message}`);
           }
         }
-      } catch (err: any) {
-        console.warn(`[MessagesService] Unable to fetch template language details from Meta: ${err.message}`);
-      }
-    }
 
-    let waMessageId = '';
+        let waMessageId = '';
 
-    if (!isMock) {
-      try {
-        console.log(`[MessagesService] Sending template '${dto.templateName}' (${originalLanguageCode}) to ${phone}`);
-        const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
+        if (!isMock) {
+          try {
+            console.log(`[MessagesService] Sending template '${dto.templateName}' (${originalLanguageCode}) to ${phone}`);
+            const metaUrl = `https://graph.facebook.com/v20.0/${phoneNumberId}/messages`;
 
-        const templatePayload: any = {
-          name: dto.templateName,
-          language: {
-            code: originalLanguageCode,
-          },
-        };
-        if (dto.components && dto.components.length > 0) {
-          templatePayload.components = dto.components;
+            const templatePayload: any = {
+              name: dto.templateName,
+              language: {
+                code: originalLanguageCode,
+              },
+            };
+            if (dto.components && dto.components.length > 0) {
+              templatePayload.components = dto.components;
+            }
+            const { response, data } = await this.postMetaWithTrace(
+              metaUrl,
+              decryptedToken,
+              {
+                messaging_product: 'whatsapp',
+                recipient_type: 'individual',
+                to: phone.replace('+', ''),
+                type: 'template',
+                template: templatePayload,
+              },
+              `POST Meta Graph API /messages (Template: ${dto.templateName})`,
+            );
+
+            if (!response.ok || !data.messages?.[0]?.id) {
+              const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
+              console.error('[MessagesService] Meta Cloud API outbound template dispatch failed:', data);
+              throw new BadRequestException(errMsg);
+            }
+
+            waMessageId = data.messages[0].id;
+          } catch (err: any) {
+            if (err instanceof BadRequestException) {
+              throw err;
+            }
+            console.error('[MessagesService] Template dispatch error:', err);
+            throw new BadRequestException(err instanceof Error ? err.message : 'Meta template dispatch failed');
+          }
+        } else {
+          waMessageId = `wamid.mock_template_${crypto.randomBytes(16).toString('hex')}`;
+          console.log(`[MessagesService] Mock Mode. Simulated template dispatch. ID: ${waMessageId}`);
         }
-        console.log("DTO: ", dto);
-        console.log("TEMPLATE PAYLOAD:v ", templatePayload.components?.[0]?.parameters);
-        const response = await this.metaFetch(metaUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${decryptedToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: phone.replace('+', ''),
-            type: 'template',
-            template: templatePayload,
-          }),
+
+        const messageRecord = await this.messageModel.create({
+          workspaceId,
+          conversationId: conversation._id.toString(),
+          waMessageId,
+          direction: 'outbound',
+          type: 'template',
+          status: 'sent',
+          body: dto.renderedBody || `[Template: ${dto.templateName}]`,
+          mediaUrl: dto.mediaUrl || null,
         });
 
-        const data = await response.json() as any;
+        this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+          message: messageRecord,
+          contact,
+          conversation,
+        });
 
-        if (!response.ok || !data.messages?.[0]?.id) {
-          const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
-          console.error('[MessagesService] Meta Cloud API outbound template dispatch failed:', data);
-          throw new BadRequestException(errMsg);
-        }
-
-        waMessageId = data.messages[0].id;
-      } catch (err: any) {
-        if (err instanceof BadRequestException) {
-          throw err;
-        }
-        console.error('[MessagesService] Template dispatch error:', err);
-        throw new BadRequestException(err instanceof Error ? err.message : 'Meta template dispatch failed');
-      }
-    } else {
-      waMessageId = `wamid.mock_template_${crypto.randomBytes(16).toString('hex')}`;
-      console.log(`[MessagesService] Mock Mode. Simulated template dispatch. ID: ${waMessageId}`);
-    }
-
-    const messageRecord = await this.messageModel.create({
-      workspaceId,
-      conversationId: conversation._id.toString(),
-      waMessageId,
-      direction: 'outbound',
-      type: 'template',
-      status: 'sent',
-      body: dto.renderedBody || `[Template: ${dto.templateName}]`,
-      mediaUrl: dto.mediaUrl || null,
-    });
-
-    this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
-      message: messageRecord,
-      contact,
-      conversation,
-    });
-
-    return messageRecord;
+        return messageRecord;
+      },
+    );
   }
 
   /**
@@ -1180,109 +1333,114 @@ export class MessagesService {
     workspaceId: string,
     dto: SendInteractiveFlowParams,
   ): Promise<MessageDocument> {
-    const {
-      phoneNumberId,
-      decryptedToken,
-      phone,
-      contact,
-      conversation,
-      isMock,
-    } = await this.prepareOutboundContext(workspaceId, dto.to, false);
+    return this.runOutboundWithTrace(
+      workspaceId,
+      'message.send_interactive_flow',
+      `Outbound WhatsApp Flow to ${dto.to}`,
+      dto.to,
+      dto,
+      async () => {
+        const {
+          phoneNumberId,
+          decryptedToken,
+          phone,
+          contact,
+          conversation,
+          isMock,
+        } = await this.prepareOutboundContext(workspaceId, dto.to, false);
 
-    let waMessageId = '';
-    const ctaText = (dto.ctaText || 'Open Form').trim();
-    const flowAction = dto.flowAction || 'navigate';
+        let waMessageId = '';
+        const ctaText = (dto.ctaText || 'Open Form').trim();
+        const flowAction = dto.flowAction || 'navigate';
 
-    const parameters: Record<string, any> = {
-      flow_message_version: '3',
-      flow_token: dto.flowToken,
-      flow_id: dto.flowId,
-      flow_cta: ctaText,
-      flow_action: flowAction,
-    };
+        const parameters: Record<string, any> = {
+          flow_message_version: '3',
+          flow_token: dto.flowToken,
+          flow_id: dto.flowId,
+          flow_cta: ctaText,
+          flow_action: flowAction,
+        };
 
-    if (dto.draftMode) {
-      parameters.mode = 'draft';
-    }
+        if (dto.draftMode) {
+          parameters.mode = 'draft';
+        }
 
-    if (flowAction === 'navigate' && (dto.initialScreen || dto.initialData)) {
-      parameters.flow_action_payload = {
-        ...(dto.initialScreen ? { screen: dto.initialScreen } : {}),
-        ...(dto.initialData && Object.keys(dto.initialData).length > 0 ? { data: dto.initialData } : {}),
-      };
-    }
+        if (flowAction === 'navigate' && (dto.initialScreen || dto.initialData)) {
+          parameters.flow_action_payload = {
+            ...(dto.initialScreen ? { screen: dto.initialScreen } : {}),
+            ...(dto.initialData && Object.keys(dto.initialData).length > 0 ? { data: dto.initialData } : {}),
+          };
+        }
 
-    const interactivePayload: Record<string, any> = {
-      type: 'flow',
-      body: { text: dto.bodyText },
-      action: {
-        name: 'flow',
-        parameters,
-      },
-    };
-
-    if (dto.headerText?.trim()) {
-      interactivePayload.header = { type: 'text', text: dto.headerText.trim() };
-    }
-    if (dto.footerText?.trim()) {
-      interactivePayload.footer = { text: dto.footerText.trim() };
-    }
-
-    if (!isMock) {
-      try {
-        const version = process.env.META_API_VERSION || 'v20.0';
-        const metaUrl = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
-
-        const response = await this.metaFetch(metaUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${decryptedToken}`,
-            'Content-Type': 'application/json',
+        const interactivePayload: Record<string, any> = {
+          type: 'flow',
+          body: { text: dto.bodyText },
+          action: {
+            name: 'flow',
+            parameters,
           },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: phone.replace('+', ''),
-            type: 'interactive',
-            interactive: interactivePayload,
-          }),
+        };
+
+        if (dto.headerText?.trim()) {
+          interactivePayload.header = { type: 'text', text: dto.headerText.trim() };
+        }
+        if (dto.footerText?.trim()) {
+          interactivePayload.footer = { text: dto.footerText.trim() };
+        }
+
+        if (!isMock) {
+          try {
+            const version = process.env.META_API_VERSION || 'v20.0';
+            const metaUrl = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
+
+            const { response, data } = await this.postMetaWithTrace(
+              metaUrl,
+              decryptedToken,
+              {
+                messaging_product: 'whatsapp',
+                recipient_type: 'individual',
+                to: phone.replace('+', ''),
+                type: 'interactive',
+                interactive: interactivePayload,
+              },
+              'POST Meta Graph API /messages (Interactive Flow)',
+            );
+
+            if (!response.ok || !data.messages?.[0]?.id) {
+              const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
+              throw new BadRequestException(errMsg);
+            }
+
+            waMessageId = data.messages[0].id;
+          } catch (err: any) {
+            if (err instanceof BadRequestException) {
+              throw err;
+            }
+            throw new BadRequestException(err instanceof Error ? err.message : 'Meta interactive flow dispatch failed');
+          }
+        } else {
+          waMessageId = `wamid.mock_flow_${crypto.randomBytes(16).toString('hex')}`;
+        }
+
+        const messageRecord = await this.messageModel.create({
+          workspaceId,
+          conversationId: conversation._id.toString(),
+          waMessageId,
+          direction: 'outbound',
+          type: 'interactive',
+          status: 'sent',
+          body: `${dto.bodyText}\n[WhatsApp Flow: ${ctaText}]`,
         });
 
-        const data = (await response.json()) as any;
+        this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+          message: messageRecord,
+          contact,
+          conversation,
+        });
 
-        if (!response.ok || !data.messages?.[0]?.id) {
-          const errMsg = data.error?.message || `Meta Graph API error (Code: ${data.error?.code || response.status})`;
-          throw new BadRequestException(errMsg);
-        }
-
-        waMessageId = data.messages[0].id;
-      } catch (err: any) {
-        if (err instanceof BadRequestException) {
-          throw err;
-        }
-        throw new BadRequestException(err instanceof Error ? err.message : 'Meta interactive flow dispatch failed');
-      }
-    } else {
-      waMessageId = `wamid.mock_flow_${crypto.randomBytes(16).toString('hex')}`;
-    }
-
-    const messageRecord = await this.messageModel.create({
-      workspaceId,
-      conversationId: conversation._id.toString(),
-      waMessageId,
-      direction: 'outbound',
-      type: 'interactive',
-      status: 'sent',
-      body: `${dto.bodyText}\n[WhatsApp Flow: ${ctaText}]`,
-    });
-
-    this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
-      message: messageRecord,
-      contact,
-      conversation,
-    });
-
-    return messageRecord;
+        return messageRecord;
+      },
+    );
   }
 
   /**
@@ -1292,82 +1450,88 @@ export class MessagesService {
     workspaceId: string,
     dto: SendInteractiveButtonsParams,
   ): Promise<MessageDocument> {
-    const {
-      phoneNumberId,
-      decryptedToken,
-      phone,
-      contact,
-      conversation,
-      isMock,
-    } = await this.prepareOutboundContext(workspaceId, dto.to, false);
-
-    const normalizedButtons = (dto.buttons || []).slice(0, 3).map((b, idx) => ({
-      type: 'reply',
-      reply: {
-        id: (b.id || `btn_${idx + 1}`).slice(0, 256),
-        title: (b.title || `Option ${idx + 1}`).trim().slice(0, 20),
-      },
-    }));
-
-    const interactivePayload: Record<string, any> = {
-      type: 'button',
-      body: { text: dto.bodyText.slice(0, 1024) },
-      action: { buttons: normalizedButtons },
-    };
-    if (dto.headerText?.trim()) {
-      interactivePayload.header = { type: 'text', text: dto.headerText.trim().slice(0, 60) };
-    }
-    if (dto.footerText?.trim()) {
-      interactivePayload.footer = { text: dto.footerText.trim().slice(0, 60) };
-    }
-
-    let waMessageId = '';
-    if (!isMock) {
-      const version = process.env.META_API_VERSION || 'v20.0';
-      const metaUrl = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
-      const response = await this.metaFetch(metaUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${decryptedToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          recipient_type: 'individual',
-          to: phone.replace('+', ''),
-          type: 'interactive',
-          interactive: interactivePayload,
-        }),
-      });
-      const data = (await response.json()) as any;
-      if (!response.ok || !data.messages?.[0]?.id) {
-        throw new BadRequestException(
-          data.error?.message || `Meta interactive buttons error (${response.status})`,
-        );
-      }
-      waMessageId = data.messages[0].id;
-    } else {
-      waMessageId = `wamid.mock_btns_${crypto.randomBytes(12).toString('hex')}`;
-    }
-
-    const summaryLabels = normalizedButtons.map((b) => `[${b.reply.title}]`).join(' ');
-    const messageRecord = await this.messageModel.create({
+    return this.runOutboundWithTrace(
       workspaceId,
-      conversationId: conversation._id.toString(),
-      waMessageId,
-      direction: 'outbound',
-      type: 'interactive',
-      status: 'sent',
-      body: `${dto.bodyText}\n${summaryLabels}`,
-    });
+      'message.send_interactive_buttons',
+      `Outbound Interactive Buttons to ${dto.to}`,
+      dto.to,
+      dto,
+      async () => {
+        const {
+          phoneNumberId,
+          decryptedToken,
+          phone,
+          contact,
+          conversation,
+          isMock,
+        } = await this.prepareOutboundContext(workspaceId, dto.to, false);
 
-    this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
-      message: messageRecord,
-      contact,
-      conversation,
-    });
+        const normalizedButtons = (dto.buttons || []).slice(0, 3).map((b, idx) => ({
+          type: 'reply',
+          reply: {
+            id: (b.id || `btn_${idx + 1}`).slice(0, 256),
+            title: (b.title || `Option ${idx + 1}`).trim().slice(0, 20),
+          },
+        }));
 
-    return messageRecord;
+        const interactivePayload: Record<string, any> = {
+          type: 'button',
+          body: { text: dto.bodyText.slice(0, 1024) },
+          action: { buttons: normalizedButtons },
+        };
+        if (dto.headerText?.trim()) {
+          interactivePayload.header = { type: 'text', text: dto.headerText.trim().slice(0, 60) };
+        }
+        if (dto.footerText?.trim()) {
+          interactivePayload.footer = { text: dto.footerText.trim().slice(0, 60) };
+        }
+
+        let waMessageId = '';
+        if (!isMock) {
+          const version = process.env.META_API_VERSION || 'v20.0';
+          const metaUrl = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
+          const { response, data } = await this.postMetaWithTrace(
+            metaUrl,
+            decryptedToken,
+            {
+              messaging_product: 'whatsapp',
+              recipient_type: 'individual',
+              to: phone.replace('+', ''),
+              type: 'interactive',
+              interactive: interactivePayload,
+            },
+            'POST Meta Graph API /messages (Interactive Buttons)',
+          );
+          if (!response.ok || !data.messages?.[0]?.id) {
+            throw new BadRequestException(
+              data.error?.message || `Meta interactive buttons error (${response.status})`,
+            );
+          }
+          waMessageId = data.messages[0].id;
+        } else {
+          waMessageId = `wamid.mock_btns_${crypto.randomBytes(12).toString('hex')}`;
+        }
+
+        const summaryLabels = normalizedButtons.map((b) => `[${b.reply.title}]`).join(' ');
+        const messageRecord = await this.messageModel.create({
+          workspaceId,
+          conversationId: conversation._id.toString(),
+          waMessageId,
+          direction: 'outbound',
+          type: 'interactive',
+          status: 'sent',
+          body: `${dto.bodyText}\n${summaryLabels}`,
+        });
+
+        this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+          message: messageRecord,
+          contact,
+          conversation,
+        });
+
+        return messageRecord;
+      },
+    );
   }
 
   /**
@@ -1377,88 +1541,94 @@ export class MessagesService {
     workspaceId: string,
     dto: SendInteractiveListParams,
   ): Promise<MessageDocument> {
-    const {
-      phoneNumberId,
-      decryptedToken,
-      phone,
-      contact,
-      conversation,
-      isMock,
-    } = await this.prepareOutboundContext(workspaceId, dto.to, false);
-
-    const normalizedSections = (dto.sections || []).slice(0, 10).map((sec, sIdx) => ({
-      title: (sec.title || `Options ${sIdx + 1}`).trim().slice(0, 24),
-      rows: (sec.rows || []).slice(0, 10).map((r, rIdx) => ({
-        id: (r.id || `row_${sIdx}_${rIdx}`).slice(0, 200),
-        title: (r.title || `Item ${rIdx + 1}`).trim().slice(0, 24),
-        ...(r.description?.trim() ? { description: r.description.trim().slice(0, 72) } : {}),
-      })),
-    }));
-
-    const interactivePayload: Record<string, any> = {
-      type: 'list',
-      body: { text: dto.bodyText.slice(0, 1024) },
-      action: {
-        button: (dto.buttonText || 'View Options').trim().slice(0, 20),
-        sections: normalizedSections,
-      },
-    };
-    if (dto.headerText?.trim()) {
-      interactivePayload.header = { type: 'text', text: dto.headerText.trim().slice(0, 60) };
-    }
-    if (dto.footerText?.trim()) {
-      interactivePayload.footer = { text: dto.footerText.trim().slice(0, 60) };
-    }
-
-    let waMessageId = '';
-    if (!isMock) {
-      const version = process.env.META_API_VERSION || 'v20.0';
-      const metaUrl = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
-      const response = await this.metaFetch(metaUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${decryptedToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          recipient_type: 'individual',
-          to: phone.replace('+', ''),
-          type: 'interactive',
-          interactive: interactivePayload,
-        }),
-      });
-      const data = (await response.json()) as any;
-      if (!response.ok || !data.messages?.[0]?.id) {
-        throw new BadRequestException(
-          data.error?.message || `Meta interactive list error (${response.status})`,
-        );
-      }
-      waMessageId = data.messages[0].id;
-    } else {
-      waMessageId = `wamid.mock_list_${crypto.randomBytes(12).toString('hex')}`;
-    }
-
-    const rowSummary = normalizedSections
-      .flatMap((s) => s.rows.map((r) => `• ${r.title}`))
-      .join('\n');
-    const messageRecord = await this.messageModel.create({
+    return this.runOutboundWithTrace(
       workspaceId,
-      conversationId: conversation._id.toString(),
-      waMessageId,
-      direction: 'outbound',
-      type: 'interactive',
-      status: 'sent',
-      body: `${dto.bodyText}\n${rowSummary}`,
-    });
+      'message.send_interactive_list',
+      `Outbound Interactive List to ${dto.to}`,
+      dto.to,
+      dto,
+      async () => {
+        const {
+          phoneNumberId,
+          decryptedToken,
+          phone,
+          contact,
+          conversation,
+          isMock,
+        } = await this.prepareOutboundContext(workspaceId, dto.to, false);
 
-    this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
-      message: messageRecord,
-      contact,
-      conversation,
-    });
+        const normalizedSections = (dto.sections || []).slice(0, 10).map((sec, sIdx) => ({
+          title: (sec.title || `Options ${sIdx + 1}`).trim().slice(0, 24),
+          rows: (sec.rows || []).slice(0, 10).map((r, rIdx) => ({
+            id: (r.id || `row_${sIdx}_${rIdx}`).slice(0, 200),
+            title: (r.title || `Item ${rIdx + 1}`).trim().slice(0, 24),
+            ...(r.description?.trim() ? { description: r.description.trim().slice(0, 72) } : {}),
+          })),
+        }));
 
-    return messageRecord;
+        const interactivePayload: Record<string, any> = {
+          type: 'list',
+          body: { text: dto.bodyText.slice(0, 1024) },
+          action: {
+            button: (dto.buttonText || 'View Options').trim().slice(0, 20),
+            sections: normalizedSections,
+          },
+        };
+        if (dto.headerText?.trim()) {
+          interactivePayload.header = { type: 'text', text: dto.headerText.trim().slice(0, 60) };
+        }
+        if (dto.footerText?.trim()) {
+          interactivePayload.footer = { text: dto.footerText.trim().slice(0, 60) };
+        }
+
+        let waMessageId = '';
+        if (!isMock) {
+          const version = process.env.META_API_VERSION || 'v20.0';
+          const metaUrl = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
+          const { response, data } = await this.postMetaWithTrace(
+            metaUrl,
+            decryptedToken,
+            {
+              messaging_product: 'whatsapp',
+              recipient_type: 'individual',
+              to: phone.replace('+', ''),
+              type: 'interactive',
+              interactive: interactivePayload,
+            },
+            'POST Meta Graph API /messages (Interactive List)',
+          );
+          if (!response.ok || !data.messages?.[0]?.id) {
+            throw new BadRequestException(
+              data.error?.message || `Meta interactive list error (${response.status})`,
+            );
+          }
+          waMessageId = data.messages[0].id;
+        } else {
+          waMessageId = `wamid.mock_list_${crypto.randomBytes(12).toString('hex')}`;
+        }
+
+        const rowSummary = normalizedSections
+          .flatMap((s) => s.rows.map((r) => `• ${r.title}`))
+          .join('\n');
+        const messageRecord = await this.messageModel.create({
+          workspaceId,
+          conversationId: conversation._id.toString(),
+          waMessageId,
+          direction: 'outbound',
+          type: 'interactive',
+          status: 'sent',
+          body: `${dto.bodyText}\n${rowSummary}`,
+        });
+
+        this.socketGateway.emitToWorkspace(workspaceId, 'message.sent', {
+          message: messageRecord,
+          contact,
+          conversation,
+        });
+
+        return messageRecord;
+      },
+    );
   }
 
   async getConversations(workspaceId: string): Promise<any[]> {

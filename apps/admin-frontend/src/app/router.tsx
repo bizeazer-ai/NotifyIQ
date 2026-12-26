@@ -15,6 +15,7 @@ import { RevenueAnalyticsPage } from '../pages/billing/RevenueAnalyticsPage';
 import { AiCostDashboardPage } from '../pages/ai/AiCostDashboardPage';
 import { PromptReviewPage } from '../pages/ai/PromptReviewPage';
 import { QueueMonitorPage } from '../pages/system/QueueMonitorPage';
+import { ExecutionTracesPage } from '../pages/system/ExecutionTracesPage';
 import { InfraHealthPage } from '../pages/system/InfraHealthPage';
 import { ErasureQueuePage } from '../pages/compliance/ErasureQueuePage';
 import { AuditViewerPage } from '../pages/compliance/AuditViewerPage';
@@ -64,6 +65,7 @@ export const router = createBrowserRouter([
           { path: '/ai-ops', element: <AiCostDashboardPage /> },
           { path: '/prompt-review', element: <PromptReviewPage /> },
           { path: '/queues', element: <QueueMonitorPage /> },
+          { path: '/execution-logs', element: <ExecutionTracesPage /> },
           { path: '/infra-health', element: <InfraHealthPage /> },
           { path: '/compliance', element: <ErasureQueuePage /> },
           { path: '/erasure-queue', element: <ErasureQueuePage /> },

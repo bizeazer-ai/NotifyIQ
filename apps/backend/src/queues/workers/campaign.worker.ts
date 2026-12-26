@@ -14,6 +14,7 @@ import { SocketGateway } from '../../socket/socket.gateway.js';
 import { SubscriptionLockService, PlatformFeature } from '../../common/services/subscription-lock.service.js';
 import { CampaignFlowService } from '../../flows/campaign-flow.service.js';
 import { WhatsappFlowsService } from '../../whatsapp-flows/whatsapp-flows.service.js';
+import { ExecutionTraceService } from '../../execution-traces/execution-trace.service.js';
 import { env } from 'process';
 
 interface CampaignJobData {
@@ -57,13 +58,16 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
     @Optional() private readonly campaignFlowService?: CampaignFlowService,
     @Optional() private readonly whatsappFlowsService?: WhatsappFlowsService,
+    @Optional() private readonly traceService?: ExecutionTraceService,
   ) { }
 
   onModuleInit() {
     this.worker = this.queueService.createWorker(
       QueueName.CAMPAIGN,
       async (job: any) => {
-        const { campaignId, workspaceId, templateName, contactIds, languageCode, templateParameters } = job.data as CampaignJobData;
+        const jobData = job.data as CampaignJobData;
+        const executeCampaign = async () => {
+        const { campaignId, workspaceId, templateName, contactIds, languageCode, templateParameters } = jobData;
         console.log(`[CampaignWorker] Executing campaign ${campaignId} for ${contactIds.length} contacts...`);
 
         if (this.subscriptionLockService) {
@@ -618,11 +622,45 @@ export class CampaignWorker implements OnModuleInit, OnModuleDestroy {
 
         console.log(`[CampaignWorker] Campaign ${campaignId} execution complete. Sent: ${successCount}, Skipped: ${skipCount}`);
 
-        return {
+        const result = {
           campaignId,
           successCount,
           skipCount,
         };
+        await this.traceService?.recordStep({
+          stage: 'campaign_complete',
+          name: `Campaign Execution Summary (${jobData.campaignMode || 'broadcast'})`,
+          component: 'CampaignWorker',
+          status: skipCount > 0 && successCount === 0 ? 'failed' : skipCount > 0 ? 'warning' : 'success',
+          summary: `Sent ${successCount}, Skipped/Failed ${skipCount} (of ${contactIds.length})`,
+          input: { campaignId, campaignMode: jobData.campaignMode || 'broadcast', targetCount: contactIds.length },
+          output: result,
+        });
+
+        return result;
+        };
+
+        if (!this.traceService) {
+          return executeCampaign();
+        }
+        return this.traceService.withTrace(
+          {
+            category: 'campaign',
+            operation: `campaign.${jobData.campaignMode || 'broadcast'}`,
+            title: `Campaign "${jobData.name || jobData.templateName || jobData.campaignId}" (${jobData.contactIds?.length || 0} recipients)`,
+            workspaceId: jobData.workspaceId,
+            campaignId: jobData.campaignId,
+            source: 'campaign_worker',
+            requestPayload: {
+              campaignId: jobData.campaignId,
+              campaignMode: jobData.campaignMode,
+              templateName: jobData.templateName,
+              recipientCount: jobData.contactIds?.length || 0,
+            },
+            tags: ['campaign', jobData.campaignMode || 'broadcast'],
+          },
+          async () => executeCampaign(),
+        );
       },
       {
         concurrency: 5, // process up to 5 campaigns in parallel

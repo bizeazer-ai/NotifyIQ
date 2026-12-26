@@ -8,6 +8,8 @@ import { MessageStatusListener } from './listeners/message-status.listener.js';
 import { TemplateStatusListener } from './listeners/template-status.listener.js';
 import { AccountUpdateListener } from './listeners/account-update.listener.js';
 import { FlowStatusListener } from './listeners/flow-status.listener.js';
+import { ExecutionTraceService } from '../../execution-traces/execution-trace.service.js';
+import { extractMetaJobId } from '../../webhook/webhook.controller.js';
 
 /**
  * WebhookWorker
@@ -34,6 +36,7 @@ export class WebhookWorker implements OnModuleInit, OnModuleDestroy {
     private readonly templateStatusListener: TemplateStatusListener,
     private readonly accountUpdateListener: AccountUpdateListener,
     @Optional() private readonly flowStatusListener?: FlowStatusListener,
+    @Optional() private readonly traceService?: ExecutionTraceService,
   ) {}
 
   onModuleInit() {
@@ -43,58 +46,152 @@ export class WebhookWorker implements OnModuleInit, OnModuleDestroy {
         const payload = job.data;
         this.logger.log(`[WebhookWorker] Processing raw webhook event: ${job.id}`);
 
-        const entries = payload?.entry || [];
-        for (const entry of entries) {
-          const changes = entry.changes || [];
-          for (const change of changes) {
-            const val = change.value;
-            if (!val) continue;
+        const correlationId = job?.id || extractMetaJobId(payload) || null;
+        const firstChange = payload?.entry?.[0]?.changes?.[0];
+        const firstVal = firstChange?.value;
+        const isInbound = Array.isArray(firstVal?.messages) && firstVal.messages.length > 0;
 
-            // 1. Resolve workspace by phoneNumberId or entry.id (WABA ID)
-            const phoneNumberId = val.metadata?.phone_number_id;
-            const wabaAccountId = entry.id || val.waba_id;
+        const runWorker = async (traceId?: string) => {
+          await this.traceService?.recordStep(
+            {
+              stage: 'worker_pickup',
+              name: 'WebhookWorker Picked Up Job',
+              component: 'WebhookWorker',
+              status: 'success',
+              summary: `Processing BullMQ job ${job.id || correlationId || 'unknown'}`,
+              input: { jobId: job.id, correlationId, entriesCount: payload?.entry?.length || 0 },
+              output: { pickedUp: true },
+            },
+            traceId,
+          );
 
-            let workspace: WorkspaceDocument | null = null;
-            if (phoneNumberId) {
-              workspace = await this.workspaceModel.findOne({ 'waba.phoneNumberId': phoneNumberId });
-            }
-            if (!workspace && wabaAccountId) {
-              workspace = await this.workspaceModel.findOne({ 'waba.businessAccountId': wabaAccountId });
-            }
+          const entries = payload?.entry || [];
+          let handledCount = 0;
 
-            if (!workspace) {
-              this.logger.warn(`[WebhookWorker] Unknown WABA webhook event (Phone: ${phoneNumberId || 'none'}, WABA: ${wabaAccountId || 'none'})`);
-              continue;
-            }
+          for (const entry of entries) {
+            const changes = entry.changes || [];
+            for (const change of changes) {
+              const val = change.value;
+              if (!val) continue;
 
-            // 1. Inbound messages (text, media, interactive)
-            if (val.messages && val.messages.length > 0) {
-              await this.inboundMessageListener.handle(val, workspace);
-            }
+              // 1. Resolve workspace by phoneNumberId or entry.id (WABA ID)
+              const phoneNumberId = val.metadata?.phone_number_id;
+              const wabaAccountId = entry.id || val.waba_id;
 
-            // 2. Message status updates (sent, delivered, read, failed)
-            if (val.statuses && val.statuses.length > 0) {
-              await this.messageStatusListener.handle(val, workspace);
-            }
+              let workspace: WorkspaceDocument | null = null;
+              if (phoneNumberId) {
+                workspace = await this.workspaceModel.findOne({ 'waba.phoneNumberId': phoneNumberId });
+              }
+              if (!workspace && wabaAccountId) {
+                workspace = await this.workspaceModel.findOne({ 'waba.businessAccountId': wabaAccountId });
+              }
 
-            // 3. Message template status updates (APPROVED, REJECTED, PAUSED, etc.)
-            if (change.field === 'message_template_status_update') {
-              await this.templateStatusListener.handle(change, workspace);
-            }
+              if (!workspace) {
+                this.logger.warn(`[WebhookWorker] Unknown WABA webhook event (Phone: ${phoneNumberId || 'none'}, WABA: ${wabaAccountId || 'none'})`);
+                await this.traceService?.recordStep(
+                  {
+                    stage: 'workspace_lookup',
+                    name: 'Resolve Workspace by WABA / Phone ID',
+                    component: 'WebhookWorker',
+                    status: 'warning',
+                    summary: `No matching workspace for phoneNumberId=${phoneNumberId || 'none'}, wabaId=${wabaAccountId || 'none'}`,
+                    input: { phoneNumberId, wabaAccountId },
+                    output: { matched: false },
+                  },
+                  traceId,
+                );
+                continue;
+              }
 
-            // 4. WABA account health & quality updates
-            if (change.field === 'account_update') {
-              await this.accountUpdateListener.handle(change, workspace);
-            }
+              await this.traceService?.updateTraceMeta(traceId, {
+                workspaceId: workspace._id.toString(),
+                workspaceName: (workspace as any).name || null,
+              });
 
-            // 5. WhatsApp Flows lifecycle updates (PUBLISHED, THROTTLED, BLOCKED, DEPRECATED)
-            if (change.field === 'flows' && this.flowStatusListener) {
-              await this.flowStatusListener.handle(change, workspace);
+              await this.traceService?.recordStep(
+                {
+                  stage: 'workspace_lookup',
+                  name: 'Resolve Workspace by WABA / Phone ID',
+                  component: 'WebhookWorker',
+                  status: 'success',
+                  summary: `Matched workspace "${(workspace as any).name || workspace._id.toString()}"`,
+                  input: { phoneNumberId, wabaAccountId },
+                  output: {
+                    workspaceId: workspace._id.toString(),
+                    workspaceName: (workspace as any).name || null,
+                    field: change.field || 'messages',
+                  },
+                },
+                traceId,
+              );
+
+              // 1. Inbound messages (text, media, interactive)
+              if (val.messages && val.messages.length > 0) {
+                handledCount++;
+                await this.inboundMessageListener.handle(val, workspace);
+              }
+
+              // 2. Message status updates (sent, delivered, read, failed)
+              if (val.statuses && val.statuses.length > 0) {
+                handledCount++;
+                await this.messageStatusListener.handle(val, workspace);
+              }
+
+              // 3. Message template status updates (APPROVED, REJECTED, PAUSED, etc.)
+              if (change.field === 'message_template_status_update') {
+                handledCount++;
+                await this.templateStatusListener.handle(change, workspace);
+              }
+
+              // 4. WABA account health & quality updates
+              if (change.field === 'account_update') {
+                handledCount++;
+                await this.accountUpdateListener.handle(change, workspace);
+              }
+
+              // 5. WhatsApp Flows lifecycle updates (PUBLISHED, THROTTLED, BLOCKED, DEPRECATED)
+              if (change.field === 'flows' && this.flowStatusListener) {
+                handledCount++;
+                await this.flowStatusListener.handle(change, workspace);
+              }
             }
           }
+
+          return { success: true, handledCount };
+        };
+
+        if (!this.traceService) {
+          return runWorker();
         }
 
-        return { success: true };
+        return this.traceService.continueOrStartTrace(
+          correlationId,
+          {
+            category: isInbound ? 'inbound_message' : 'webhook_inbound',
+            operation: isInbound
+              ? 'meta.webhook.inbound_message'
+              : `meta.webhook.${firstChange?.field || 'event'}`,
+            title: isInbound ? 'Inbound WhatsApp Message' : `Meta Webhook (${firstChange?.field || 'event'})`,
+            source: 'webhook_worker',
+            requestPayload: payload,
+          },
+          async (traceId) => {
+            try {
+              const result = await runWorker(traceId);
+              await this.traceService!.completeTrace(traceId, {
+                status: 'success',
+                responsePayload: result,
+              });
+              return result;
+            } catch (err: any) {
+              await this.traceService!.completeTrace(traceId, {
+                status: 'failed',
+                errorMessage: err?.message || 'WebhookWorker failed',
+              });
+              throw err;
+            }
+          },
+        );
       },
       { concurrency: 20 },
     );

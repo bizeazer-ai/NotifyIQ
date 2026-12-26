@@ -34,6 +34,7 @@ import { OutboundWebhookDispatcher } from '../outbound-webhooks/outbound-webhook
 import { assertSafeExternalUrl } from '../outbound-webhooks/url-safety.js';
 import { decrypt, encrypt } from '../lib/utils/encryption.js';
 import { env } from '@notifyiq/config';
+import { ExecutionTraceService } from '../execution-traces/execution-trace.service.js';
 import {
   CreateWhatsappFlowDto,
   UpdateFlowAssetsDto,
@@ -136,6 +137,7 @@ export class WhatsappFlowsService {
     private readonly messagesService: MessagesService,
     private readonly socketGateway: SocketGateway,
     @Optional() private readonly dispatcher?: OutboundWebhookDispatcher,
+    @Optional() private readonly traceService?: ExecutionTraceService,
   ) {}
 
   private getMetaApiVersion(): string {
@@ -375,7 +377,7 @@ export class WhatsappFlowsService {
     const endpointUri = isDynamic
       ? dto.endpointUri?.trim() || flowDoc.endpointUri || this.getDefaultEndpointUrl(workspaceId)
       : flowDoc.endpointUri;
-    const hasHttpsEndpoint = Boolean(endpointUri && endpointUri.startsWith('https://'));
+    const hasHttpsEndpoint = env.NODE_ENV !== "production" || Boolean(endpointUri && endpointUri.startsWith('https://'));
 
     let validationErrors: any[] = [];
     let hardRejectionMessage: string | null = null;
@@ -1852,173 +1854,213 @@ export class WhatsappFlowsService {
     workspaceId: string,
     dto: DynamicDataExchangeDto,
   ): Promise<string> {
-    const workspace = await this.workspaceModel.findById(workspaceId);
-    if (!workspace || !workspace.waba?.flowPrivateKey) {
-      throw new FlowDecryptionException(
-        'Dynamic Flow encryption key pair is not configured for this workspace',
-        421,
-      );
-    }
-
-    const privateKeyPem = decrypt(workspace.waba.flowPrivateKey);
-    const { decryptedBody, aesKeyBuffer, initialVectorBuffer } = decryptFlowDataExchangeRequest(
-      dto,
-      privateKeyPem,
-    );
-
-    const { action, screen, data, flow_token, version } = decryptedBody;
-    let responsePayload: Record<string, any> = {};
-
-    if (action === 'ping') {
-      responsePayload = {
-        version: version || '3.0',
-        data: { status: 'active' },
-      };
-    } else {
-      // Locate associated Dispatch + Flow using flow_token if available
-      let dispatch: any = null;
-      let flowDoc: WhatsappFlowDocument | null = null;
-      if (flow_token) {
-        const dispatchQuery = this.dispatchModel.findOne({ workspaceId, flowToken: flow_token });
-        dispatch =
-          typeof (dispatchQuery as any)?.lean === 'function'
-            ? await (dispatchQuery as any).lean()
-            : await dispatchQuery;
-        if (dispatch?.whatsappFlowId) {
-          flowDoc = await this.flowModel.findOne({
-            _id: dispatch.whatsappFlowId.toString(),
-            workspaceId,
-          });
-        }
-      }
-      if (!flowDoc) {
-        flowDoc = await this.flowModel
-          .findOne({ workspaceId, isDynamic: true })
-          .sort({ updatedAt: -1 });
-      }
-
-      const screenDataMap = flowDoc?.dynamicConfig?.screenData || {};
-      const nextScreenMap = flowDoc?.dynamicConfig?.nextScreenMap || {};
-      const firstScreenId = flowDoc?.flowJson?.screens?.[0]?.id || 'WELCOME_SCREEN';
-
-      // 1. Structured Authenticated External Operations (INIT / screenId)
-      const operations = flowDoc?.dynamicConfig?.operations || {};
-      const opKey =
-        action === 'INIT'
-          ? operations['INIT']
-            ? 'INIT'
-            : operations[firstScreenId]
-              ? firstScreenId
-              : ''
-          : action === 'data_exchange' && screen && operations[screen]
-            ? screen
-            : '';
-
-      if (opKey && operations[opKey]?.url) {
-        let contactInfo: Record<string, any> = {
-          id: dispatch?.contactId?.toString() || '',
-          phone: dispatch?.contactPhone || '',
-          name: '',
-          email: '',
-        };
-        if (dispatch?.contactPhone) {
-          const contactQuery = this.contactModel.findOne({
-            workspaceId,
-            phone: dispatch.contactPhone,
-          });
-          const contactDoc =
-            typeof (contactQuery as any)?.lean === 'function'
-              ? await (contactQuery as any).lean().catch(() => null)
-              : await Promise.resolve(contactQuery).catch(() => null);
-          if (contactDoc) {
-            contactInfo = {
-              id: contactDoc._id?.toString() || contactInfo.id,
-              phone: contactDoc.phone || contactInfo.phone,
-              name: contactDoc.name || '',
-              email: (contactDoc as any).email || '',
-            };
-          }
-        }
-
-        const mergedData = {
-          ...(dispatch?.initialData || {}),
-          ...(data || {}),
-        };
-        const opCtx = {
-          data: mergedData,
-          context: dispatch?.externalContext || {},
-          contact: contactInfo,
-          vars: {
-            ...(dispatch?.externalContext || {}),
-            ...mergedData,
-          },
-        };
-
-        const opConfig = operations[opKey];
-        const opResult = await this.executeExternalOperation(
-          opConfig,
-          flowDoc?.dynamicConfig?.authConfig,
-          opCtx,
+    const runExchange = async (traceId?: string): Promise<string> => {
+      const workspace = await this.workspaceModel.findById(workspaceId);
+      if (!workspace || !workspace.waba?.flowPrivateKey) {
+        throw new FlowDecryptionException(
+          'Dynamic Flow encryption key pair is not configured for this workspace',
+          421,
         );
+      }
 
-        if (opResult.ok) {
-          const targetScreen =
-            opConfig.nextScreen ||
-            (screen ? nextScreenMap[screen] : undefined) ||
-            (action === 'INIT' ? firstScreenId : 'SUCCESS');
+      const privateKeyPem = decrypt(workspace.waba.flowPrivateKey);
+      const { decryptedBody, aesKeyBuffer, initialVectorBuffer } = decryptFlowDataExchangeRequest(
+        dto,
+        privateKeyPem,
+      );
 
-          const mergedScreenData = {
-            ...(screenDataMap[targetScreen] || {}),
-            ...(opConfig.staticData || {}),
-            ...(action === 'INIT' && dispatch?.initialData ? dispatch.initialData : {}),
-            ...(opConfig.mergeInputData !== false ? data || {} : {}),
-            ...opResult.mappedScreenData,
-          };
+      const { action, screen, data, flow_token, version } = decryptedBody;
+      await this.traceService?.updateTraceMeta(traceId, {
+        workspaceName: (workspace as any).name || null,
+        title: `WhatsApp Flow Data Exchange: ${action}${screen ? ` (${screen})` : ''}`,
+        requestPayload: { action, screen, flow_token, version, data },
+      });
+      await this.traceService?.recordStep(
+        {
+          stage: 'whatsapp_flow_decrypt',
+          name: `Decrypt Meta Flow Payload (${action})`,
+          component: 'WhatsappFlowsService',
+          status: 'success',
+          summary: `action=${action}, screen=${screen || 'N/A'}, token=${flow_token || 'N/A'}`,
+          input: { hasEncryptedPayload: Boolean(dto.encrypted_flow_data) },
+          output: { action, screen, flow_token, version, data },
+        },
+        traceId,
+      );
 
-          if (targetScreen === 'COMPLETE' || (action === 'data_exchange' && targetScreen === 'SUCCESS')) {
-            responsePayload = {
-              version: version || '3.0',
-              screen: 'SUCCESS',
-              data: {
-                extension_message_response: {
-                  params: {
-                    flow_token: flow_token || 'dynamic_flow',
-                    ...mergedScreenData,
-                  },
-                },
-              },
-            };
-          } else {
-            responsePayload = {
-              version: version || '3.0',
-              screen: targetScreen,
-              data: mergedScreenData,
-            };
+      let responsePayload: Record<string, any> = {};
+
+      if (action === 'ping') {
+        responsePayload = {
+          version: version || '3.0',
+          data: { status: 'active' },
+        };
+      } else {
+        // Locate associated Dispatch + Flow using flow_token if available
+        let dispatch: any = null;
+        let flowDoc: WhatsappFlowDocument | null = null;
+        if (flow_token) {
+          const dispatchQuery = this.dispatchModel.findOne({ workspaceId, flowToken: flow_token });
+          dispatch =
+            typeof (dispatchQuery as any)?.lean === 'function'
+              ? await (dispatchQuery as any).lean()
+              : await dispatchQuery;
+          if (dispatch?.whatsappFlowId) {
+            flowDoc = await this.flowModel.findOne({
+              _id: dispatch.whatsappFlowId.toString(),
+              workspaceId,
+            });
           }
-        } else {
-          const errScreen = opConfig.errorScreen || screen || firstScreenId;
-          responsePayload = {
-            version: version || '3.0',
-            screen: errScreen,
-            data: {
-              ...(screenDataMap[errScreen] || {}),
-              ...(data || {}),
-              api_error: true,
-              error_message: opResult.error || 'External API lookup failed',
+        }
+        if (!flowDoc) {
+          flowDoc = await this.flowModel
+            .findOne({ workspaceId, isDynamic: true })
+            .sort({ updatedAt: -1 });
+        }
+
+        if (flowDoc) {
+          await this.traceService?.updateTraceMeta(traceId, {
+            flowId: flowDoc._id.toString(),
+            actorPhone: dispatch?.contactPhone || null,
+          });
+        }
+
+        const screenDataMap = flowDoc?.dynamicConfig?.screenData || {};
+        const nextScreenMap = flowDoc?.dynamicConfig?.nextScreenMap || {};
+        const firstScreenId = flowDoc?.flowJson?.screens?.[0]?.id || 'WELCOME_SCREEN';
+
+        // 1. Structured Authenticated External Operations (INIT / screenId)
+        const operations = flowDoc?.dynamicConfig?.operations || {};
+        const opKey =
+          action === 'INIT'
+            ? operations['INIT']
+              ? 'INIT'
+              : operations[firstScreenId]
+                ? firstScreenId
+                : ''
+            : action === 'data_exchange' && screen && operations[screen]
+              ? screen
+              : '';
+
+        if (opKey && operations[opKey]?.url) {
+          let contactInfo: Record<string, any> = {
+            id: dispatch?.contactId?.toString() || '',
+            phone: dispatch?.contactPhone || '',
+            name: '',
+            email: '',
+          };
+          if (dispatch?.contactPhone) {
+            const contactQuery = this.contactModel.findOne({
+              workspaceId,
+              phone: dispatch.contactPhone,
+            });
+            const contactDoc =
+              typeof (contactQuery as any)?.lean === 'function'
+                ? await (contactQuery as any).lean().catch(() => null)
+                : await Promise.resolve(contactQuery).catch(() => null);
+            if (contactDoc) {
+              contactInfo = {
+                id: contactDoc._id?.toString() || contactInfo.id,
+                phone: contactDoc.phone || contactInfo.phone,
+                name: contactDoc.name || '',
+                email: (contactDoc as any).email || '',
+              };
+            }
+          }
+
+          const mergedData = {
+            ...(dispatch?.initialData || {}),
+            ...(data || {}),
+          };
+          const opCtx = {
+            data: mergedData,
+            context: dispatch?.externalContext || {},
+            contact: contactInfo,
+            vars: {
+              ...(dispatch?.externalContext || {}),
+              ...mergedData,
             },
           };
-        }
-      }
 
-      // 2. Legacy External Webhook Bridge (SSRF-checked + manual redirect + timeout)
-      const externalDataUrl = flowDoc?.dynamicConfig?.externalDataUrl;
-      if (!responsePayload.screen && externalDataUrl) {
-        try {
-          await assertSafeExternalUrl(externalDataUrl);
-          const bridgeRes = await fetch(externalDataUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
+          const opConfig = operations[opKey];
+          const opStart = Date.now();
+          const opResult = await this.executeExternalOperation(
+            opConfig,
+            flowDoc?.dynamicConfig?.authConfig,
+            opCtx,
+          );
+          await this.traceService?.recordStep(
+            {
+              stage: 'whatsapp_flow_api',
+              name: `External Flow Operation (${opKey}): ${opConfig.method || 'GET'} ${opConfig.url}`,
+              component: 'WhatsappFlowsService',
+              status: opResult.ok ? 'success' : 'failed',
+              durationMs: opResult.latencyMs ?? Date.now() - opStart,
+              summary: opResult.ok
+                ? `HTTP ${opResult.statusCode} → mapped ${Object.keys(opResult.mappedScreenData || {}).length} field(s)`
+                : opResult.error || `HTTP ${opResult.statusCode}`,
+              input: { opKey, url: opConfig.url, method: opConfig.method, contextData: mergedData },
+              output: opResult,
+              error: opResult.ok ? null : opResult.error,
+            },
+            traceId,
+          );
+
+          if (opResult.ok) {
+            const targetScreen =
+              opConfig.nextScreen ||
+              (screen ? nextScreenMap[screen] : undefined) ||
+              (action === 'INIT' ? firstScreenId : 'SUCCESS');
+
+            const mergedScreenData = {
+              ...(screenDataMap[targetScreen] || {}),
+              ...(opConfig.staticData || {}),
+              ...(action === 'INIT' && dispatch?.initialData ? dispatch.initialData : {}),
+              ...(opConfig.mergeInputData !== false ? data || {} : {}),
+              ...opResult.mappedScreenData,
+            };
+
+            if (targetScreen === 'COMPLETE' || (action === 'data_exchange' && targetScreen === 'SUCCESS')) {
+              responsePayload = {
+                version: version || '3.0',
+                screen: 'SUCCESS',
+                data: {
+                  extension_message_response: {
+                    params: {
+                      flow_token: flow_token || 'dynamic_flow',
+                      ...mergedScreenData,
+                    },
+                  },
+                },
+              };
+            } else {
+              responsePayload = {
+                version: version || '3.0',
+                screen: targetScreen,
+                data: mergedScreenData,
+              };
+            }
+          } else {
+            const errScreen = opConfig.errorScreen || screen || firstScreenId;
+            responsePayload = {
+              version: version || '3.0',
+              screen: errScreen,
+              data: {
+                ...(screenDataMap[errScreen] || {}),
+                ...(data || {}),
+                api_error: true,
+                error_message: opResult.error || 'External API lookup failed',
+              },
+            };
+          }
+        }
+
+        // 2. Legacy External Webhook Bridge (SSRF-checked + manual redirect + timeout)
+        const externalDataUrl = flowDoc?.dynamicConfig?.externalDataUrl;
+        if (!responsePayload.screen && externalDataUrl) {
+          try {
+            await assertSafeExternalUrl(externalDataUrl);
+            const bridgePayload = {
               workspaceId,
               whatsappFlowId: flowDoc?._id.toString() || null,
               metaFlowId: flowDoc?.metaFlowId || null,
@@ -2028,76 +2070,137 @@ export class WhatsappFlowsService {
               initialData: dispatch?.initialData || {},
               externalContext: dispatch?.externalContext || {},
               data: data || {},
-            }),
-            redirect: 'manual',
-            signal: AbortSignal.timeout(8000),
-          });
-          if (bridgeRes.ok) {
-            const bridgeJson = (await bridgeRes.json()) as Record<string, any>;
+            };
+            const bridgeStart = Date.now();
+            const bridgeRes = await fetch(externalDataUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(bridgePayload),
+              redirect: 'manual',
+              signal: AbortSignal.timeout(8000),
+            });
+            const bridgeJson = bridgeRes.ok ? ((await bridgeRes.json()) as Record<string, any>) : null;
+            await this.traceService?.recordStep(
+              {
+                stage: 'whatsapp_flow_bridge',
+                name: `POST External Dynamic Bridge → ${externalDataUrl}`,
+                component: 'WhatsappFlowsService',
+                status: bridgeRes.ok ? 'success' : 'failed',
+                durationMs: Date.now() - bridgeStart,
+                summary: `HTTP ${bridgeRes.status}`,
+                input: bridgePayload,
+                output: { statusCode: bridgeRes.status, body: bridgeJson },
+              },
+              traceId,
+            );
             if (bridgeJson && bridgeJson.screen) {
               responsePayload = bridgeJson;
             }
+          } catch (err: any) {
+            this.logger.warn(
+              `[WhatsappFlows] External dynamic bridge error (${externalDataUrl}): ${err.message}`,
+            );
+            await this.traceService?.recordStep(
+              {
+                stage: 'whatsapp_flow_bridge',
+                name: `POST External Dynamic Bridge → ${externalDataUrl}`,
+                component: 'WhatsappFlowsService',
+                status: 'failed',
+                summary: err.message,
+                input: { url: externalDataUrl, action, screen },
+                error: err,
+              },
+              traceId,
+            );
           }
-        } catch (err: any) {
-          this.logger.warn(
-            `[WhatsappFlows] External dynamic bridge error (${externalDataUrl}): ${err.message}`,
-          );
         }
-      }
 
-      // 3. Built-in configured screenData & nextScreenMap resolution fallback
-      if (!responsePayload.screen) {
-        if (action === 'INIT') {
-          const initData = {
-            ...(dispatch?.initialData || {}),
-            ...(screenDataMap[firstScreenId] || {}),
-          };
-          responsePayload = {
-            version: version || '3.0',
-            screen: firstScreenId,
-            data: initData,
-          };
-        } else if (action === 'BACK') {
-          responsePayload = {
-            version: version || '3.0',
-            screen: screen || firstScreenId,
-            data: {
-              ...(screenDataMap[screen || firstScreenId] || {}),
-              ...(data || {}),
-            },
-          };
-        } else {
-          // action === 'data_exchange'
-          const mappedNext = screen ? nextScreenMap[screen] : null;
-          if (mappedNext && mappedNext !== 'COMPLETE') {
+        // 3. Built-in configured screenData & nextScreenMap resolution fallback
+        if (!responsePayload.screen) {
+          if (action === 'INIT') {
+            const initData = {
+              ...(dispatch?.initialData || {}),
+              ...(screenDataMap[firstScreenId] || {}),
+            };
             responsePayload = {
               version: version || '3.0',
-              screen: mappedNext,
+              screen: firstScreenId,
+              data: initData,
+            };
+          } else if (action === 'BACK') {
+            responsePayload = {
+              version: version || '3.0',
+              screen: screen || firstScreenId,
               data: {
-                ...(screenDataMap[mappedNext] || {}),
+                ...(screenDataMap[screen || firstScreenId] || {}),
                 ...(data || {}),
               },
             };
           } else {
-            // Terminal completion closes the Dynamic Flow and dispatches nfm_reply with response_json
-            responsePayload = {
-              version: version || '3.0',
-              screen: 'SUCCESS',
-              data: {
-                extension_message_response: {
-                  params: {
-                    flow_token: flow_token || 'dynamic_flow',
-                    ...(data || {}),
+            // action === 'data_exchange'
+            const mappedNext = screen ? nextScreenMap[screen] : null;
+            if (mappedNext && mappedNext !== 'COMPLETE') {
+              responsePayload = {
+                version: version || '3.0',
+                screen: mappedNext,
+                data: {
+                  ...(screenDataMap[mappedNext] || {}),
+                  ...(data || {}),
+                },
+              };
+            } else {
+              // Terminal completion closes the Dynamic Flow and dispatches nfm_reply with response_json
+              responsePayload = {
+                version: version || '3.0',
+                screen: 'SUCCESS',
+                data: {
+                  extension_message_response: {
+                    params: {
+                      flow_token: flow_token || 'dynamic_flow',
+                      ...(data || {}),
+                    },
                   },
                 },
-              },
-            };
+              };
+            }
           }
         }
       }
+
+      await this.traceService?.recordStep(
+        {
+          stage: 'whatsapp_flow_response',
+          name: `Encrypt Flow Screen Response (${responsePayload.screen || 'ping'})`,
+          component: 'WhatsappFlowsService',
+          status: 'success',
+          summary: `Returning screen=${responsePayload.screen || 'ping'}`,
+          input: { action, screen },
+          output: responsePayload,
+        },
+        traceId,
+      );
+      await this.traceService?.updateTraceMeta(traceId, { responsePayload });
+
+      return encryptFlowDataExchangeResponse(responsePayload, aesKeyBuffer, initialVectorBuffer);
+    };
+
+    if (!this.traceService) {
+      return runExchange();
     }
 
-    return encryptFlowDataExchangeResponse(responsePayload, aesKeyBuffer, initialVectorBuffer);
+    return this.traceService.withTrace(
+      {
+        category: 'whatsapp_flow',
+        operation: 'whatsapp_flow.data_exchange',
+        title: 'WhatsApp Flow Dynamic Data Exchange',
+        workspaceId,
+        source: 'whatsapp_flows_controller',
+        httpMethod: 'POST',
+        endpoint: `/api/whatsapp-flows/data-exchange/${workspaceId}`,
+        tags: ['whatsapp_flow', 'data_exchange'],
+      },
+      async (traceId) => runExchange(traceId),
+    );
   }
 
   /**

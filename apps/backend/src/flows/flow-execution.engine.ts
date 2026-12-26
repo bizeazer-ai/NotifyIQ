@@ -17,6 +17,7 @@ import { OutboundWebhookEventType } from '../database/schemas/outbound-webhook.s
 import { assertSafeExternalUrl } from '../outbound-webhooks/url-safety.js';
 import { SubscriptionLockService, PlatformFeature } from '../common/services/subscription-lock.service.js';
 import { WhatsappFlowsService } from '../whatsapp-flows/whatsapp-flows.service.js';
+import { ExecutionTraceService } from '../execution-traces/execution-trace.service.js';
 
 export type FlowExecutionStatus = 'completed' | 'partial' | 'failed' | 'skipped';
 
@@ -151,6 +152,7 @@ export class FlowExecutionEngine {
     @Optional() private readonly dispatcher?: OutboundWebhookDispatcher,
     @Optional() private readonly subscriptionLockService?: SubscriptionLockService,
     @Optional() private readonly whatsappFlowsService?: WhatsappFlowsService,
+    @Optional() private readonly traceService?: ExecutionTraceService,
   ) { }
 
 
@@ -200,7 +202,7 @@ export class FlowExecutionEngine {
     const activeFlows = await this.flowModel
       .find({ workspaceId, active: true })
       .sort({ priority: -1, createdAt: -1 });
-
+    console.log("ACTIVE_FLOWS: ", activeFlows);
     if (!activeFlows || activeFlows.length === 0) {
       return emptyTrace('no_active_flow', 'skipped');
     }
@@ -232,7 +234,7 @@ export class FlowExecutionEngine {
           if (!isSimulation) {
             (conversation as any).activeFlowState = null;
             if (typeof conversation.save === 'function') {
-              await conversation.save().catch(() => {});
+              await conversation.save().catch(() => { });
             }
           }
           if (nextNode) {
@@ -246,10 +248,12 @@ export class FlowExecutionEngine {
         }
       }
     }
-
+    console.log("MATCHED_TRIGGER_NODE: ", matchedTriggerNode);
+    console.log("TARGETFLOW: ", targetFlow);
     // 1. Pass 1: Look for explicit keyword / regex / AI-keyword match across active flows
     if (!targetFlow) {
       for (const flowItem of activeFlows) {
+        // console.log("FLOW_ITEM: ", flowItem);
         if (!flowItem.nodes || flowItem.nodes.length === 0) continue;
         const triggers = flowItem.nodes.filter((n: any) => n.type === 'trigger');
 
@@ -266,13 +270,15 @@ export class FlowExecutionEngine {
           let matchesRegex = false;
           if (typeof config.regex === 'string' && config.regex.trim().length > 0) {
             try {
-              const re = new RegExp(config.regex.trim(), config.caseSensitiveRegex ? '' : 'i');
+              // const re = new RegExp(config.regex.trim(), config.caseSensitiveRegex ? '' : 'i');
+              const re = new RegExp(`\\b(${config.regex.trim()})\\b`, "i");
+              console.log("REGEX: ", config.regex.trim(), "RE: ", re);
               matchesRegex = re.test(messageBody);
             } catch {
               matchesRegex = false;
             }
           }
-
+          console.log("MATCHED REGEX : ", matchesRegex);
           if (
             (triggerType === 'keyword' && (matchesKeywords || matchesRegex)) ||
             (triggerType !== 'whatsapp_flow_submitted' &&
@@ -288,6 +294,10 @@ export class FlowExecutionEngine {
         if (targetFlow) break;
       }
     }
+
+
+    console.log("MATCHED_TRIGGER_NODE2: ", matchedTriggerNode);
+    console.log("TARGETFLOW2: ", targetFlow);
 
     // 2. Pass 2: If no explicit keyword matched, find default catch-all active flow (exclude whatsapp_flow_submitted triggers)
     if (!targetFlow) {
@@ -307,16 +317,29 @@ export class FlowExecutionEngine {
       }
     }
 
+
+    console.log("MATCHED_TRIGGER_NODE3: ", matchedTriggerNode);
+    console.log("TARGETFLOW3: ", targetFlow);
+
     if (!targetFlow || !matchedTriggerNode) {
+      await this.traceService?.recordStep({
+        stage: 'flow_engine',
+        name: 'Evaluate Automation Flow Triggers',
+        component: 'FlowExecutionEngine',
+        status: 'skipped',
+        summary: 'No active flow trigger matched inbound message',
+        input: { workspaceId, messageBody, sentiment, activeFlowsCount: activeFlows.length },
+        output: { executed: false, reason: 'no_matching_trigger' },
+      });
       return emptyTrace('no_matching_trigger', 'skipped');
     }
 
     const effectiveContact =
       options?.recipientPhone || options?.recipientName
         ? Object.assign(contact, {
-            phone: options.recipientPhone || (contact as any).phone,
-            name: options.recipientName || (contact as any).name,
-          })
+          phone: options.recipientPhone || (contact as any).phone,
+          name: options.recipientName || (contact as any).name,
+        })
         : contact;
 
     return this.runFlowGraph({
@@ -423,7 +446,7 @@ export class FlowExecutionEngine {
         name: options.recipientName || options.variables?.customerName || 'Customer',
         tags: [],
         leadStatus: 'new',
-        save: async () => {},
+        save: async () => { },
       };
     }
 
@@ -442,7 +465,7 @@ export class FlowExecutionEngine {
       conversation = {
         _id: 'api_trigger_conversation',
         sentiment: options.sentiment || 'neutral',
-        save: async () => {},
+        save: async () => { },
       };
     }
 
@@ -451,21 +474,48 @@ export class FlowExecutionEngine {
       ...(options.variables || {}),
     };
 
-    return this.runFlowGraph({
-      workspaceId,
-      flow,
-      startNode,
-      conversation,
-      contact,
-      messageBody: options.inputMessage || '',
-      sentiment: options.sentiment || 'neutral',
-      isSimulation,
-      triggeredBy,
-      initialVars,
-      triggerPayload: options.triggerPayload || options.variables || {},
-      targetWebhookIds: options.targetWebhookIds,
-      externalWebhookUrls: options.externalWebhookUrls,
-    });
+    const executeById = () =>
+      this.runFlowGraph({
+        workspaceId,
+        flow,
+        startNode,
+        conversation,
+        contact,
+        messageBody: options.inputMessage || '',
+        sentiment: options.sentiment || 'neutral',
+        isSimulation,
+        triggeredBy,
+        initialVars,
+        triggerPayload: options.triggerPayload || options.variables || {},
+        targetWebhookIds: options.targetWebhookIds,
+        externalWebhookUrls: options.externalWebhookUrls,
+      });
+
+    if (!this.traceService) {
+      return executeById();
+    }
+
+    return this.traceService.withTrace(
+      {
+        category: 'flow_execution',
+        operation: `flow.execute_${triggeredBy}`,
+        title: `Flow "${flow.name}" (${triggeredBy})`,
+        workspaceId,
+        flowId: flow._id.toString(),
+        actorPhone: normalizedPhone || null,
+        source: 'flow_execution_engine',
+        requestPayload: {
+          flowId: flow._id.toString(),
+          flowName: flow.name,
+          triggeredBy,
+          inputMessage: options.inputMessage,
+          variables: options.variables,
+          triggerPayload: options.triggerPayload,
+        },
+        tags: ['flow', triggeredBy],
+      },
+      async () => executeById(),
+    );
   }
 
   /**
@@ -731,10 +781,10 @@ export class FlowExecutionEngine {
                 },
                 combinedTargetWebhookIds.length || combinedExternalUrls.length
                   ? {
-                      targetWebhookIds: combinedTargetWebhookIds,
-                      externalWebhookUrls: combinedExternalUrls,
-                      includeSubscribed: true,
-                    }
+                    targetWebhookIds: combinedTargetWebhookIds,
+                    externalWebhookUrls: combinedExternalUrls,
+                    includeSubscribed: true,
+                  }
                   : undefined,
               );
               if (dispatchRes?.deliveries) {
@@ -772,11 +822,11 @@ export class FlowExecutionEngine {
 
           const customPayload = config.webhookPayload
             ? this.interpolateValue(
-                typeof config.webhookPayload === 'string'
-                  ? this.safeJsonParse(config.webhookPayload, { message: config.webhookPayload })
-                  : config.webhookPayload,
-                ctx,
-              )
+              typeof config.webhookPayload === 'string'
+                ? this.safeJsonParse(config.webhookPayload, { message: config.webhookPayload })
+                : config.webhookPayload,
+              ctx,
+            )
             : {};
 
           const payloadData = {
@@ -844,31 +894,31 @@ export class FlowExecutionEngine {
 
           const buttonsList = Array.isArray(config.buttons)
             ? config.buttons
-                .filter((b: any) => b?.title?.trim())
-                .slice(0, 3)
-                .map((b: any, idx: number) => ({
-                  id: String(b.id || `btn_${idx + 1}`),
-                  title: this.interpolateString(b.title, ctx).slice(0, 20),
-                }))
+              .filter((b: any) => b?.title?.trim())
+              .slice(0, 3)
+              .map((b: any, idx: number) => ({
+                id: String(b.id || `btn_${idx + 1}`),
+                title: this.interpolateString(b.title, ctx).slice(0, 20),
+              }))
             : [];
 
           const listSections = Array.isArray(config.listSections)
             ? config.listSections
-                .map((sec: any, sIdx: number) => ({
-                  title: this.interpolateString(sec.title || `Options ${sIdx + 1}`, ctx).slice(0, 24),
-                  rows: Array.isArray(sec.rows)
-                    ? sec.rows
-                        .filter((r: any) => r?.title?.trim())
-                        .map((r: any, rIdx: number) => ({
-                          id: String(r.id || `list_${sIdx}_${rIdx}`),
-                          title: this.interpolateString(r.title, ctx).slice(0, 24),
-                          description: r.description
-                            ? this.interpolateString(r.description, ctx).slice(0, 72)
-                            : undefined,
-                        }))
-                    : [],
-                }))
-                .filter((sec: any) => sec.rows.length > 0)
+              .map((sec: any, sIdx: number) => ({
+                title: this.interpolateString(sec.title || `Options ${sIdx + 1}`, ctx).slice(0, 24),
+                rows: Array.isArray(sec.rows)
+                  ? sec.rows
+                    .filter((r: any) => r?.title?.trim())
+                    .map((r: any, rIdx: number) => ({
+                      id: String(r.id || `list_${sIdx}_${rIdx}`),
+                      title: this.interpolateString(r.title, ctx).slice(0, 24),
+                      description: r.description
+                        ? this.interpolateString(r.description, ctx).slice(0, 72)
+                        : undefined,
+                    }))
+                  : [],
+              }))
+              .filter((sec: any) => sec.rows.length > 0)
             : [];
 
           const listItemsFlat = listSections.flatMap((sec: any) => sec.rows);
@@ -971,7 +1021,7 @@ export class FlowExecutionEngine {
                 variables: ctx.vars,
               };
               if (typeof conversation.save === 'function') {
-                await conversation.save().catch(() => {});
+                await conversation.save().catch(() => { });
               }
             }
             currentNodeId = null;
@@ -1245,10 +1295,10 @@ export class FlowExecutionEngine {
           },
           combinedTargetWebhookIds.length || combinedExternalUrls.length
             ? {
-                targetWebhookIds: combinedTargetWebhookIds,
-                externalWebhookUrls: combinedExternalUrls,
-                includeSubscribed: true,
-              }
+              targetWebhookIds: combinedTargetWebhookIds,
+              externalWebhookUrls: combinedExternalUrls,
+              includeSubscribed: true,
+            }
             : undefined,
         );
         if (execDispatch?.deliveries) {
@@ -1283,6 +1333,54 @@ export class FlowExecutionEngine {
     };
 
     await this.recordExecution(workspaceId, flow._id.toString(), result);
+
+    if (this.traceService) {
+      await this.traceService.updateTraceMeta(undefined, {
+        flowId: flow._id.toString(),
+      });
+      await this.traceService.recordStep({
+        stage: 'flow_engine',
+        name: `Execute Automation Flow: "${flow.name}"`,
+        component: 'FlowExecutionEngine',
+        status: hasFailedStep ? 'warning' : 'success',
+        summary: `Executed ${visitedNodes.size} node(s): ${actionsTaken.join(', ') || 'completed'}`,
+        input: {
+          flowId: flow._id.toString(),
+          flowName: flow.name,
+          triggeredBy,
+          messageBody,
+          initialVars,
+        },
+        output: {
+          executionId,
+          status: result.status,
+          nodesExecuted: result.nodesExecuted,
+          actionsTaken: result.actionsTaken,
+          variables: result.variables,
+          awaitingResponse: result.awaitingResponse || false,
+        },
+      });
+      for (const nodeStep of executionLog) {
+        const matchedApi = apiResponses.find((a) => a.nodeId === nodeStep.nodeId);
+        await this.traceService.recordStep({
+          stage: 'flow_node',
+          name: `Flow Node [${nodeStep.type}]: ${nodeStep.label}`,
+          component: 'FlowExecutionEngine',
+          status:
+            nodeStep.status === 'failed' || nodeStep.status === 'timeout'
+              ? 'failed'
+              : 'success',
+          durationMs: nodeStep.durationMs ?? null,
+          summary: nodeStep.detail || null,
+          input: matchedApi
+            ? { method: matchedApi.method, url: matchedApi.url, nodeId: nodeStep.nodeId }
+            : { nodeId: nodeStep.nodeId, type: nodeStep.type },
+          output: matchedApi || nodeStep.output || { detail: nodeStep.detail },
+          error: matchedApi?.error || null,
+          metadata: { nodeId: nodeStep.nodeId, nodeType: nodeStep.type },
+        });
+      }
+    }
 
     return result;
   }
@@ -1345,23 +1443,23 @@ export class FlowExecutionEngine {
     const ctx: FlowExecutionContext = this.isFlowExecutionContext(contextOrVars)
       ? contextOrVars
       : {
-          contact: {
-            phone:
-              contextOrVars.contactPhone ||
-              contextOrVars.recipientPhone ||
-              contextOrVars.phone ||
-              '',
-            name:
-              contextOrVars.customerName ||
-              contextOrVars.recipientName ||
-              contextOrVars.name ||
-              '',
-          },
-          message: { body: contextOrVars.inputMessage || contextOrVars.message || '' },
-          trigger: { ...contextOrVars },
-          vars: { ...contextOrVars },
-          api: {},
-        };
+        contact: {
+          phone:
+            contextOrVars.contactPhone ||
+            contextOrVars.recipientPhone ||
+            contextOrVars.phone ||
+            '',
+          name:
+            contextOrVars.customerName ||
+            contextOrVars.recipientName ||
+            contextOrVars.name ||
+            '',
+        },
+        message: { body: contextOrVars.inputMessage || contextOrVars.message || '' },
+        trigger: { ...contextOrVars },
+        vars: { ...contextOrVars },
+        api: {},
+      };
 
     const method = String(config.method || 'GET').toUpperCase();
     const rawUrl = this.interpolateString(String(config.url || ''), ctx).trim();
@@ -1961,9 +2059,9 @@ export class FlowExecutionEngine {
       variables: trace.variables && typeof trace.variables === 'object' ? trace.variables : {},
       apiResponses: Array.isArray(trace.apiResponses)
         ? trace.apiResponses.map((r) => ({
-            ...r,
-            latencyMs: r.latencyMs ?? r.durationMs,
-          }))
+          ...r,
+          latencyMs: r.latencyMs ?? r.durationMs,
+        }))
         : [],
       webhookDeliveries: Array.isArray(trace.webhookDeliveries) ? trace.webhookDeliveries : [],
       executionLog,

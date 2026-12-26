@@ -25,6 +25,7 @@ import { StaffModule } from './staff/staff.module.js';
 import { SubscriptionLockModule } from './common/subscription-lock.module.js';
 import { StripeClientModule } from './common/stripe-client.module.js';
 import { WhatsappFlowsModule } from './whatsapp-flows/whatsapp-flows.module.js';
+import { ExecutionTracesModule } from './execution-traces/execution-traces.module.js';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -42,6 +43,7 @@ const getFrontendDistPath = (): string => {
   imports: [
     MongooseModule.forRoot(env.DB_URI),
     DatabaseModule,
+    ExecutionTracesModule,
     EmailModule,
     QueuesModule,
     SocketModule,

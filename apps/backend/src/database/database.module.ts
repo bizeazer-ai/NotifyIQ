@@ -35,6 +35,7 @@ import {
   WhatsappFlowSubmission,
   WhatsappFlowSubmissionSchema,
 } from './schemas/whatsapp-flow-submission.schema.js';
+import { ExecutionTrace, ExecutionTraceSchema } from './schemas/execution-trace.schema.js';
 
 @Module({
   imports: [
@@ -67,6 +68,7 @@ import {
       { name: WhatsappFlow.name, schema: WhatsappFlowSchema },
       { name: WhatsappFlowDispatch.name, schema: WhatsappFlowDispatchSchema },
       { name: WhatsappFlowSubmission.name, schema: WhatsappFlowSubmissionSchema },
+      { name: ExecutionTrace.name, schema: ExecutionTraceSchema },
     ]),
   ],
   exports: [MongooseModule],

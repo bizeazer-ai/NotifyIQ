@@ -1,4 +1,4 @@
-import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
+import { Injectable, OnModuleInit, OnModuleDestroy, Logger, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { QueueService, QueueName, UnifiedWorker } from '../queue.service.js';
@@ -6,6 +6,7 @@ import { ErrorRetryLog, ErrorRetryLogDocument } from '../../database/schemas/err
 import { Workspace, WorkspaceDocument } from '../../database/schemas/workspace.schema.js';
 import { Message, MessageDocument } from '../../database/schemas/message.schema.js';
 import { decrypt } from '../../lib/utils/encryption.js';
+import { ExecutionTraceService } from '../../execution-traces/execution-trace.service.js';
 
 @Injectable()
 export class ErrorRetryWorker implements OnModuleInit, OnModuleDestroy {
@@ -17,6 +18,7 @@ export class ErrorRetryWorker implements OnModuleInit, OnModuleDestroy {
     @InjectModel(ErrorRetryLog.name) private readonly errorRetryLogModel: Model<ErrorRetryLogDocument>,
     @InjectModel(Workspace.name) private readonly workspaceModel: Model<WorkspaceDocument>,
     @InjectModel(Message.name) private readonly messageModel: Model<MessageDocument>,
+    @Optional() private readonly traceService?: ExecutionTraceService,
   ) {}
 
   onModuleInit() {
@@ -93,6 +95,47 @@ export class ErrorRetryWorker implements OnModuleInit, OnModuleDestroy {
           });
 
           const data = (await response.json()) as any;
+
+          await this.traceService?.withTrace(
+            {
+              category: 'error_retry',
+              operation: 'meta.retry_message',
+              title: `Error Retry Attempt #${log.attemptCount} → ${to}`,
+              workspaceId: log.workspaceId?.toString(),
+              actorPhone: to,
+              messageId: log.messageId?.toString() || null,
+              source: 'error_retry_worker',
+              requestPayload: { errorRetryLogId, metaUrl, requestBody },
+              tags: ['error_retry'],
+            },
+            async (traceId) => {
+              const ok = Boolean(response.ok && data?.messages?.[0]?.id);
+              await this.traceService!.recordStep(
+                {
+                  stage: 'error_retry_meta_call',
+                  name: `POST Meta Graph API Retry (Attempt ${log.attemptCount}/${log.maxAttempts})`,
+                  component: 'ErrorRetryWorker',
+                  status: ok ? 'success' : 'failed',
+                  summary: ok ? `Resolved → ${data.messages[0].id}` : `HTTP ${response.status}: ${data?.error?.message || 'Retry failed'}`,
+                  input: { url: metaUrl, payload: requestBody },
+                  output: { statusCode: response.status, body: data },
+                  error: ok ? null : data?.error || `Meta API HTTP ${response.status}`,
+                },
+                traceId,
+              );
+              if (ok) {
+                await this.traceService!.updateTraceMeta(traceId, {
+                  waMessageId: data.messages[0].id,
+                  responsePayload: { success: true, waMessageId: data.messages[0].id },
+                });
+              } else {
+                await this.traceService!.updateTraceMeta(traceId, {
+                  status: 'failed',
+                  errorMessage: data?.error?.message || `Meta API HTTP ${response.status}`,
+                });
+              }
+            },
+          );
 
           if (!response.ok || !data.messages?.[0]?.id) {
             const errMsg = data.error?.message || `Meta API HTTP ${response.status}`;

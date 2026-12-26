@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { WorkspaceDocument } from '../../../database/schemas/workspace.schema.js';
 import { OutboundWebhookDispatcher } from '../../../outbound-webhooks/outbound-webhook.dispatcher.js';
+import { ExecutionTraceService } from '../../../execution-traces/execution-trace.service.js';
 
 /**
  * AccountUpdateListener
@@ -23,7 +24,10 @@ import { OutboundWebhookDispatcher } from '../../../outbound-webhooks/outbound-w
 export class AccountUpdateListener {
   private readonly logger = new Logger(AccountUpdateListener.name);
 
-  constructor(private readonly dispatcher: OutboundWebhookDispatcher) {}
+  constructor(
+    private readonly dispatcher: OutboundWebhookDispatcher,
+    @Optional() private readonly traceService?: ExecutionTraceService,
+  ) {}
 
   /**
    * Handle account update events.
@@ -39,6 +43,19 @@ export class AccountUpdateListener {
     const event = val.event;
 
     this.logger.warn(`[AccountUpdate] WABA account event "${event}" for workspace ${workspaceId}`);
+
+    await this.traceService?.updateTraceMeta(undefined, {
+      title: `WABA Account Update: ${event}`,
+    });
+    await this.traceService?.recordStep({
+      stage: 'account_update',
+      name: `Process WABA Account Update (${event})`,
+      component: 'AccountUpdateListener',
+      status: event === 'BANNED' || event === 'FLAGGED' || event === 'RESTRICTED' ? 'warning' : 'success',
+      summary: `WABA account event ${event}`,
+      input: val,
+      output: { event, phoneNumberId: val.phone_number_id, currentLimit: val.current_limit || null },
+    });
 
     this.dispatcher.dispatchEvent(workspaceId, 'account.quality_changed', {
       event,
